@@ -423,6 +423,15 @@ export class ApplicationsService {
 
       const resolved = await this.resolverService.resolvePrimaryModels(dto, undefined, manager);
 
+      if (
+        assignedDistrictIds !== null &&
+        assignedDistrictIds.length > 0 &&
+        !resolved.district_id &&
+        !dto.district_id
+      ) {
+        resolved.district_id = assignedDistrictIds[0];
+      }
+
       if (assignedDistrictIds !== null) {
         assertDistrictAccess(
           assignedDistrictIds,

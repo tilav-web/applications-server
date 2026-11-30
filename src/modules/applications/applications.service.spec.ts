@@ -308,6 +308,40 @@ describe('ApplicationsService', () => {
       expect(applicationRepo.save).not.toHaveBeenCalled();
     });
 
+    it('auto-assigns primary assigned district when DISTRICT_OFFICER creates without district_id ("To‘ldirmasdan yaratish")', async () => {
+      userRepo.findOne.mockResolvedValue({
+        id: 'u-off-1',
+        assigned_districts: [{ id: 'dist-qarshi' }],
+      });
+      resolverService.resolvePrimaryModels.mockResolvedValue({
+        status_id: 'st-1',
+        district_id: null,
+      });
+      statusRepo.findOne.mockResolvedValue({
+        id: 'st-1',
+        name: 'Yangi',
+        tracks_sla: true,
+        default_sla_days: 10,
+        category: ApplicationStatusCategory.OPEN,
+      });
+      applicationRepo.findOne.mockResolvedValue({
+        id: UUID_1,
+        district_id: 'dist-qarshi',
+        status_history: [],
+        custom_fields: [],
+      });
+
+      const created = await service.create({}, OFFICER_USER);
+
+      expect(applicationRepo.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          district_id: 'dist-qarshi',
+          created_by_id: 'u-off-1',
+        }),
+      );
+      expect(created.district_id).toBe('dist-qarshi');
+    });
+
     it('computes SLA deadline, saves valid damages only, links transfer, writes CREATED history, and syncs intelligence', async () => {
       userRepo.findOne.mockResolvedValue({ id: 'u-admin' });
       resolverService.resolvePrimaryModels.mockResolvedValue({
