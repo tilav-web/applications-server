@@ -133,12 +133,37 @@ export function buildTemplateContext(
     return num;
   };
 
-  // Total stolen amount
+  // Total stolen amount (barcha dublikatsiz birlamchi UZS o'tkazmalar + kartasiz UZS zararlar)
   let totalStolenAmountNumber = 0;
-  if (primaryTransfer?.amount) {
-    totalStolenAmountNumber = Number(primaryTransfer.amount);
-  } else if (transfers.length > 0) {
-    totalStolenAmountNumber = transfers.reduce((sum, t) => sum + (Number(t.amount) || 0), 0);
+  const seenTemplateTransferIds = new Set<string>();
+  const addStolenTransfer = (t?: Transfer | null) => {
+    if (!t || t.is_transit) return;
+    if (t.id) {
+      if (seenTemplateTransferIds.has(t.id)) return;
+      seenTemplateTransferIds.add(t.id);
+    }
+    if (!t.currency || t.currency.toUpperCase() === 'UZS') {
+      totalStolenAmountNumber += Number(t.amount) || 0;
+    }
+  };
+  addStolenTransfer(application.transfer);
+  for (const t of transfers) {
+    addStolenTransfer(t);
+  }
+  if (Array.isArray(application.custom_fields)) {
+    for (const cf of application.custom_fields) {
+      addStolenTransfer(cf.transfer);
+    }
+  }
+  if (Array.isArray(application.damages)) {
+    for (const d of application.damages) {
+      if (!d.currency || d.currency.toUpperCase() === 'UZS') {
+        totalStolenAmountNumber += Number(d.amount) || 0;
+      }
+    }
+  }
+  if (totalStolenAmountNumber === 0 && primaryTransfer?.amount && !primaryTransfer.is_transit) {
+    totalStolenAmountNumber = Number(primaryTransfer.amount) || 0;
   }
 
   // 4. Officer / Investigator info

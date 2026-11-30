@@ -1,4 +1,9 @@
-import { ConflictException, ForbiddenException, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  NotFoundException,
+} from '@nestjs/common';
 import type { Response } from 'express';
 import type { Repository } from 'typeorm';
 
@@ -189,11 +194,35 @@ describe('CardsService', () => {
       expect(intelligenceSync.syncApplicationsByCardId).not.toHaveBeenCalled();
     });
 
-    it('skips deduplication lookup for short (< 8 digits) or empty card numbers', async () => {
+    it('skips deduplication lookup for empty card numbers and rejects partial (< 8 digits) card numbers', async () => {
       await service.create({ card_number: '   ' });
 
       expect(cardRepo.findOne).not.toHaveBeenCalled();
       expect(cardRepo.create).toHaveBeenCalledWith(expect.objectContaining({ card_number: null }));
+
+      await expect(service.create({ card_number: '8600 12' })).rejects.toThrow(BadRequestException);
+    });
+
+    it('refuses to auto-attach victim citizen_id when existing card is already flagged as fraud/receiver', async () => {
+      const fraudCard = {
+        id: 'card-fraud',
+        card_number: '9860555566667777',
+        citizen_id: null,
+        bank_id: null,
+        full_name: 'Dropper Card',
+        expire_date: null,
+      } as unknown as Card;
+      cardRepo.findOne.mockResolvedValue(fraudCard);
+      cardRepo.manager.query.mockResolvedValueOnce([{ is_fraud: true }]);
+
+      const result = await service.create({
+        card_number: '9860 5555 6666 7777',
+        citizen_id: 'cit-victim',
+        bank_id: 'bank-ipak',
+      });
+
+      expect(result.citizen_id).toBeNull();
+      expect(result.bank_id).toBe('bank-ipak');
     });
 
     it('handles concurrent PG 23505 unique violation by attaching to existing card', async () => {
@@ -288,6 +317,30 @@ describe('CardsService', () => {
         service.update('card-1', { card_number: '8600 2222 2222 2222' }, ADMIN_USER),
       ).rejects.toThrow(ConflictException);
       expect(cardRepo.save).not.toHaveBeenCalled();
+    });
+
+    it('blocks non-admin from reassigning citizen_id of an already-owned card (409) and blocks BOSS role', async () => {
+      await expect(
+        service.update(
+          'card-1',
+          { full_name: 'Test' },
+          { sub: 'auth-boss', username: 'boss', role: Role.BOSS },
+        ),
+      ).rejects.toThrow(ForbiddenException);
+
+      userRepo.findOne.mockResolvedValue({ assigned_districts: [{ id: 'dist-1' }] });
+      const checkQb = createMockQb({ getOne: jest.fn().mockResolvedValue({ id: 'card-1' }) });
+      cardRepo.createQueryBuilder.mockReturnValue(checkQb);
+      cardRepo.findOne.mockResolvedValueOnce({
+        id: 'card-1',
+        card_number: '8600111122223333',
+        citizen_id: 'cit-owner-1',
+        applications: [],
+      });
+
+      await expect(
+        service.update('card-1', { citizen_id: 'cit-hijack' }, OFFICER_USER),
+      ).rejects.toThrow(ConflictException);
     });
 
     it('normalizes empty card_number to null, clears stale relations, syncs intelligence, and filters returned apps for officer', async () => {
@@ -423,6 +476,19 @@ describe('CardsService', () => {
       expect(st.outgoingCount).toBe(2);
       expect(st.outgoingAmount).toBe(500000); // USD excluded from UZS sum
       expect(Array.from(st.appNumbers)).toEqual(['2026-00001', 'AR-app-3']);
+    });
+
+    it('filters out soft-deleted applications from card.applications even for ADMIN', async () => {
+      cardRepo.findOne.mockResolvedValue({
+        id: 'card-admin',
+        applications: [
+          { id: 'app-active', district_id: 'dist-1', is_deleted: false },
+          { id: 'app-trashed', district_id: 'dist-1', is_deleted: true },
+        ],
+      });
+
+      const res = await service.findOne('card-admin', ADMIN_USER);
+      expect(res.applications.map((a) => a.id)).toEqual(['app-active']);
     });
   });
 

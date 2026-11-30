@@ -86,12 +86,10 @@ export class MinioService implements OnModuleInit {
 
     await this.minioClient.putObject(this.bucketName, filename, file.buffer, file.size, metaData);
 
-    const endPoint = this.configService.get<string>('MINIO_ENDPOINT', 'localhost');
-    const port = Number(this.configService.get<number>('MINIO_PORT', 9200));
-    const directUrl = `http://${endPoint}:${port}/${this.bucketName}/${filename}`;
+    const proxyUrl = `/files/view?key=${encodeURIComponent(filename)}`;
 
     return {
-      url: directUrl,
+      url: proxyUrl,
       key: filename,
       filename,
       original_name: file.originalname,
@@ -113,12 +111,10 @@ export class MinioService implements OnModuleInit {
 
     await this.minioClient.putObject(this.bucketName, filename, buffer, buffer.length, metaData);
 
-    const endPoint = this.configService.get<string>('MINIO_ENDPOINT', 'localhost');
-    const port = Number(this.configService.get<number>('MINIO_PORT', 9200));
-    const directUrl = `http://${endPoint}:${port}/${this.bucketName}/${filename}`;
+    const proxyUrl = `/files/view?key=${encodeURIComponent(filename)}`;
 
     return {
-      url: directUrl,
+      url: proxyUrl,
       key: filename,
       filename,
       original_name: originalName,

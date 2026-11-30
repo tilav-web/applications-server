@@ -14,6 +14,7 @@ import { Role } from '../../common/enums/role.enum';
 import { TransferDestinationType } from '../../common/enums/transfer-destination-type.enum';
 import { TransferStatus } from '../../common/enums/transfer-status.enum';
 import type { JwtAccessPayload } from '../../common/types/jwt-payload.interface';
+import { isDistrictScopedRole } from '../../common/utils/district-scope.util';
 import { formatTitleCase, formatUzbekName } from '../../common/utils/name-formatter.util';
 import {
   escapeLikePattern,
@@ -21,6 +22,7 @@ import {
   normalizePassport,
 } from '../../common/utils/normalization.util';
 import { Application } from '../applications/application.entity';
+import { shouldIncludeInDamageTotal } from '../applications/application-chain.util';
 import { Citizen } from '../applications/citizens/citizen.entity';
 import { Bank } from '../applications/transfers/banks/bank.entity';
 import { Card } from '../applications/transfers/cards/card.entity';
@@ -63,6 +65,7 @@ import {
   isPhoneLikeFieldKey,
   normalizeIdentifierValue,
   normalizePhoneDigits,
+  resolveCanonicalChannelIdentifierType,
 } from './utils/identifier-normalizer.util';
 
 const FRAUD_LINK_ROLES: ReadonlySet<EntityLinkRole> = new Set(['SUSPECT', 'DROPPER', 'TRANSIT']);
@@ -112,9 +115,9 @@ export class IntelligenceService {
   // ===========================================================================
 
   private assertCanMutate(currentUser?: JwtAccessPayload): void {
-    if (currentUser?.role === Role.BOSS) {
+    if (currentUser?.role === Role.BOSS || currentUser?.role === Role.USER) {
       throw new ForbiddenException(
-        "Rahbar (Boss) hisobi faqat ma'lumotlarni ko'rish (read-only) rejimida ishlaydi",
+        "Ushbu foydalanuvchi hisobi faqat ma'lumotlarni ko'rish (read-only) rejimida ishlaydi",
       );
     }
   }
@@ -130,18 +133,87 @@ export class IntelligenceService {
     if (currentUser.role === Role.BOSS) {
       return { canMutate: false, isDistrictOfficer: false, assignedDistrictIds: [] };
     }
-    if (currentUser.role === Role.DISTRICT_OFFICER) {
+    if (isDistrictScopedRole(currentUser.role)) {
       const u = await this.userRepo.findOne({
         where: { auth_id: currentUser.sub },
         relations: { assigned_districts: true },
       });
       return {
-        canMutate: true,
+        canMutate: currentUser.role !== Role.USER,
         isDistrictOfficer: true,
         assignedDistrictIds: u?.assigned_districts?.map((d) => d.id) || [],
       };
     }
     return { canMutate: true, isDistrictOfficer: false, assignedDistrictIds: [] };
+  }
+
+  private assertDossierDistrictAccess(
+    permCtx: { isDistrictOfficer: boolean; assignedDistrictIds: string[] },
+    opts: {
+      citizenDistrictId?: string | null;
+      directApps: Application[];
+      multiHopChains?: MultiHopChainItem[];
+    },
+  ): void {
+    if (!permCtx.isDistrictOfficer) return;
+    if (permCtx.assignedDistrictIds.length === 0) {
+      throw new ForbiddenException(
+        "Sizga tuman biriktirilmagan — 360° dosye ma'lumotlariga kirish taqiqlangan",
+      );
+    }
+    if (opts.citizenDistrictId && permCtx.assignedDistrictIds.includes(opts.citizenDistrictId)) {
+      return;
+    }
+    const hasOwnDistrictApp = opts.directApps.some(
+      (a) =>
+        !a.is_deleted &&
+        Boolean(a.district_id) &&
+        permCtx.assignedDistrictIds.includes(a.district_id!),
+    );
+    if (hasOwnDistrictApp) return;
+
+    const hasOwnMultiHopChain = Boolean(
+      opts.multiHopChains?.some(
+        (m) =>
+          Boolean(m.target_application.district_id) &&
+          permCtx.assignedDistrictIds.includes(m.target_application.district_id!),
+      ),
+    );
+    if (hasOwnMultiHopChain) return;
+
+    throw new ForbiddenException(
+      "Siz faqat o'zingizga biriktirilgan tuman(lar)ga aloqador ob'ektlar 360° dosyesini ko'ra olasiz",
+    );
+  }
+
+  private async assertOfficerCanMutateCitizen(
+    citizen: Citizen,
+    currentUser?: JwtAccessPayload,
+  ): Promise<void> {
+    const permCtx = await this.getUserPermissionsContext(currentUser);
+    if (!permCtx.isDistrictOfficer) return;
+    if (permCtx.assignedDistrictIds.length === 0) {
+      throw new ForbiddenException('Sizga tuman biriktirilmagan');
+    }
+    if (!citizen.district_id || permCtx.assignedDistrictIds.includes(citizen.district_id)) {
+      return;
+    }
+    const linked = await this.linkRepo.find({
+      where: { citizen_id: citizen.id },
+      relations: { application: true },
+    });
+    const hasAccessibleApp = linked.some(
+      (l) =>
+        l.application &&
+        !l.application.is_deleted &&
+        Boolean(l.application.district_id) &&
+        permCtx.assignedDistrictIds.includes(l.application.district_id!),
+    );
+    if (!hasAccessibleApp) {
+      throw new ForbiddenException(
+        "Siz boshqa tumanga biriktirilgan va tumaningiz ishlarida qatnashmagan fuqaro ma'lumotlarini o'zgartira olmaysiz",
+      );
+    }
   }
 
   private canEditApp(
@@ -420,9 +492,17 @@ export class IntelligenceService {
         if (!predicate(l) || !l.application || l.application.is_deleted) continue;
         if (!appSet.has(l.application_id)) {
           appSet.add(l.application_id);
-          totalAmount += Number(l.application.transfer?.amount || 0);
+          const tr = l.application.transfer;
+          if (
+            tr &&
+            !tr.is_transit &&
+            (!tr.currency || tr.currency.toUpperCase() === 'UZS') &&
+            shouldIncludeInDamageTotal(l.application.repeat_type)
+          ) {
+            totalAmount += Number(tr.amount || 0);
+          }
         }
-        if (l.role === 'SUSPECT' || l.role === 'DROPPER') {
+        if (isFraudLinkRole(l.role)) {
           suspectSet.add(l.application_id);
         } else if (l.role === 'VICTIM') {
           victimSet.add(l.application_id);
@@ -861,11 +941,13 @@ export class IntelligenceService {
     let suspectCount = 0;
     let victimCount = 0;
     let totalLoss = 0;
-    const hasUzsLoss = Array.from(byApp.values()).some(
-      (a) => a.currency === 'UZS' && (a.amount || 0) > 0,
-    );
+    const dominantRadarCurrency = (() => {
+      const appVals = Array.from(byApp.values()).filter((a) => (a.amount || 0) > 0);
+      if (appVals.some((a) => (a.currency || 'UZS').toUpperCase() === 'UZS')) return 'UZS';
+      return (appVals[0]?.currency || 'UZS').toUpperCase();
+    })();
     for (const item of byApp.values()) {
-      if (!hasUzsLoss || item.currency === 'UZS') {
+      if ((item.currency || 'UZS').toUpperCase() === dominantRadarCurrency) {
         totalLoss += item.amount || 0;
       }
       if (item.role === 'SUSPECT' || item.role === 'DROPPER' || item.role === 'TRANSIT')
@@ -943,9 +1025,11 @@ export class IntelligenceService {
     const providerMap = new Map<string, { name: string; count: number; amount: number }>();
     const allDates: number[] = [];
 
-    const hasUzsAppLoss = directApps.some(
-      (a) => (a.currency || 'UZS').toUpperCase() === 'UZS' && Number(a.transfer_amount || 0) > 0,
-    );
+    const dominantAppCurrency = (() => {
+      const nonZero = directApps.filter((a) => Number(a.transfer_amount || 0) > 0);
+      if (nonZero.some((a) => (a.currency || 'UZS').toUpperCase() === 'UZS')) return 'UZS';
+      return (nonZero[0]?.currency || 'UZS').toUpperCase();
+    })();
 
     for (const a of directApps) {
       if (a.role_in_app === 'VICTIM') victimAppsCount++;
@@ -959,7 +1043,7 @@ export class IntelligenceService {
 
       const amt = Number(a.transfer_amount || 0);
       const curr = (a.currency || 'UZS').toUpperCase();
-      if (!hasUzsAppLoss || curr === 'UZS') {
+      if (curr === dominantAppCurrency) {
         totalLossInLinkedApps += amt;
       }
 
@@ -975,7 +1059,7 @@ export class IntelligenceService {
           loss: 0,
         };
         d.count++;
-        if (!hasUzsAppLoss || curr === 'UZS') {
+        if (curr === dominantAppCurrency) {
           d.loss += amt;
         }
         districtMap.set(a.district_name, d);
@@ -998,7 +1082,7 @@ export class IntelligenceService {
           amount: 0,
         };
         p.count++;
-        if (!hasUzsAppLoss || curr === 'UZS') {
+        if (curr === dominantAppCurrency) {
           p.amount += amt;
         }
         providerMap.set(a.payment_provider, p);
@@ -1009,9 +1093,11 @@ export class IntelligenceService {
     let totalOutgoingAmount = 0;
     let totalInternalAmount = 0;
     let maxTransactionAmount = 0;
-    const hasUzsTransfer = transfers.some(
-      (t) => (t.currency || 'UZS').toUpperCase() === 'UZS' && Number(t.amount || 0) > 0,
-    );
+    const dominantTransferCurrency = (() => {
+      const nonZero = transfers.filter((t) => Number(t.amount || 0) > 0);
+      if (nonZero.some((t) => (t.currency || 'UZS').toUpperCase() === 'UZS')) return 'UZS';
+      return (nonZero[0]?.currency || 'UZS').toUpperCase();
+    })();
 
     const hourlySlots = [
       { slot: '00:00–04:00', count: 0, amount: 0 },
@@ -1025,7 +1111,7 @@ export class IntelligenceService {
     for (const tr of transfers) {
       const amt = Number(tr.amount || 0);
       const curr = (tr.currency || 'UZS').toUpperCase();
-      const countableAmt = !hasUzsTransfer || curr === 'UZS' ? amt : 0;
+      const countableAmt = curr === dominantTransferCurrency ? amt : 0;
 
       if (tr.direction === 'INCOMING') totalIncomingAmount += countableAmt;
       else if (tr.direction === 'OUTGOING') totalOutgoingAmount += countableAmt;
@@ -1139,6 +1225,7 @@ export class IntelligenceService {
         district: true,
         crime: true,
         crime_method: true,
+        damages: true,
         card: { bank: true, citizen: true },
         transfer: {
           payment_provider: true,
@@ -1252,6 +1339,60 @@ export class IntelligenceService {
       return nodeMap.get(c.id)!;
     };
 
+    const specialExitRoles = new Set<IGraphNode['role']>([
+      'CRYPTO_CASHOUT',
+      'ATM_TERMINAL',
+      'PLATFORM_CASHOUT',
+      'BANK_ACCOUNT_OUT',
+    ]);
+
+    const ensureExitNode = (tr: Transfer): IGraphNode | null => {
+      const dt = (tr.destination_type || 'CARD').toUpperCase();
+      if (dt === 'CARD') return null;
+      const role: IGraphNode['role'] =
+        dt === 'CRYPTO'
+          ? 'CRYPTO_CASHOUT'
+          : dt === 'CASH'
+            ? 'ATM_TERMINAL'
+            : dt === 'BANK_ACCOUNT'
+              ? 'BANK_ACCOUNT_OUT'
+              : 'PLATFORM_CASHOUT';
+      const nodeId = tr.receiver_identifier_id
+        ? `ident__${tr.receiver_identifier_id}`
+        : `exit__${dt}__${tr.destination_label || tr.id}`;
+      if (!nodeMap.has(nodeId)) {
+        const label =
+          tr.destination_label ||
+          tr.receiver_identifier?.raw_value ||
+          (dt === 'CASH' ? 'Bankomat / Naqdlashtirish' : dt);
+        nodeMap.set(nodeId, {
+          id: nodeId,
+          cardNumber: label,
+          maskedCard: label,
+          bankName:
+            dt === 'CRYPTO'
+              ? 'Kripto-hamyon / Birja'
+              : dt === 'CASH'
+                ? 'Naqdlashtirish (ATM)'
+                : dt === 'BANK_ACCOUNT'
+                  ? 'Bank hisob raqami'
+                  : 'Onlayn tizim / Platforma',
+          totalIn: 0,
+          totalOut: 0,
+          netFlow: 0,
+          inDegree: 0,
+          outDegree: 0,
+          reportsCount: 0,
+          reportIds: [],
+          riskScore: 85,
+          role,
+          isBlacklisted: true,
+          linkedApplications: [],
+        });
+      }
+      return nodeMap.get(nodeId)!;
+    };
+
     for (const c of cards) {
       ensureNode(c, 'TRANSIT');
     }
@@ -1259,7 +1400,9 @@ export class IntelligenceService {
     for (const tr of transfers) {
       const amt = Number(tr.amount || 0);
       const sNode = ensureNode(tr.sender_card, 'VICTIM_SOURCE');
-      const rNode = ensureNode(tr.receiver_card, 'MULE_DROPPER');
+      const rNode = tr.receiver_card
+        ? ensureNode(tr.receiver_card, 'MULE_DROPPER')
+        : ensureExitNode(tr);
       if (sNode && rNode && sNode.id !== rNode.id) {
         sNode.totalOut += amt;
         sNode.outDegree += 1;
@@ -1292,6 +1435,11 @@ export class IntelligenceService {
 
     for (const n of nodeMap.values()) {
       n.netFlow = n.totalIn - n.totalOut;
+      if (specialExitRoles.has(n.role)) {
+        droppersCount++;
+        if (n.riskScore >= 75) blacklistedCount++;
+        continue;
+      }
       if (n.inDegree > 0 && n.outDegree === 0) {
         n.role = 'MULE_DROPPER';
         n.riskScore = Math.min(95, 70 + n.inDegree * 8);
@@ -1466,8 +1614,47 @@ export class IntelligenceService {
       role_in_app: role,
       link_source: source,
       match_reasons: reasons,
-      transfer_amount: app.transfer?.amount ? Number(app.transfer.amount) : null,
-      currency: app.transfer?.currency || 'UZS',
+      transfer_amount: (() => {
+        let uzsSum = 0;
+        const seenTrIds = new Set<string>();
+        const pushTr = (t?: Transfer | null) => {
+          if (!t || t.is_transit) return;
+          if (t.id) {
+            if (seenTrIds.has(t.id)) return;
+            seenTrIds.add(t.id);
+          }
+          if (!t.currency || t.currency.toUpperCase() === 'UZS') {
+            uzsSum += Number(t.amount || 0);
+          }
+        };
+        pushTr(app.transfer);
+        for (const cf of app.custom_fields || []) {
+          pushTr(cf.transfer);
+        }
+        for (const d of app.damages || []) {
+          if (!d.currency || d.currency.toUpperCase() === 'UZS') {
+            uzsSum += Number(d.amount || 0);
+          }
+        }
+        if (uzsSum > 0) return uzsSum;
+        return app.transfer?.amount && !app.transfer.is_transit
+          ? Number(app.transfer.amount)
+          : null;
+      })(),
+      currency: (() => {
+        const hasUzs =
+          Boolean(
+            app.transfer &&
+            !app.transfer.is_transit &&
+            (!app.transfer.currency || app.transfer.currency.toUpperCase() === 'UZS') &&
+            Number(app.transfer.amount || 0) > 0,
+          ) ||
+          (app.damages || []).some(
+            (d) => (!d.currency || d.currency.toUpperCase() === 'UZS') && Number(d.amount || 0) > 0,
+          );
+        if (hasUzs) return 'UZS';
+        return app.transfer?.currency || 'UZS';
+      })(),
       payment_provider: app.transfer?.payment_provider?.name || null,
       can_edit: this.canEditApp(app.district_id, permCtx),
     };
@@ -1529,6 +1716,9 @@ export class IntelligenceService {
         receiver_owner_name: tr.receiver_card?.citizen
           ? this.formatCitizenFullName(tr.receiver_card.citizen)
           : tr.receiver_card?.full_name || null,
+        destination_type: tr.destination_type || 'CARD',
+        destination_label: tr.destination_label || tr.receiver_identifier?.raw_value || null,
+        receiver_identifier_id: tr.receiver_identifier_id || null,
         application_id: tr.application_id,
         application_number: tr.application?.application_number || null,
         images,
@@ -1741,6 +1931,12 @@ export class IntelligenceService {
         }
       }
     }
+
+    this.assertDossierDistrictAccess(permCtx, {
+      citizenDistrictId: citizen.district_id,
+      directApps: directAppEntities,
+      multiHopChains,
+    });
 
     // Tier 3: Ehtimoliy mosliklar (Karta full_name === Fuqaro F.I.O, lekin citizen_id biriktirilmagan!)
     const probableMatches: ProbableMatchItem[] = [];
@@ -2351,6 +2547,11 @@ export class IntelligenceService {
       ...rawTransfers.map((t) => t.sender_card).filter((c): c is Card => Boolean(c)),
       ...rawTransfers.map((t) => t.receiver_card).filter((c): c is Card => Boolean(c)),
     ];
+    this.assertDossierDistrictAccess(permCtx, {
+      citizenDistrictId: card.citizen?.district_id,
+      directApps: directAppEntities,
+      multiHopChains,
+    });
     const financialGraph = this.buildFinancialSubgraph(allGraphCards, rawTransfers, cardSet);
 
     return {
@@ -2418,6 +2619,10 @@ export class IntelligenceService {
 
     const directAppIds = Array.from(appRoleMap.keys());
     const directAppEntities = await this.loadDetailedApplications(directAppIds);
+    this.assertDossierDistrictAccess(permCtx, {
+      citizenDistrictId: phone.citizen?.district_id,
+      directApps: directAppEntities,
+    });
     const directApplications = directAppEntities.map((app) => {
       const m = appRoleMap.get(app.id)!;
       return this.toDossierAppItem(
@@ -2633,6 +2838,10 @@ export class IntelligenceService {
 
     const directAppIds = Array.from(appRoleMap.keys());
     const directAppEntities = await this.loadDetailedApplications(directAppIds);
+    this.assertDossierDistrictAccess(permCtx, {
+      citizenDistrictId: identifier.citizen?.district_id,
+      directApps: directAppEntities,
+    });
     const directApplications = directAppEntities.map((app) => {
       const m = appRoleMap.get(app.id)!;
       return this.toDossierAppItem(
@@ -2805,6 +3014,7 @@ export class IntelligenceService {
     this.assertCanMutate(currentUser);
     const citizen = await this.citizenRepo.findOne({ where: { id: citizenId } });
     if (!citizen) throw new NotFoundException('Fuqaro topilmadi');
+    await this.assertOfficerCanMutateCitizen(citizen, currentUser);
 
     const clean = normalizePhoneDigits(dto.phone_number);
     if (clean.length < 7) {
@@ -2856,17 +3066,53 @@ export class IntelligenceService {
     };
   }
 
+  private async clearCitizenFromEntityLinks(
+    where: { card_id?: string; phone_id?: string; identifier_id?: string },
+    prevCitizenId?: string | null,
+  ): Promise<void> {
+    if (typeof this.linkRepo.find !== 'function') return;
+    const links = await this.linkRepo.find({ where });
+    const toUpdate = links.filter(
+      (l) =>
+        l.citizen_id &&
+        (!prevCitizenId || l.citizen_id === prevCitizenId) &&
+        l.source !== 'MANUAL_OFFICER',
+    );
+    if (toUpdate.length > 0) {
+      for (const l of toUpdate) {
+        l.citizen_id = null;
+        if (l.source === 'CONFIRMED_MATCH') {
+          l.source = 'AUTO_SYNC';
+        }
+      }
+      await this.linkRepo.save(toUpdate);
+    }
+  }
+
   async removePhoneFromCitizen(phoneId: string, currentUser?: JwtAccessPayload) {
     this.assertCanMutate(currentUser);
     const phone = await this.phoneRepo.findOne({ where: { id: phoneId } });
     if (!phone) throw new NotFoundException('Telefon topilmadi');
 
+    const prevCitizenId = phone.citizen_id;
+    if (prevCitizenId) {
+      const owner = await this.citizenRepo.findOne({ where: { id: prevCitizenId } });
+      if (owner && owner.phone_number === phone.phone_number) {
+        owner.phone_number = null;
+        await this.citizenRepo.save(owner);
+      }
+    }
+
     const linkCount = await this.linkRepo.count({ where: { phone_id: phone.id } });
     if (linkCount > 0) {
-      // Arizalarda ishtirok etgan bo'lsa, master yozuvni o'chirmasdan faqat citizen_id ni uzamiz
+      // Arizalarda ishtirok etgan bo'lsa, master yozuvni o'chirmasdan faqat citizen_id ni uzamiz va arizalarni qayta sinxronlaymiz
       phone.citizen_id = null;
       phone.is_primary = false;
       await this.phoneRepo.save(phone);
+      await this.clearCitizenFromEntityLinks({ phone_id: phone.id }, prevCitizenId);
+      if (typeof this.syncService.syncApplicationsByPhoneId === 'function') {
+        await this.syncService.syncApplicationsByPhoneId(phone.id);
+      }
       return { success: true, message: 'Telefon raqami fuqaro profilidan uzildi' };
     }
 
@@ -2888,6 +3134,7 @@ export class IntelligenceService {
     this.assertCanMutate(currentUser);
     const citizen = await this.citizenRepo.findOne({ where: { id: citizenId } });
     if (!citizen) throw new NotFoundException('Fuqaro topilmadi');
+    await this.assertOfficerCanMutateCitizen(citizen, currentUser);
 
     const clean = (dto.card_number || '').replace(/\D/g, '');
     if (clean.length < 8) {
@@ -2963,8 +3210,13 @@ export class IntelligenceService {
     this.assertCanMutate(currentUser);
     const card = await this.cardRepo.findOne({ where: { id: cardId } });
     if (!card) throw new NotFoundException('Karta topilmadi');
+    const prevCitizenId = card.citizen_id;
     card.citizen_id = null;
     await this.cardRepo.save(card);
+    await this.clearCitizenFromEntityLinks({ card_id: card.id }, prevCitizenId);
+    if (typeof this.syncService.syncApplicationsByCardId === 'function') {
+      await this.syncService.syncApplicationsByCardId(card.id);
+    }
     return { success: true, message: 'Karta fuqaro profilidan uzildi' };
   }
 
@@ -2974,6 +3226,11 @@ export class IntelligenceService {
     currentUser?: JwtAccessPayload,
   ) {
     this.assertCanMutate(currentUser);
+    if (isPhoneLikeFieldKey(dto.type) || isCardLikeFieldKey(dto.type)) {
+      throw new BadRequestException(
+        "Telefon raqam va plastik kartalar yagona master jadvallar ('phones' / 'cards') orqali biriktirilishi shart",
+      );
+    }
     const citizen = await this.citizenRepo.findOne({ where: { id: citizenId } });
     if (!citizen) throw new NotFoundException('Fuqaro topilmadi');
 
@@ -3010,10 +3267,20 @@ export class IntelligenceService {
     const ident = await this.identifierRepo.findOne({ where: { id: identifierId } });
     if (!ident) throw new NotFoundException('Identifikator topilmadi');
 
+    const prevCitizenId = ident.citizen_id;
     const linkCount = await this.linkRepo.count({ where: { identifier_id: ident.id } });
-    if (linkCount > 0) {
+    const transferRefCount =
+      typeof this.transferRepo.count === 'function'
+        ? await this.transferRepo.count({ where: { receiver_identifier_id: ident.id } })
+        : 0;
+
+    if (linkCount > 0 || transferRefCount > 0) {
       ident.citizen_id = null;
       await this.identifierRepo.save(ident);
+      await this.clearCitizenFromEntityLinks({ identifier_id: ident.id }, prevCitizenId);
+      if (typeof this.syncService.syncApplicationsByIdentifierId === 'function') {
+        await this.syncService.syncApplicationsByIdentifierId(ident.id);
+      }
       return { success: true, message: 'Identifikator fuqaro profilidan uzildi' };
     }
 
@@ -3035,6 +3302,7 @@ export class IntelligenceService {
     this.assertCanMutate(currentUser);
     const citizen = await this.citizenRepo.findOne({ where: { id: dto.citizen_id } });
     if (!citizen) throw new NotFoundException('Fuqaro topilmadi');
+    await this.assertOfficerCanMutateCitizen(citizen, currentUser);
 
     if (dto.entity_type === 'card') {
       const card = await this.cardRepo.findOne({ where: { id: dto.entity_id } });
@@ -3117,10 +3385,28 @@ export class IntelligenceService {
       destination_value?: string;
       destination_label?: string;
       destination_details?: Record<string, unknown>;
+      is_transit?: boolean;
+      parent_transfer_id?: string;
     },
     currentUser?: JwtAccessPayload,
   ) {
     this.assertCanMutate(currentUser);
+
+    if (dto.application_id) {
+      const targetApp = await this.appRepo.findOne({
+        where: { id: dto.application_id, is_deleted: false },
+        select: { id: true, district_id: true },
+      });
+      if (!targetApp) {
+        throw new NotFoundException('Ariza topilmadi');
+      }
+      const permCtx = await this.getUserPermissionsContext(currentUser);
+      if (!this.canEditApp(targetApp.district_id, permCtx)) {
+        throw new ForbiddenException(
+          "Siz faqat o'zingizga biriktirilgan tuman(lar) arizalariga o'tkazma qo'sha olasiz",
+        );
+      }
+    }
 
     const parsedAmount = Number(dto.amount);
     if (!Number.isFinite(parsedAmount) || parsedAmount < 0) {
@@ -3153,16 +3439,8 @@ export class IntelligenceService {
       return bank.id;
     };
 
-    const resolveIdentType = (channelType: TransferDestinationType, plat: string): string => {
-      if (channelType === TransferDestinationType.CRYPTO) return 'crypto_wallet';
-      if (channelType === TransferDestinationType.BANK_ACCOUNT) return 'bank_account';
-      if (channelType === TransferDestinationType.PLATFORM) {
-        return plat
-          ? `platform_${plat.toLowerCase().replace(/[^a-z0-9]+/g, '_')}`
-          : 'online_platform';
-      }
-      return 'cashout_destination';
-    };
+    const resolveIdentType = (channelType: TransferDestinationType, plat: string): string =>
+      resolveCanonicalChannelIdentifierType(channelType, plat);
 
     const resolveTypeLabel = (
       channelType: TransferDestinationType,
@@ -3382,6 +3660,8 @@ export class IntelligenceService {
       receiver_identifier_id: receiverIdentifierId,
       destination_label: destLabel,
       destination_details: Object.keys(destDetails).length > 0 ? destDetails : null,
+      is_transit: dto.is_transit !== undefined ? Boolean(dto.is_transit) : true,
+      parent_transfer_id: dto.parent_transfer_id || null,
     });
 
     let saved: Transfer;

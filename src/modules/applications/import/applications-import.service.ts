@@ -28,6 +28,7 @@ import { DESTINATION_TYPE_LABELS } from '../../../common/utils/excel-style.util'
 import { formatUzbekName } from '../../../common/utils/name-formatter.util';
 import {
   isPgUniqueViolation,
+  normalizeApostrophes,
   normalizeCardNumber,
   normalizePassport,
   normalizePinfl,
@@ -2765,8 +2766,17 @@ export class ApplicationsImportService {
         }
       }
 
-      const extraAmountSum = r.extraTransfers.reduce((acc, t) => acc + Number(t.amount || 0), 0);
-      const nonCardSum = r.nonCardDamages.reduce((acc, d) => acc + Number(d.amount || 0), 0);
+      const baseCurrency = (r.transferCurrency || 'UZS').toUpperCase();
+      const extraAmountSum = r.extraTransfers.reduce(
+        (acc, t) =>
+          (t.currency || 'UZS').toUpperCase() === baseCurrency ? acc + Number(t.amount || 0) : acc,
+        0,
+      );
+      const nonCardSum = r.nonCardDamages.reduce(
+        (acc, d) =>
+          (d.currency || 'UZS').toUpperCase() === baseCurrency ? acc + Number(d.amount || 0) : acc,
+        0,
+      );
       const totalAmount = Number(r.transferAmount || 0) + extraAmountSum + nonCardSum;
       const hasPrimaryTransfer = Boolean(
         r.victimCardNumber ||
@@ -2866,6 +2876,12 @@ export class ApplicationsImportService {
     const citizenRepo = manager.getRepository(Citizen);
     let existing: Citizen | null = null;
 
+    const rowFullName =
+      [row.citizenLastName, row.citizenFirstName, row.citizenMiddleName]
+        .filter((p): p is string => Boolean(p && p.trim()))
+        .join(' ')
+        .trim() || null;
+
     if (row.citizenPassport) {
       existing = await citizenRepo.findOne({ where: { passport: row.citizenPassport } });
     }
@@ -2873,14 +2889,22 @@ export class ApplicationsImportService {
       existing = await citizenRepo.findOne({ where: { pinfl: row.citizenPinfl } });
     }
     if (!existing && row.citizenPhone) {
-      existing = await citizenRepo.findOne({ where: { phone_number: row.citizenPhone } });
+      const byPhone = await citizenRepo.findOne({ where: { phone_number: row.citizenPhone } });
+      if (byPhone) {
+        const sameOrEmptyName =
+          !rowFullName ||
+          !byPhone.full_name ||
+          normalizeApostrophes(rowFullName).toLowerCase() ===
+            normalizeApostrophes(byPhone.full_name).toLowerCase();
+        const noPassportConflict =
+          !row.citizenPassport || !byPhone.passport || byPhone.passport === row.citizenPassport;
+        const noPinflConflict =
+          !row.citizenPinfl || !byPhone.pinfl || byPhone.pinfl === row.citizenPinfl;
+        if (sameOrEmptyName && noPassportConflict && noPinflConflict) {
+          existing = byPhone;
+        }
+      }
     }
-
-    const rowFullName =
-      [row.citizenLastName, row.citizenFirstName, row.citizenMiddleName]
-        .filter((p): p is string => Boolean(p && p.trim()))
-        .join(' ')
-        .trim() || null;
 
     if (existing) {
       // Mavjud tasdiqlangan ma'lumotlarni buzmasdan faqat bo'sh maydonlarni to'ldiramiz
@@ -2890,12 +2914,18 @@ export class ApplicationsImportService {
         changed = true;
       }
       if (row.citizenPassport && !existing.passport) {
-        existing.passport = row.citizenPassport;
-        changed = true;
+        const passTaken = await citizenRepo.findOne({ where: { passport: row.citizenPassport } });
+        if (!passTaken || passTaken.id === existing.id) {
+          existing.passport = row.citizenPassport;
+          changed = true;
+        }
       }
       if (row.citizenPinfl && !existing.pinfl) {
-        existing.pinfl = row.citizenPinfl;
-        changed = true;
+        const pinflTaken = await citizenRepo.findOne({ where: { pinfl: row.citizenPinfl } });
+        if (!pinflTaken || pinflTaken.id === existing.id) {
+          existing.pinfl = row.citizenPinfl;
+          changed = true;
+        }
       }
       if (row.citizenPhone && !existing.phone_number) {
         existing.phone_number = row.citizenPhone;
@@ -2958,6 +2988,21 @@ export class ApplicationsImportService {
     return citizenRepo.save(created);
   }
 
+  private async isCardFlaggedAsFraudInTx(manager: EntityManager, cardId: string): Promise<boolean> {
+    if (!manager.query) return false;
+    const rows: Array<{ is_fraud: boolean }> = await manager.query(
+      `SELECT (
+         EXISTS (SELECT 1 FROM transfers WHERE receiver_card_id = $1)
+         OR EXISTS (
+           SELECT 1 FROM entity_application_links
+           WHERE card_id = $1 AND role IN ('DROPPER', 'SUSPECT', 'TRANSIT')
+         )
+       ) AS is_fraud`,
+      [cardId],
+    );
+    return Boolean(rows?.[0]?.is_fraud);
+  }
+
   private async upsertCardInTx(
     manager: EntityManager,
     params: {
@@ -2980,8 +3025,11 @@ export class ApplicationsImportService {
         changed = true;
       }
       if (params.citizenId && !existing.citizen_id) {
-        existing.citizen_id = params.citizenId;
-        changed = true;
+        const isFraud = await this.isCardFlaggedAsFraudInTx(manager, existing.id);
+        if (!isFraud) {
+          existing.citizen_id = params.citizenId;
+          changed = true;
+        }
       }
       return changed ? cardRepo.save(existing) : existing;
     }
@@ -3265,11 +3313,13 @@ export class ApplicationsImportService {
             const extra = row.extraTransfers[idx];
             let senderCardId = primaryVictimCardId;
             if (extra.victimCardNumber) {
+              const isSameAsPrimaryVictimCard =
+                Boolean(row.victimCardNumber) && extra.victimCardNumber === row.victimCardNumber;
               const sCard = await this.upsertCardInTx(manager, {
                 cardNumber: extra.victimCardNumber,
                 bankId: extra.victimBankId,
                 fullName: null,
-                citizenId: citizen.id,
+                citizenId: isSameAsPrimaryVictimCard ? citizen.id : null,
               });
               senderCardId = sCard.id;
             }

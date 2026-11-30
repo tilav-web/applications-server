@@ -1,12 +1,14 @@
 import { Column, Entity, Index, JoinColumn, ManyToOne, OneToMany } from 'typeorm';
 
 import { BaseEntity } from '../../../common/database/base.entity';
+import { nullableNumericTransformer } from '../../../common/database/numeric.transformer';
 import type { SuspectTreeNode } from '../../applications/application.entity';
 import { Crime } from '../../applications/crimes/crime.entity';
 import { CrimeMethod } from '../../applications/crimes/methods/crime-method.entity';
 import { DecisionType } from '../../applications/decision-types/decision-type.entity';
 import { DepartmentService } from '../../applications/department-services/department-service.entity';
 import { District } from '../../applications/districts/district.entity';
+import { ApplicationDocument } from '../../applications/documents/application-document.entity';
 import { ApplicationStatus } from '../../applications/statuses/application-status.entity';
 import { User } from '../../users/user.entity';
 import { DetectedCrimeEvidence } from './detected-crime-evidence.entity';
@@ -47,8 +49,12 @@ export enum DetectedCrimeQualification {
 @Index('IDX_detected_crimes_status_id', ['status_id'])
 @Index('IDX_detected_crimes_crime_id', ['crime_id'])
 @Index('IDX_detected_crimes_deadline_at', ['deadline_at'])
+@Index('UQ_detected_crimes_active_case_number', ['case_number'], {
+  unique: true,
+  where: '"is_deleted" = false AND "case_number" IS NOT NULL',
+})
 export class DetectedCrime extends BaseEntity {
-  @Column({ name: 'case_number', type: 'varchar', length: 60, unique: true, nullable: true })
+  @Column({ name: 'case_number', type: 'varchar', length: 60, nullable: true })
   case_number: string | null;
 
   @Column({ name: 'title', type: 'varchar', length: 255 })
@@ -133,7 +139,14 @@ export class DetectedCrime extends BaseEntity {
   @Column({ name: 'suspect_tree', type: 'jsonb', nullable: true, default: () => "'[]'" })
   suspect_tree: SuspectTreeNode[] | null;
 
-  @Column({ name: 'estimated_damage', type: 'numeric', precision: 18, scale: 2, nullable: true })
+  @Column({
+    name: 'estimated_damage',
+    type: 'numeric',
+    precision: 18,
+    scale: 2,
+    nullable: true,
+    transformer: nullableNumericTransformer,
+  })
   estimated_damage: number | null;
 
   @Column({ name: 'officer_notes', type: 'text', nullable: true })
@@ -222,4 +235,7 @@ export class DetectedCrime extends BaseEntity {
 
   @OneToMany(() => DetectedCrimeEvidence, (e) => e.detected_crime, { cascade: true })
   evidences: DetectedCrimeEvidence[];
+
+  @OneToMany(() => ApplicationDocument, (doc) => doc.detected_crime)
+  documents: ApplicationDocument[];
 }

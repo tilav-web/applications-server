@@ -5,7 +5,12 @@ import { FindOptionsWhere, ILike, Repository } from 'typeorm';
 import { assertNoDependencies } from '../../../common/database/dependency-guard.util';
 import type { PaginatedResult } from '../../../common/interfaces/pagination.interface';
 import { formatTitleCase } from '../../../common/utils/name-formatter.util';
-import { isPgUniqueViolation } from '../../../common/utils/normalization.util';
+import {
+  escapeLikePattern,
+  getApostropheVariants,
+  isPgUniqueViolation,
+  normalizeApostrophes,
+} from '../../../common/utils/normalization.util';
 import { Crime } from './crime.entity';
 import type { CreateCrimeDto } from './dto/create-crime.dto';
 import type { UpdateCrimeDto } from './dto/update-crime.dto';
@@ -46,21 +51,26 @@ export class CrimesService implements OnModuleInit {
   }
 
   async create(dto: CreateCrimeDto): Promise<Crime> {
-    const article = dto.article ? formatTitleCase(dto.article.trim()) : '';
+    const article = dto.article ? formatTitleCase(normalizeApostrophes(dto.article).trim()) : '';
     if (!article) throw new BadRequestException('Jinoyat moddasi kiritilishi shart');
-    const existing = await this.crimeRepo.findOne({ where: { article: ILike(article) } });
+    const variants = getApostropheVariants(article);
+    const findExisting = () =>
+      this.crimeRepo.findOne({
+        where: variants.map((v) => ({ article: ILike(escapeLikePattern(v)) })),
+      });
+    const existing = await findExisting();
     if (existing) return existing;
 
     const crime = this.crimeRepo.create({
       ...dto,
       article,
-      title: dto.title ? formatTitleCase(dto.title.trim()) : article,
+      title: dto.title ? formatTitleCase(normalizeApostrophes(dto.title).trim()) : article,
     });
     try {
       return await this.crimeRepo.save(crime);
     } catch (err) {
       if (isPgUniqueViolation(err)) {
-        const raceExisting = await this.crimeRepo.findOne({ where: { article: ILike(article) } });
+        const raceExisting = await findExisting();
         if (raceExisting) return raceExisting;
       }
       throw err;
@@ -72,8 +82,8 @@ export class CrimesService implements OnModuleInit {
     const skip = (page - 1) * limit;
 
     let where: FindOptionsWhere<Crime> | FindOptionsWhere<Crime>[] = {};
-    if (search) {
-      const q = `%${search}%`;
+    if (search && search.trim()) {
+      const q = `%${escapeLikePattern(normalizeApostrophes(search.trim()))}%`;
       where = [{ article: ILike(q) }, { title: ILike(q) }, { category: ILike(q) }];
     }
 
@@ -116,9 +126,14 @@ export class CrimesService implements OnModuleInit {
     const crime = await this.findOne(id);
     const updatedData: Partial<Crime> = { ...dto };
     if (dto.article !== undefined) {
-      const nextArticle = dto.article ? formatTitleCase(dto.article.trim()) : '';
+      const nextArticle = dto.article
+        ? formatTitleCase(normalizeApostrophes(dto.article).trim())
+        : '';
       if (!nextArticle) throw new BadRequestException("Jinoyat moddasi bo'sh bo'lishi mumkin emas");
-      const existing = await this.crimeRepo.findOne({ where: { article: ILike(nextArticle) } });
+      const variants = getApostropheVariants(nextArticle);
+      const existing = await this.crimeRepo.findOne({
+        where: variants.map((v) => ({ article: ILike(escapeLikePattern(v)) })),
+      });
       if (existing && existing.id !== id) {
         throw new BadRequestException(`"${nextArticle}" jinoyat moddasi allaqachon mavjud`);
       }
@@ -126,7 +141,7 @@ export class CrimesService implements OnModuleInit {
     }
     if (dto.title !== undefined) {
       updatedData.title = dto.title
-        ? formatTitleCase(dto.title.trim())
+        ? formatTitleCase(normalizeApostrophes(dto.title).trim())
         : updatedData.article || crime.article;
     }
     Object.assign(crime, updatedData);
@@ -156,6 +171,13 @@ export class CrimesService implements OnModuleInit {
           table: 'application_custom_fields',
           column: 'crime_id',
           label: "ariza qo'shimcha maydoni",
+          extraWhere:
+            'application_id IS NULL OR EXISTS (SELECT 1 FROM applications a WHERE a.id = application_id AND a.is_deleted = false)',
+        },
+        {
+          table: 'crime_method_crimes',
+          column: 'crime_id',
+          label: "jinoyat sodir etish usuli bog'lamasi",
         },
       ],
     );

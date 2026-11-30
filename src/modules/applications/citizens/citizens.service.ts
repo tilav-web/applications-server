@@ -9,6 +9,7 @@ import type { Response } from 'express';
 import { In, Repository } from 'typeorm';
 
 import { assertNoDependencies } from '../../../common/database/dependency-guard.util';
+import { Role } from '../../../common/enums/role.enum';
 import type { PaginatedResult } from '../../../common/interfaces/pagination.interface';
 import type { JwtAccessPayload } from '../../../common/types/jwt-payload.interface';
 import { getAllowedDistrictIds } from '../../../common/utils/district-scope.util';
@@ -39,7 +40,10 @@ export class CitizensService {
     private readonly intelligenceSync: IntelligenceSyncService,
   ) {}
 
-  async create(dto: CreateCitizenDto): Promise<Citizen> {
+  async create(dto: CreateCitizenDto, currentUser?: JwtAccessPayload): Promise<Citizen> {
+    if (currentUser?.role === Role.BOSS || currentUser?.role === Role.USER) {
+      throw new ForbiddenException("Ushbu foydalanuvchi hisobi faqat ko'rish rejimida ishlaydi");
+    }
     const cleanPassport = normalizePassport(dto.passport);
     const cleanPinfl = normalizePinfl(dto.pinfl);
     const cleanPhone = normalizeUzPhone(dto.phone_number);
@@ -47,13 +51,33 @@ export class CitizensService {
     const formattedFullName = rawFullName ? formatUzbekName(rawFullName) : null;
 
     const findExisting = async (): Promise<Citizen | null> => {
-      if (cleanPassport) {
-        const existing = await this.citizenRepo.findOne({ where: { passport: cleanPassport } });
-        if (existing) return existing;
+      const byPassport = cleanPassport
+        ? await this.citizenRepo.findOne({ where: { passport: cleanPassport } })
+        : null;
+      const byPinfl = cleanPinfl
+        ? await this.citizenRepo.findOne({ where: { pinfl: cleanPinfl } })
+        : null;
+
+      if (byPassport && byPinfl && byPassport.id !== byPinfl.id) {
+        throw new ConflictException(
+          'Kiritilgan pasport va JSHSHIR ikki xil fuqaroga tegishli. Maʼlumotlarni tekshiring',
+        );
       }
-      if (cleanPinfl) {
-        const existing = await this.citizenRepo.findOne({ where: { pinfl: cleanPinfl } });
-        if (existing) return existing;
+      if (byPassport) {
+        if (cleanPinfl && byPassport.pinfl && byPassport.pinfl !== cleanPinfl) {
+          throw new ConflictException(
+            'Ushbu pasport egasiga boshqa JSHSHIR biriktirilgan. Maʼlumotlarni tekshiring',
+          );
+        }
+        return byPassport;
+      }
+      if (byPinfl) {
+        if (cleanPassport && byPinfl.passport && byPinfl.passport !== cleanPassport) {
+          throw new ConflictException(
+            'Ushbu JSHSHIR egasiga boshqa pasport biriktirilgan. Maʼlumotlarni tekshiring',
+          );
+        }
+        return byPinfl;
       }
       if (cleanPhone && cleanPhone.length >= 7 && formattedFullName) {
         const existing = await this.citizenRepo.findOne({
@@ -258,6 +282,7 @@ export class CitizensService {
           phones: true,
           digital_identifiers: true,
           applications: true,
+          workplace: true,
           district: true,
           neighborhood: true,
           occupation_category: true,
@@ -266,12 +291,13 @@ export class CitizensService {
       });
       const orderMap = new Map(ids.map((id, idx) => [id, idx]));
       items.sort((a, b) => (orderMap.get(a.id) ?? 0) - (orderMap.get(b.id) ?? 0));
-      if (allowedDistrictIds !== null) {
-        for (const item of items) {
-          item.applications = (item.applications || []).filter(
-            (a) => !a.is_deleted && a.district_id && allowedDistrictIds.includes(a.district_id),
-          );
-        }
+      for (const item of items) {
+        item.applications = (item.applications || []).filter(
+          (a) =>
+            !a.is_deleted &&
+            (allowedDistrictIds === null ||
+              (Boolean(a.district_id) && allowedDistrictIds.includes(a.district_id!))),
+        );
       }
     }
 
@@ -326,10 +352,13 @@ export class CitizensService {
           "Siz faqat o'zingizga biriktirilgan tuman(lar) fuqarolarini ko'rishingiz mumkin",
         );
       }
-      citizen.applications = (citizen.applications || []).filter(
-        (a) => !a.is_deleted && a.district_id && allowedDistrictIds.includes(a.district_id),
-      );
     }
+    citizen.applications = (citizen.applications || []).filter(
+      (a) =>
+        !a.is_deleted &&
+        (allowedDistrictIds === null ||
+          (Boolean(a.district_id) && allowedDistrictIds.includes(a.district_id!))),
+    );
 
     return citizen;
   }
@@ -339,6 +368,9 @@ export class CitizensService {
     dto: UpdateCitizenDto,
     currentUser?: JwtAccessPayload,
   ): Promise<Citizen> {
+    if (currentUser?.role === Role.BOSS || currentUser?.role === Role.USER) {
+      throw new ForbiddenException("Ushbu foydalanuvchi hisobi faqat ko'rish rejimida ishlaydi");
+    }
     const citizen = await this.findOne(id, currentUser);
     const {
       first_name: legacyFirstName,
@@ -426,11 +458,12 @@ export class CitizensService {
     }
     const reloaded = await this.findOne(id);
     const allowedDistrictIds = await getAllowedDistrictIds(this.userRepo, currentUser);
-    if (allowedDistrictIds !== null) {
-      reloaded.applications = (reloaded.applications || []).filter(
-        (a) => !a.is_deleted && a.district_id && allowedDistrictIds.includes(a.district_id),
-      );
-    }
+    reloaded.applications = (reloaded.applications || []).filter(
+      (a) =>
+        !a.is_deleted &&
+        (allowedDistrictIds === null ||
+          (Boolean(a.district_id) && allowedDistrictIds.includes(a.district_id!))),
+    );
     return reloaded;
   }
 
@@ -445,18 +478,42 @@ export class CitizensService {
         extraWhere: 'is_deleted = false',
       },
       { table: 'cards', column: 'citizen_id', label: 'plastik karta' },
-      { table: 'detected_crime_suspects', column: 'citizen_id', label: 'aniqlangan jinoyat' },
+      {
+        table: 'detected_crime_suspects',
+        column: 'citizen_id',
+        label: 'aniqlangan jinoyat',
+        extraWhere:
+          'EXISTS (SELECT 1 FROM detected_crimes dc WHERE dc.id = detected_crime_id AND dc.is_deleted = false)',
+      },
       {
         table: 'application_custom_fields',
         column: 'citizen_id',
         label: "ariza qo'shimcha maydoni",
+        extraWhere:
+          'application_id IS NULL OR EXISTS (SELECT 1 FROM applications a WHERE a.id = application_id AND a.is_deleted = false)',
       },
       {
         table: 'transfer_custom_fields',
         column: 'citizen_id',
         label: "o'tkazma qo'shimcha maydoni",
+        extraWhere:
+          'transfer_id IS NULL OR NOT EXISTS (SELECT 1 FROM transfers tr INNER JOIN applications a ON (a.id = tr.application_id OR a.transfer_id = tr.id) WHERE tr.id = transfer_id AND a.is_deleted = true)',
       },
     ]);
+    await this.citizenRepo.manager.query(
+      `DELETE FROM "detected_crime_suspects"
+       WHERE "citizen_id" = $1
+         AND EXISTS (SELECT 1 FROM "detected_crimes" dc WHERE dc."id" = "detected_crime_id" AND dc."is_deleted" = true)`,
+      [citizen.id],
+    );
+    await this.citizenRepo.manager.query(
+      `DELETE FROM "entity_application_links"
+       WHERE "citizen_id" = $1
+         AND "card_id" IS NULL
+         AND "phone_id" IS NULL
+         AND "identifier_id" IS NULL`,
+      [citizen.id],
+    );
     await this.citizenRepo.remove(citizen);
     return { success: true, message: "Fuqaro muvaffaqiyatli o'chirildi" };
   }
@@ -502,12 +559,13 @@ export class CitizensService {
           })
         : [];
 
-    if (allowedDistrictIds !== null) {
-      for (const item of items) {
-        item.applications = (item.applications || []).filter(
-          (a) => !a.is_deleted && a.district_id && allowedDistrictIds.includes(a.district_id),
-        );
-      }
+    for (const item of items) {
+      item.applications = (item.applications || []).filter(
+        (a) =>
+          !a.is_deleted &&
+          (allowedDistrictIds === null ||
+            (Boolean(a.district_id) && allowedDistrictIds.includes(a.district_id!))),
+      );
     }
 
     const workbook = await this.excelService.generateWorkbook(items);

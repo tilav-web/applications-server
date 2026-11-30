@@ -10,6 +10,7 @@ import {
 } from 'typeorm';
 
 import { BaseEntity } from '../../../common/database/base.entity';
+import { nullableNumericTransformer } from '../../../common/database/numeric.transformer';
 import { TransferDestinationType } from '../../../common/enums/transfer-destination-type.enum';
 import { TransferStatus } from '../../../common/enums/transfer-status.enum';
 import { DigitalIdentifierEntity } from '../../intelligence/entities/digital-identifier.entity';
@@ -27,6 +28,8 @@ import { PaymentProvider } from './payment_providers/payment_provider.entity';
 @Index('IDX_transfers_transfer_at', ['transfer_at'])
 @Index('IDX_transfers_destination_type', ['destination_type'])
 @Index('IDX_transfers_receiver_identifier_id', ['receiver_identifier_id'])
+@Index('IDX_transfers_is_transit', ['is_transit'])
+@Index('IDX_transfers_parent_transfer_id', ['parent_transfer_id'])
 export class Transfer extends BaseEntity {
   @Column({
     name: 'transaction_id',
@@ -43,6 +46,7 @@ export class Transfer extends BaseEntity {
     precision: 18,
     scale: 2,
     nullable: true,
+    transformer: nullableNumericTransformer,
   })
   amount: number | null;
 
@@ -171,6 +175,24 @@ export class Transfer extends BaseEntity {
 
   @Column({ name: 'destination_details', type: 'jsonb', nullable: true })
   destination_details: Record<string, unknown> | null;
+
+  /**
+   * Tranzit (vipiska bo'yicha keyingi o'tkazma) belgisi.
+   * true bo'lsa, ushbu o'tkazma jabrlanuvchining birlamchi zarariga qayta qo'shilmaydi
+   * va jo'natuvchi karta VICTIM emas, TRANSIT sifatida indekslanadi.
+   */
+  @Column({ name: 'is_transit', type: 'boolean', default: false })
+  is_transit: boolean;
+
+  @Column({ name: 'parent_transfer_id', type: 'uuid', nullable: true })
+  parent_transfer_id: string | null;
+
+  @ManyToOne(() => Transfer, {
+    nullable: true,
+    onDelete: 'SET NULL',
+  })
+  @JoinColumn({ name: 'parent_transfer_id' })
+  parent_transfer: Transfer | null;
 
   // Dinamik qo'shimcha maydonlar (Chek rasmlari, fayllar, kvitansiya, qo'shimcha parametrlar)
   @OneToMany(() => TransferCustomField, (field) => field.transfer, {

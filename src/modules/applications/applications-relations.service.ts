@@ -248,6 +248,7 @@ export class ApplicationsRelationsService {
   private computeAppLoss(app: Application, transfers: Transfer[]): number {
     let sum = 0;
     for (const tr of transfers) {
+      if (tr.is_transit) continue;
       const curr = (tr.currency || 'UZS').toUpperCase();
       if (curr === 'UZS' && tr.amount) {
         sum += Number(tr.amount) || 0;
@@ -260,9 +261,6 @@ export class ApplicationsRelationsService {
           sum += Number(dmg.amount) || 0;
         }
       }
-    }
-    if (sum === 0 && transfers.length > 0 && transfers[0].amount) {
-      return Number(transfers[0].amount) || 0;
     }
     return sum;
   }
@@ -304,14 +302,18 @@ export class ApplicationsRelationsService {
     else if (app.card_id) cardIds.add(app.card_id);
 
     for (const tr of appTransfers) {
-      if (tr.receiver_card) registerCard(tr.receiver_card, 'RECEIVER');
+      const isTransit = Boolean(tr.is_transit);
+      if (tr.receiver_card) registerCard(tr.receiver_card, isTransit ? 'TRANSIT' : 'RECEIVER');
       else if (tr.receiver_card_id) {
         cardIds.add(tr.receiver_card_id);
         fraudCardIds.add(tr.receiver_card_id);
       }
 
-      if (tr.sender_card) registerCard(tr.sender_card, 'SENDER');
-      else if (tr.sender_card_id) cardIds.add(tr.sender_card_id);
+      if (tr.sender_card) registerCard(tr.sender_card, isTransit ? 'TRANSIT' : 'SENDER');
+      else if (tr.sender_card_id) {
+        cardIds.add(tr.sender_card_id);
+        if (isTransit) fraudCardIds.add(tr.sender_card_id);
+      }
 
       if (tr.card) registerCard(tr.card, 'RELATED');
       else if (tr.card_id) cardIds.add(tr.card_id);

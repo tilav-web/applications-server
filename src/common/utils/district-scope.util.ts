@@ -6,14 +6,22 @@ import { Role } from '../enums/role.enum';
 import type { JwtAccessPayload } from '../types/jwt-payload.interface';
 
 /**
- * DISTRICT_OFFICER uchun biriktirilgan tuman ID larini qaytaradi.
- * Boshqa rollar (SUPER_ADMIN, ADMIN, BOSS, STAFF va b.) uchun `null` qaytaradi (cheklovsiz).
+ * Faqat o'ziga biriktirilgan tuman(lar) doirasida ko'ra oladigan va tahrirlaydigan rollar.
+ * Rahbariyat va viloyat boshqarmasi (SUPER_ADMIN, ADMIN, BOSS, STAFF, INSPECTOR) uchun false.
+ */
+export function isDistrictScopedRole(role?: Role | string | null): boolean {
+  return role === Role.DISTRICT_OFFICER || role === Role.OPERATOR || role === Role.USER;
+}
+
+/**
+ * Tuman darajasidagi rollar (DISTRICT_OFFICER, OPERATOR, USER) uchun biriktirilgan tuman ID larini qaytaradi.
+ * Boshqa rollar (SUPER_ADMIN, ADMIN, BOSS, STAFF, INSPECTOR) uchun `null` qaytaradi (cheklovsiz).
  */
 export async function getAllowedDistrictIds(
   userRepo: Repository<User>,
   currentUser?: JwtAccessPayload | null,
 ): Promise<string[] | null> {
-  if (!currentUser || currentUser.role !== Role.DISTRICT_OFFICER) {
+  if (!currentUser || !isDistrictScopedRole(currentUser.role)) {
     return null;
   }
 

@@ -83,6 +83,12 @@ export class DepartmentServicesService implements OnModuleInit {
         label: 'ariza',
         extraWhere: 'is_deleted = false',
       },
+      {
+        table: 'detected_crimes',
+        column: 'department_service_id',
+        label: 'aniqlangan jinoyat',
+        extraWhere: 'is_deleted = false',
+      },
     ]);
     await this.repo.remove(ds);
     return { success: true, message: "Sohaviy xizmat o'chirildi" };

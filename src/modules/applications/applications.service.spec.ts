@@ -646,6 +646,33 @@ describe('ApplicationsService', () => {
       expect(slaQueueService.cancelForApplication).toHaveBeenCalledWith(UUID_1);
       expect(res.success).toBe(true);
     });
+
+    it('promotes earliest active child to new root and re-points grandchildren when root application is soft-deleted', async () => {
+      applicationRepo.findOne.mockResolvedValue({
+        id: UUID_1,
+        created_by_id: 'u-admin',
+        parent_application_id: null,
+        root_application_id: null,
+        status_history: [],
+        custom_fields: [],
+      });
+      applicationRepo.find.mockResolvedValueOnce([
+        { id: 'child-1', parent_application_id: UUID_1, repeat_sequence: 2 },
+        { id: 'grandchild-2', parent_application_id: 'child-1', repeat_sequence: 3 },
+      ]);
+      userRepo.findOne.mockResolvedValue({ id: 'u-admin' });
+
+      await service.remove(UUID_1, ADMIN_USER);
+
+      expect(applicationRepo.update).toHaveBeenCalledWith('child-1', {
+        parent_application_id: null,
+        root_application_id: null,
+        repeat_sequence: 1,
+      });
+      expect(applicationRepo.update).toHaveBeenCalledWith('grandchild-2', {
+        root_application_id: 'child-1',
+      });
+    });
   });
 
   describe('exportCyberControlTemplate', () => {

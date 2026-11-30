@@ -1,5 +1,6 @@
 import type { Repository } from 'typeorm';
 
+import { Role } from '../../common/enums/role.enum';
 import { TransferDestinationType } from '../../common/enums/transfer-destination-type.enum';
 import type { Application } from '../applications/application.entity';
 import type { Bank } from '../applications/transfers/banks/bank.entity';
@@ -115,7 +116,17 @@ describe('FinancialFlowService', () => {
     ];
 
     const flowService = new FinancialFlowService(
-      { find: jest.fn().mockResolvedValue([cardA, cardB]) } as unknown as Repository<Card>,
+      {
+        find: jest.fn().mockResolvedValue([cardA, cardB]),
+        createQueryBuilder: jest.fn(() => ({
+          leftJoin: jest.fn().mockReturnThis(),
+          select: jest.fn().mockReturnThis(),
+          where: jest.fn().mockReturnThis(),
+          orWhere: jest.fn().mockReturnThis(),
+          take: jest.fn().mockReturnThis(),
+          getMany: jest.fn().mockResolvedValue([cardA]),
+        })),
+      } as unknown as Repository<Card>,
       { find: jest.fn().mockResolvedValue(transfers) } as unknown as Repository<Transfer>,
       { find: jest.fn().mockResolvedValue([]) } as unknown as Repository<Application>,
       {} as Repository<Bank>,
@@ -139,5 +150,77 @@ describe('FinancialFlowService', () => {
       displayAmount: 950,
     });
     expect(e3).toMatchObject({ from: 'ident__ident-crypto-2', to: 'card-b', currency: 'UZS' });
+
+    // Regression: filtering by a single card (searchCard) MUST keep its connected flow edge + neighbor node!
+    const searchedSubgraph = await flowService.getNetworkGraph({ searchCard: '8600120000001111' });
+    expect(searchedSubgraph.edges.map((e) => e.id)).toEqual(['tr-1']);
+    expect(searchedSubgraph.nodes.map((n) => n.id)).toEqual(
+      expect.arrayContaining(['card-a', 'ident__ident-crypto-1']),
+    );
+
+    // Regression: filtering by CRYPTO channel MUST keep incoming/outgoing edges and adjacent card nodes!
+    const cryptoSubgraph = await flowService.getNetworkGraph({ riskLevel: 'CRYPTO' });
+    expect(cryptoSubgraph.edges).toHaveLength(3);
+    expect(cryptoSubgraph.nodes).toHaveLength(4);
+  });
+
+  it('includes primary transfers linked via applications.transfer_id for DISTRICT_OFFICER even when transfer.application_id is null', async () => {
+    const victimCard = { id: 'card-v', card_number: '8600111122223333', bank: null, citizen: null };
+    const dropperCard = {
+      id: 'card-d',
+      card_number: '9860444455556666',
+      bank: null,
+      citizen: null,
+    };
+    const primaryTransfer = {
+      id: 'tr-primary-1',
+      amount: 3000000,
+      currency: 'UZS',
+      transfer_date: '2026-11-28',
+      application_id: null,
+      sender_card_id: 'card-v',
+      sender_card: victimCard,
+      receiver_card_id: 'card-d',
+      receiver_card: dropperCard,
+      destination_type: TransferDestinationType.CARD,
+    };
+
+    const transferFindMock = jest.fn().mockResolvedValue([primaryTransfer]);
+    const flowService = new FinancialFlowService(
+      {
+        find: jest.fn().mockResolvedValue([victimCard, dropperCard]),
+      } as unknown as Repository<Card>,
+      { find: transferFindMock } as unknown as Repository<Transfer>,
+      {
+        find: jest.fn().mockResolvedValue([
+          {
+            id: 'app-qarshi-1',
+            district_id: 'dist-qarshi',
+            transfer_id: 'tr-primary-1',
+            card_id: 'card-v',
+            transfer: primaryTransfer,
+          },
+        ]),
+      } as unknown as Repository<Application>,
+      {} as Repository<Bank>,
+      {
+        findOne: jest.fn().mockResolvedValue({ assigned_districts: [{ id: 'dist-qarshi' }] }),
+      } as unknown as Repository<User>,
+    );
+
+    const graph = await flowService.getNetworkGraph(
+      {},
+      { sub: 'auth-off', username: 'off', role: Role.DISTRICT_OFFICER },
+    );
+
+    expect(transferFindMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.arrayContaining([
+          expect.objectContaining({ id: expect.anything() as unknown }),
+        ]) as unknown,
+      }),
+    );
+    expect(graph.edges).toHaveLength(1);
+    expect(graph.nodes).toHaveLength(2);
   });
 });

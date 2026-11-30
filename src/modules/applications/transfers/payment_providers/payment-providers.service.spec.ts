@@ -133,6 +133,17 @@ describe('PaymentProvidersService', () => {
       expect(providerRepo.remove).not.toHaveBeenCalled();
     });
 
+    it('blocks deletion with ConflictException when linked to application_damages', async () => {
+      providerRepo.findOne.mockResolvedValue({ id: 'p-1', name: 'Uzum Nasiya' });
+      providerRepo.manager.query
+        .mockResolvedValueOnce([{ cnt: 0 }])
+        .mockResolvedValueOnce([{ cnt: 0 }])
+        .mockResolvedValueOnce([{ cnt: 1 }]);
+
+      await expect(service.remove('p-1')).rejects.toThrow(ConflictException);
+      expect(providerRepo.remove).not.toHaveBeenCalled();
+    });
+
     it('deletes cleanly when unreferenced', async () => {
       const entity = { id: 'p-1', name: 'OldPay' };
       providerRepo.findOne.mockResolvedValue(entity);

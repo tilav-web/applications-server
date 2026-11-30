@@ -47,6 +47,7 @@ describe('CyberControlShablonExcelService', () => {
         [
           { id: 'tr-1', amount: 1_200_000, currency: 'UZS' } as Transfer, // dup -> skipped
           { id: 'tr-usd', amount: 100, currency: 'USD' } as Transfer, // USD -> skipped
+          { id: 'tr-transit', amount: 1_200_000, currency: 'UZS', is_transit: true } as Transfer, // transit -> skipped
         ],
       ],
     ]);
@@ -66,6 +67,17 @@ describe('CyberControlShablonExcelService', () => {
     expect(sheet.getCell(2, 14).text).toMatch(/telegram/i); // Social network
     expect(sheet.getCell(2, 15).value).toBe(2_000_000); // 1_200_000 + 800_000 UZS only (USD excluded!)
     expect(sheet.getCell(2, 16).text).not.toBe(''); // OPEN status resolved
+  });
+
+  it('sets loss to 0 on DUPLICATE applications so CyberControl totals are not double-counted', async () => {
+    const dupApp: Partial<Application> = {
+      id: 'app-dup',
+      repeat_type: 'DUPLICATE' as never,
+      transfer: { id: 'tr-1', amount: 7_500_000, currency: 'UZS' } as never,
+    };
+    const wb = await service.generateWorkbook([dupApp as Application]);
+    const sheet = wb.getWorksheet('Import') ?? wb.worksheets[0];
+    expect(sheet.getCell(2, 15).value).toBe(0);
   });
 
   it('clears template dummy row 2 even when applications array is empty', async () => {

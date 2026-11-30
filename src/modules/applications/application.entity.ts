@@ -58,6 +58,10 @@ export interface SuspectTreeNode {
 @Index('IDX_applications_parent_application_id', ['parent_application_id'])
 @Index('IDX_applications_root_application_id', ['root_application_id'])
 @Index('IDX_applications_awareness_status_id', ['awareness_status_id'])
+@Index('UQ_applications_active_number', ['application_number'], {
+  unique: true,
+  where: '"is_deleted" = false AND "application_number" IS NOT NULL',
+})
 export class Application extends BaseEntity {
   /**
    * Arizaning rasmiy qayd raqami.
@@ -67,7 +71,6 @@ export class Application extends BaseEntity {
     name: 'application_number',
     type: 'varchar',
     length: 50,
-    unique: true,
     nullable: true,
   })
   application_number: string | null;

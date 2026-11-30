@@ -39,8 +39,8 @@ export class CitizensController {
 
   @Post()
   @Roles(...WRITE_ROLES)
-  create(@Body() dto: CreateCitizenDto) {
-    return this.citizensService.create(dto);
+  create(@Body() dto: CreateCitizenDto, @CurrentUser() currentUser?: JwtAccessPayload) {
+    return this.citizensService.create(dto, currentUser);
   }
 
   @Get()

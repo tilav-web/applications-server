@@ -6,11 +6,16 @@ import {
   OnApplicationBootstrap,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { In, Repository } from 'typeorm';
+import { type EntityManager, In, Repository } from 'typeorm';
 
 import { assertNoDependencies } from '../../../common/database/dependency-guard.util';
 import type { PaginatedResult } from '../../../common/interfaces/pagination.interface';
-import { normalizeApostrophes } from '../../../common/utils/uzbek-latin.util';
+import {
+  escapeLikePattern,
+  getApostropheVariants,
+  isPgUniqueViolation,
+  normalizeApostrophes,
+} from '../../../common/utils/normalization.util';
 import { District } from '../districts/district.entity';
 import { DistrictsService } from '../districts/districts.service';
 import { Occupation } from '../occupations/occupation.entity';
@@ -199,7 +204,7 @@ export class WorkplacesService implements OnApplicationBootstrap {
     }
 
     if (params?.search && params.search.trim()) {
-      const q = `%${params.search.trim()}%`;
+      const q = `%${escapeLikePattern(params.search.trim())}%`;
       qb.andWhere(
         '(w.name ILIKE :q OR w.address ILIKE :q OR w.inn ILIKE :q OR district.name ILIKE :q)',
         { q },
@@ -222,8 +227,9 @@ export class WorkplacesService implements OnApplicationBootstrap {
     };
   }
 
-  async findOne(id: string): Promise<Workplace> {
-    const wp = await this.repo.findOne({
+  async findOne(id: string, manager?: EntityManager): Promise<Workplace> {
+    const wpRepo = manager ? manager.getRepository(Workplace) : this.repo;
+    const wp = await wpRepo.findOne({
       where: { id },
       relations: {
         district: true,
@@ -241,8 +247,11 @@ export class WorkplacesService implements OnApplicationBootstrap {
    * Avval STIR (inn) yoki (district_id + LOWER(name)) bo'yicha qidiradi.
    * Mavjud bo'lsa uni qaytaradi, yo'q bo'lsa 1 marta yaratadi.
    */
-  async findOrCreate(data: CreateWorkplaceInput): Promise<Workplace> {
-    const cleanName = (data.name || '').trim();
+  async findOrCreate(data: CreateWorkplaceInput, manager?: EntityManager): Promise<Workplace> {
+    const wpRepo = manager ? manager.getRepository(Workplace) : this.repo;
+    const occRepo = manager ? manager.getRepository(Occupation) : this.occupationRepo;
+
+    const cleanName = normalizeApostrophes((data.name || '').trim());
     if (!cleanName) {
       throw new BadRequestException('Ish joyi / tashkilot nomi kiritilishi shart');
     }
@@ -251,28 +260,31 @@ export class WorkplacesService implements OnApplicationBootstrap {
     const districtId = data.district_id?.trim() || null;
     const resolvedOccupations =
       Array.isArray(data.occupation_ids) && data.occupation_ids.length > 0
-        ? await this.occupationRepo.find({ where: { id: In(data.occupation_ids) } })
+        ? await occRepo.find({ where: { id: In(data.occupation_ids) } })
         : undefined;
 
-    let existing: Workplace | null = null;
-    if (cleanInn) {
-      existing = await this.repo.findOne({
-        where: { inn: cleanInn },
-        relations: { occupations: true },
-      });
-    }
-    if (!existing) {
-      const qb = this.repo
+    const nameVariantsLower = getApostropheVariants(cleanName).map((v) => v.toLowerCase());
+    const lookupExisting = async (): Promise<Workplace | null> => {
+      if (cleanInn) {
+        const byInn = await wpRepo.findOne({
+          where: { inn: cleanInn },
+          relations: { occupations: true },
+        });
+        if (byInn) return byInn;
+      }
+      const qb = wpRepo
         .createQueryBuilder('w')
         .leftJoinAndSelect('w.occupations', 'occupations')
-        .where('LOWER(TRIM(w.name)) = LOWER(:name)', { name: cleanName });
+        .where('LOWER(TRIM(w.name)) IN (:...names)', { names: nameVariantsLower });
       if (districtId) {
         qb.andWhere('w.district_id = :districtId', { districtId });
       } else {
         qb.andWhere('w.district_id IS NULL');
       }
-      existing = await qb.getOne();
-    }
+      return qb.getOne();
+    };
+
+    const existing = await lookupExisting();
 
     if (existing) {
       let dirty = false;
@@ -300,11 +312,11 @@ export class WorkplacesService implements OnApplicationBootstrap {
           dirty = true;
         }
       }
-      if (dirty) await this.repo.save(existing);
-      return this.findOne(existing.id);
+      if (dirty) await wpRepo.save(existing);
+      return this.findOne(existing.id, manager);
     }
 
-    const created = this.repo.create({
+    const created = wpRepo.create({
       name: cleanName,
       district_id: districtId,
       neighborhood_id: data.neighborhood_id?.trim() || null,
@@ -314,8 +326,16 @@ export class WorkplacesService implements OnApplicationBootstrap {
       inn: cleanInn,
       is_active: data.is_active ?? true,
     });
-    const saved = await this.repo.save(created);
-    return this.findOne(saved.id);
+    try {
+      const saved = await wpRepo.save(created);
+      return this.findOne(saved.id, manager);
+    } catch (err) {
+      if (isPgUniqueViolation(err)) {
+        const raced = await lookupExisting();
+        if (raced) return this.findOne(raced.id, manager);
+      }
+      throw err;
+    }
   }
 
   async create(data: CreateWorkplaceInput): Promise<Workplace> {

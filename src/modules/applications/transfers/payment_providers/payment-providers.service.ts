@@ -203,11 +203,24 @@ export class PaymentProvidersService implements OnModuleInit {
       `«${provider.name}» to'lov provayderi`,
       provider.id,
       [
-        { table: 'transfers', column: 'payment_provider_id', label: "o'tkazma" },
+        {
+          table: 'transfers',
+          column: 'payment_provider_id',
+          label: "o'tkazma",
+          extraWhere:
+            '(application_id IS NULL OR EXISTS (SELECT 1 FROM applications a WHERE a.id = application_id AND a.is_deleted = false))',
+        },
         {
           table: 'transfer_custom_fields',
           column: 'payment_provider_id',
           label: "o'tkazma qo'shimcha maydoni",
+        },
+        {
+          table: 'application_damages',
+          column: 'payment_provider_id',
+          label: 'kartasiz moddiy zarar bandi',
+          extraWhere:
+            'EXISTS (SELECT 1 FROM applications a WHERE a.id = application_id AND a.is_deleted = false)',
         },
       ],
     );

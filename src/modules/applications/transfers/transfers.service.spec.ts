@@ -267,6 +267,16 @@ describe('TransfersService', () => {
       transferRepo.findOne.mockResolvedValue(null);
       await expect(service.findOne('missing', ADMIN_USER)).rejects.toThrow(NotFoundException);
     });
+
+    it('excludes transfers attached to soft-deleted applications even for ADMIN', async () => {
+      const qb = createMockQb({ getManyAndCount: jest.fn().mockResolvedValue([[], 0]) });
+      transferRepo.createQueryBuilder.mockReturnValue(qb);
+
+      await service.findAll(1, 10, undefined, undefined, ADMIN_USER);
+
+      expect(qb.andWhere).toHaveBeenCalledWith(expect.stringContaining('a_act.is_deleted = false'));
+      expect(qb.andWhere).toHaveBeenCalledWith(expect.stringContaining('a_del.is_deleted = true'));
+    });
   });
 
   describe('update', () => {
@@ -433,6 +443,23 @@ describe('TransfersService', () => {
 
       const stats = await service.getStats(ADMIN_USER);
       expect(stats.avgAmountUzs).toBe(0);
+    });
+  });
+
+  describe('create RBAC & cross-district application_id guard', () => {
+    it('blocks BOSS role and blocks DISTRICT_OFFICER from attaching transfer to another district application', async () => {
+      await expect(
+        service.create({ amount: 100000 }, { sub: 'auth-boss', username: 'boss', role: Role.BOSS }),
+      ).rejects.toThrow(ForbiddenException);
+
+      userRepo.findOne.mockResolvedValue({ assigned_districts: [{ id: 'dist-1' }] });
+      transferRepo.manager.query.mockResolvedValueOnce([
+        { district_id: 'dist-2', is_deleted: false },
+      ]);
+
+      await expect(
+        service.create({ amount: 100000, application_id: 'app-other' }, OFFICER_USER),
+      ).rejects.toThrow(ForbiddenException);
     });
   });
 });

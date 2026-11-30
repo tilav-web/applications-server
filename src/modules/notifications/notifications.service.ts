@@ -407,19 +407,35 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
     let totalLoss = 0;
 
     if (totalCount > 0) {
-      const appIds = todayApps.map((a) => a.id);
-      const lossRows: Array<{ total: string | number | null }> =
-        await this.applicationRepo.manager.query(
-          `SELECT COALESCE(SUM(t.amount), 0) AS total
-           FROM transfers t
-           WHERE (t.currency IS NULL OR UPPER(t.currency) = 'UZS')
-             AND (
-               t.application_id = ANY($1::uuid[])
-               OR t.id IN (SELECT transfer_id FROM applications WHERE id = ANY($1::uuid[]) AND transfer_id IS NOT NULL)
-             )`,
-          [appIds],
-        );
-      totalLoss = Number(lossRows[0]?.total || 0);
+      const nonDuplicateIds = todayApps
+        .filter((a) => String(a.repeat_type || 'PRIMARY').toUpperCase() !== 'DUPLICATE')
+        .map((a) => a.id);
+      if (nonDuplicateIds.length > 0) {
+        const lossRows: Array<{ total: string | number | null }> =
+          await this.applicationRepo.manager.query(
+            `SELECT (
+               COALESCE((
+                 SELECT SUM(t.amount)
+                 FROM transfers t
+                 WHERE (t.currency IS NULL OR UPPER(t.currency) = 'UZS')
+                   AND COALESCE(t.is_transit, false) = false
+                   AND (
+                     t.application_id = ANY($1::uuid[])
+                     OR t.id IN (SELECT transfer_id FROM applications WHERE id = ANY($1::uuid[]) AND transfer_id IS NOT NULL)
+                   )
+               ), 0)
+               +
+               COALESCE((
+                 SELECT SUM(d.amount)
+                 FROM application_damages d
+                 WHERE d.application_id = ANY($1::uuid[])
+                   AND (d.currency IS NULL OR UPPER(d.currency) = 'UZS')
+               ), 0)
+             ) AS total`,
+            [nonDuplicateIds],
+          );
+        totalLoss = Number(lossRows[0]?.total || 0);
+      }
     }
 
     const resolvedCount = todayApps.filter(

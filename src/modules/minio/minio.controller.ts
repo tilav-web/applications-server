@@ -90,6 +90,22 @@ function assertSafeObjectKey(key: string): string {
   return normalized;
 }
 
+function assertAllowedUploadFolder(rawFolder: string): string {
+  const cleaned = (rawFolder || 'attachments')
+    .split('/')
+    .map((p) => p.replace(/[^a-zA-Z0-9_-]/g, ''))
+    .filter(Boolean)
+    .join('/');
+  const safe = cleaned || 'attachments';
+  const lowerWithSlash = `${safe.toLowerCase()}/`;
+  if (RESTRICTED_DIRECT_PREFIXES.some((prefix) => lowerWithSlash.startsWith(prefix))) {
+    throw new ForbiddenException(
+      'Himoyalangan tizim papkalariga (documents, templates, audit-archives) to‘g‘ridan-to‘g‘ri fayl yuklash taqiqlangan',
+    );
+  }
+  return safe;
+}
+
 const MAX_UPLOAD_SIZE_BYTES = 25 * 1024 * 1024; // 25 MB
 
 const ALLOWED_EXTENSIONS = new Set([
@@ -167,7 +183,7 @@ export class MinioController {
       throw new BadRequestException('Fayl yuborilmadi');
     }
     assertValidMagicBytes(file);
-    const folder = (req.query.folder as string) || 'attachments';
+    const folder = assertAllowedUploadFolder((req.query.folder as string) || 'attachments');
     const uploaded = await this.minioService.uploadFile(file, folder);
 
     const proxyUrl = `/files/view?key=${encodeURIComponent(uploaded.key)}`;
@@ -188,7 +204,7 @@ export class MinioController {
     for (const f of files) {
       assertValidMagicBytes(f);
     }
-    const folder = (req.query.folder as string) || 'attachments';
+    const folder = assertAllowedUploadFolder((req.query.folder as string) || 'attachments');
     const uploadedList = await this.minioService.uploadMultipleFiles(files, folder);
 
     return uploadedList.map((item) => ({

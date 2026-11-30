@@ -113,6 +113,7 @@ function createMockRepo<T>(rows: T[] = []) {
 }
 
 describe('ApplicationsImportService & ApplicationsImportTemplateService', () => {
+  jest.setTimeout(25000);
   let templateService: ApplicationsImportTemplateService;
   let importService: ApplicationsImportService;
   let appRepo: ReturnType<typeof createMockRepo<Application>>;

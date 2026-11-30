@@ -7,20 +7,25 @@ import {
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import type { Response } from 'express';
-import { In, Repository } from 'typeorm';
+import { type EntityManager, In, Repository } from 'typeorm';
 
 import { assertNoDependencies } from '../../../common/database/dependency-guard.util';
+import { Role } from '../../../common/enums/role.enum';
 import { TransferDestinationType } from '../../../common/enums/transfer-destination-type.enum';
 import { TransferStatus } from '../../../common/enums/transfer-status.enum';
 import type { PaginatedResult } from '../../../common/interfaces/pagination.interface';
 import type { JwtAccessPayload } from '../../../common/types/jwt-payload.interface';
-import { getAllowedDistrictIds } from '../../../common/utils/district-scope.util';
+import {
+  assertDistrictAccess,
+  getAllowedDistrictIds,
+} from '../../../common/utils/district-scope.util';
 import { escapeLikePattern, isPgUniqueViolation } from '../../../common/utils/normalization.util';
 import { DigitalIdentifierEntity } from '../../intelligence/entities/digital-identifier.entity';
 import { IntelligenceSyncService } from '../../intelligence/intelligence-sync.service';
 import {
   getIdentifierTypeLabel,
   normalizeIdentifierValue,
+  resolveCanonicalChannelIdentifierType,
 } from '../../intelligence/utils/identifier-normalizer.util';
 import { User } from '../../users/user.entity';
 import { TransferCustomField } from './custom-fields/transfer-custom-field.entity';
@@ -45,19 +50,27 @@ export class TransfersService {
     private readonly intelligenceSync?: IntelligenceSyncService,
   ) {}
 
-  private async resolveDestinationFields(dto: {
-    destination_type?: TransferDestinationType;
-    receiver_identifier_id?: string;
-    destination_platform?: string;
-    destination_value?: string;
-    destination_label?: string;
-    destination_details?: Record<string, unknown>;
-  }): Promise<{
+  private async resolveDestinationFields(
+    dto: {
+      destination_type?: TransferDestinationType;
+      receiver_identifier_id?: string;
+      destination_platform?: string;
+      destination_value?: string;
+      destination_label?: string;
+      destination_details?: Record<string, unknown>;
+    },
+    manager?: EntityManager,
+  ): Promise<{
     destination_type: TransferDestinationType;
     receiver_identifier_id: string | null;
     destination_label: string | null;
     destination_details: Record<string, unknown> | null;
   }> {
+    const candidateIdentRepo = manager ? manager.getRepository(DigitalIdentifierEntity) : null;
+    const identRepo =
+      candidateIdentRepo && typeof candidateIdentRepo.findOne === 'function'
+        ? candidateIdentRepo
+        : this.identifierRepo;
     const destType = dto.destination_type || TransferDestinationType.CARD;
     const platform = dto.destination_platform?.trim() || '';
     const rawVal = dto.destination_value?.trim() || '';
@@ -83,26 +96,17 @@ export class TransfersService {
         rawVal.length >= 2 &&
         destType !== TransferDestinationType.CASH
       ) {
-        const identType =
-          destType === TransferDestinationType.CRYPTO
-            ? 'crypto_wallet'
-            : destType === TransferDestinationType.BANK_ACCOUNT
-              ? 'bank_account'
-              : destType === TransferDestinationType.PLATFORM
-                ? platform
-                  ? `platform_${platform.toLowerCase().replace(/[^a-z0-9]+/g, '_')}`
-                  : 'online_platform'
-                : 'cashout_destination';
+        const identType = resolveCanonicalChannelIdentifierType(destType, platform);
 
         const normalized = normalizeIdentifierValue(identType, rawVal);
         if (normalized && normalized.length >= 2) {
-          let ident = await this.identifierRepo.findOne({
+          let ident = await identRepo.findOne({
             where: { type: identType, normalized_value: normalized },
           });
           if (!ident) {
             try {
-              ident = await this.identifierRepo.save(
-                this.identifierRepo.create({
+              ident = await identRepo.save(
+                identRepo.create({
                   type: identType,
                   type_label:
                     platform ||
@@ -120,7 +124,7 @@ export class TransfersService {
               );
             } catch (err) {
               if (isPgUniqueViolation(err)) {
-                ident = await this.identifierRepo.findOne({
+                ident = await identRepo.findOne({
                   where: { type: identType, normalized_value: normalized },
                 });
                 if (!ident) throw err;
@@ -142,7 +146,39 @@ export class TransfersService {
     };
   }
 
-  async create(dto: CreateTransferDto): Promise<Transfer> {
+  private async assertTransferApplicationScope(
+    applicationId: string | null | undefined,
+    currentUser?: JwtAccessPayload,
+  ): Promise<void> {
+    if (currentUser?.role === Role.BOSS || currentUser?.role === Role.USER) {
+      throw new ForbiddenException("Ushbu foydalanuvchi hisobi faqat ko'rish rejimida ishlaydi");
+    }
+    if (!applicationId || !currentUser) return;
+    const allowedDistrictIds = await getAllowedDistrictIds(this.userRepo, currentUser);
+    if (allowedDistrictIds === null) return;
+    if (allowedDistrictIds.length === 0) {
+      throw new ForbiddenException('Sizga tuman biriktirilmagan');
+    }
+    if (typeof this.transferRepo.manager?.query === 'function') {
+      const rows: Array<{ district_id: string | null; is_deleted: boolean }> =
+        await this.transferRepo.manager.query(
+          `SELECT district_id, is_deleted FROM applications WHERE id = $1 LIMIT 1`,
+          [applicationId],
+        );
+      const appRow = rows?.[0];
+      if (!appRow || appRow.is_deleted) {
+        throw new NotFoundException('Ariza topilmadi');
+      }
+      assertDistrictAccess(
+        allowedDistrictIds,
+        appRow.district_id,
+        "Siz boshqa tuman arizasiga o'tkazma biriktira olmaysiz",
+      );
+    }
+  }
+
+  async create(dto: CreateTransferDto, currentUser?: JwtAccessPayload): Promise<Transfer> {
+    await this.assertTransferApplicationScope(dto.application_id, currentUser);
     const {
       custom_fields,
       destination_platform,
@@ -154,26 +190,55 @@ export class TransfersService {
       ...transferData
     } = dto;
 
-    const resolvedDest = await this.resolveDestinationFields({
-      destination_type,
-      receiver_identifier_id,
-      destination_platform,
-      destination_value,
-      destination_label,
-      destination_details,
-    });
+    let saved!: Transfer;
+    const executeCreate = async (manager?: EntityManager) => {
+      const txTransferRepo = manager ? manager.getRepository(Transfer) : this.transferRepo;
+      const txFieldRepo = manager
+        ? manager.getRepository(TransferCustomField)
+        : this.customFieldRepo;
 
-    const transfer = this.transferRepo.create({
-      ...transferData,
-      ...resolvedDest,
-      receiver_card_id:
-        resolvedDest.destination_type === TransferDestinationType.CARD
-          ? transferData.receiver_card_id || null
-          : null,
-    });
-    let saved: Transfer;
+      const resolvedDest = await this.resolveDestinationFields(
+        {
+          destination_type,
+          receiver_identifier_id,
+          destination_platform,
+          destination_value,
+          destination_label,
+          destination_details,
+        },
+        manager,
+      );
+
+      const transfer = txTransferRepo.create({
+        ...transferData,
+        ...resolvedDest,
+        receiver_card_id:
+          resolvedDest.destination_type === TransferDestinationType.CARD
+            ? transferData.receiver_card_id || null
+            : null,
+      });
+
+      saved = await txTransferRepo.save(transfer);
+
+      if (custom_fields && custom_fields.length > 0) {
+        const fieldEntities = custom_fields.map((f) =>
+          txFieldRepo.create({
+            ...f,
+            transfer_id: saved.id,
+          }),
+        );
+        await txFieldRepo.save(fieldEntities);
+      }
+    };
+
     try {
-      saved = await this.transferRepo.save(transfer);
+      if (typeof this.transferRepo.manager?.transaction === 'function') {
+        await this.transferRepo.manager.transaction(async (manager) => {
+          await executeCreate(manager);
+        });
+      } else {
+        await executeCreate();
+      }
     } catch (err) {
       if (isPgUniqueViolation(err)) {
         throw new ConflictException(
@@ -181,16 +246,6 @@ export class TransfersService {
         );
       }
       throw err;
-    }
-
-    if (custom_fields && custom_fields.length > 0) {
-      const fieldEntities = custom_fields.map((f) =>
-        this.customFieldRepo.create({
-          ...f,
-          transfer_id: saved.id,
-        }),
-      );
-      await this.customFieldRepo.save(fieldEntities);
     }
 
     if (saved.application_id) {
@@ -278,7 +333,24 @@ export class TransfersService {
     qb: ReturnType<Repository<Transfer>['createQueryBuilder']>,
     allowedDistrictIds: string[] | null,
   ): void {
-    if (allowedDistrictIds === null) return;
+    if (allowedDistrictIds === null) {
+      qb.andWhere(
+        `(
+          transfer.application_id IS NULL
+          OR EXISTS (
+            SELECT 1 FROM applications a_act
+            WHERE a_act.id = transfer.application_id AND a_act.is_deleted = false
+          )
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM applications a_del
+          WHERE a_del.transfer_id = transfer.id
+            AND a_del.is_deleted = true
+            AND transfer.application_id IS NULL
+        )`,
+      );
+      return;
+    }
     if (allowedDistrictIds.length === 0) {
       qb.andWhere('1 = 0');
       return;
@@ -409,61 +481,65 @@ export class TransfersService {
       ...transferData
     } = dto;
 
-    if (
+    const hasDestinationMutation =
       destination_type !== undefined ||
       destination_platform !== undefined ||
       destination_value !== undefined ||
       destination_label !== undefined ||
       destination_details !== undefined ||
-      receiver_identifier_id !== undefined
-    ) {
-      const nextDestType = destination_type ?? transfer.destination_type;
-      const resolvedDest = await this.resolveDestinationFields({
-        destination_type: nextDestType,
-        receiver_identifier_id:
-          nextDestType === TransferDestinationType.CARD
-            ? undefined
-            : destination_value !== undefined
-              ? undefined
-              : (receiver_identifier_id ?? transfer.receiver_identifier_id ?? undefined),
-        destination_platform,
-        destination_value,
-        destination_label:
-          destination_label !== undefined
-            ? destination_label
-            : destination_platform === undefined && destination_value === undefined
-              ? (transfer.destination_label ?? undefined)
-              : undefined,
-        destination_details:
-          destination_details !== undefined
-            ? destination_details
-            : nextDestType === transfer.destination_type
-              ? (transfer.destination_details ?? undefined)
-              : undefined,
-      });
-      Object.assign(transfer, transferData, resolvedDest);
-      if (resolvedDest.destination_type !== TransferDestinationType.CARD) {
-        transfer.receiver_card_id = null;
-      } else {
-        transfer.receiver_identifier_id = null;
-      }
-    } else {
-      Object.assign(transfer, transferData);
-    }
-
-    // Stale loaded relation ob'ektlarini tozalash (TypeORM FK yangilanishini bosib ketmasligi uchun)
-    delete (transfer as unknown as Record<string, unknown>).payment_provider;
-    delete (transfer as unknown as Record<string, unknown>).sender_card;
-    delete (transfer as unknown as Record<string, unknown>).receiver_card;
-    delete (transfer as unknown as Record<string, unknown>).receiver_identifier;
-    delete (transfer as unknown as Record<string, unknown>).card;
-    delete (transfer as unknown as Record<string, unknown>).application;
-    delete (transfer as unknown as Record<string, unknown>).custom_fields;
+      receiver_identifier_id !== undefined;
 
     try {
       await this.transferRepo.manager.transaction(async (manager) => {
         const txTransferRepo = manager.getRepository(Transfer);
         const txFieldRepo = manager.getRepository(TransferCustomField);
+
+        if (hasDestinationMutation) {
+          const nextDestType = destination_type ?? transfer.destination_type;
+          const resolvedDest = await this.resolveDestinationFields(
+            {
+              destination_type: nextDestType,
+              receiver_identifier_id:
+                nextDestType === TransferDestinationType.CARD
+                  ? undefined
+                  : destination_value !== undefined
+                    ? undefined
+                    : (receiver_identifier_id ?? transfer.receiver_identifier_id ?? undefined),
+              destination_platform,
+              destination_value,
+              destination_label:
+                destination_label !== undefined
+                  ? destination_label
+                  : destination_platform === undefined && destination_value === undefined
+                    ? (transfer.destination_label ?? undefined)
+                    : undefined,
+              destination_details:
+                destination_details !== undefined
+                  ? destination_details
+                  : nextDestType === transfer.destination_type
+                    ? (transfer.destination_details ?? undefined)
+                    : undefined,
+            },
+            manager,
+          );
+          Object.assign(transfer, transferData, resolvedDest);
+          if (resolvedDest.destination_type !== TransferDestinationType.CARD) {
+            transfer.receiver_card_id = null;
+          } else {
+            transfer.receiver_identifier_id = null;
+          }
+        } else {
+          Object.assign(transfer, transferData);
+        }
+
+        // Stale loaded relation ob'ektlarini tozalash (TypeORM FK yangilanishini bosib ketmasligi uchun)
+        delete (transfer as unknown as Record<string, unknown>).payment_provider;
+        delete (transfer as unknown as Record<string, unknown>).sender_card;
+        delete (transfer as unknown as Record<string, unknown>).receiver_card;
+        delete (transfer as unknown as Record<string, unknown>).receiver_identifier;
+        delete (transfer as unknown as Record<string, unknown>).card;
+        delete (transfer as unknown as Record<string, unknown>).application;
+        delete (transfer as unknown as Record<string, unknown>).custom_fields;
 
         await txTransferRepo.save(transfer);
 
@@ -518,6 +594,8 @@ export class TransfersService {
           table: 'application_custom_fields',
           column: 'transfer_id',
           label: "ariza qo'shimcha maydoni",
+          extraWhere:
+            'application_id IS NULL OR EXISTS (SELECT 1 FROM applications a WHERE a.id = application_id AND a.is_deleted = false)',
         },
       ],
     );

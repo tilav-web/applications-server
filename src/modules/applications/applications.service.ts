@@ -97,6 +97,7 @@ export class ApplicationsService {
     repeatType: ApplicationRepeatType | undefined,
     parentApplicationId: string | null | undefined,
     currentId?: string,
+    allowedDistrictIds: string[] | null = null,
   ): Promise<{
     repeat_type: ApplicationRepeatType;
     parent_application_id: string | null;
@@ -126,6 +127,7 @@ export class ApplicationsService {
       where: { id: parentApplicationId, is_deleted: false },
       select: {
         id: true,
+        district_id: true,
         parent_application_id: true,
         root_application_id: true,
         repeat_sequence: true,
@@ -133,6 +135,13 @@ export class ApplicationsService {
     });
     if (!parent) {
       throw new NotFoundException("Bog'lanayotgan avvalgi ariza topilmadi");
+    }
+    if (allowedDistrictIds !== null) {
+      assertDistrictAccess(
+        allowedDistrictIds,
+        parent.district_id,
+        "Siz faqat o'zingizga biriktirilgan tuman(lar) arizalarini zanjir sifatida bog'lay olasiz",
+      );
     }
 
     // Sikl himoyasi: ota zanjir bo'ylab yuqoriga yurib joriy ID uchramasligini tekshiramiz
@@ -440,6 +449,8 @@ export class ApplicationsService {
         txAppRepo,
         dto.repeat_type,
         dto.parent_application_id,
+        undefined,
+        assignedDistrictIds,
       );
 
       const application = txAppRepo.create({
@@ -789,7 +800,7 @@ export class ApplicationsService {
       }
     }
 
-    const lossSubquery = `((SELECT COALESCE(SUM(t.amount), 0) FROM transfers t WHERE t.id = app.transfer_id OR t.application_id = app.id) + (SELECT COALESCE(SUM(d.amount), 0) FROM application_damages d WHERE d.application_id = app.id))`;
+    const lossSubquery = `((SELECT COALESCE(SUM(t.amount), 0) FROM transfers t WHERE (t.id = app.transfer_id OR t.application_id = app.id) AND COALESCE(t.is_transit, false) = false AND (t.currency IS NULL OR UPPER(t.currency) = 'UZS')) + (SELECT COALESCE(SUM(d.amount), 0) FROM application_damages d WHERE d.application_id = app.id AND (d.currency IS NULL OR UPPER(d.currency) = 'UZS')))`;
     if (
       min_amount !== undefined &&
       min_amount !== null &&
@@ -1673,11 +1684,26 @@ export class ApplicationsService {
               nextRepeatType,
               nextParentId,
               id,
+              officerDistrictIds,
             );
             application.repeat_type = chainResolved.repeat_type;
             application.parent_application_id = chainResolved.parent_application_id;
             application.root_application_id = chainResolved.root_application_id;
             application.repeat_sequence = chainResolved.repeat_sequence;
+
+            // Agar joriy ariza avval ildiz yoki bo'g'in bo'lgan bo'lsa, uning barcha avlodlarining root_application_id sini ham sinxronlaymiz
+            const nextSubtreeRootId = chainResolved.root_application_id || id;
+            if (typeof txAppRepo.createQueryBuilder === 'function') {
+              await txAppRepo
+                .createQueryBuilder()
+                .update(Application)
+                .set({ root_application_id: nextSubtreeRootId })
+                .where('(root_application_id = :selfId OR parent_application_id = :selfId)', {
+                  selfId: id,
+                })
+                .andWhere('id != :selfId', { selfId: id })
+                .execute();
+            }
           }
         }
         if (dto.repeat_reason !== undefined) {
@@ -1824,6 +1850,18 @@ export class ApplicationsService {
               }
             }
           }
+        } else if (oldPrimaryTransferId && oldPrimaryTransferId !== application.transfer_id) {
+          // custom_fields yuborilmagan PATCH so'rovida ham almashtirilgan/tozalangan asosiy transferni yetim qoldirmaymiz
+          const txTransferRepo = manager.getRepository(Transfer);
+          const otherAppRef = await txAppRepo.count({
+            where: { transfer_id: oldPrimaryTransferId },
+          });
+          const otherFieldRef = await txCustomFieldRepo.count({
+            where: { transfer_id: oldPrimaryTransferId },
+          });
+          if (otherAppRef === 0 && otherFieldRef === 0) {
+            await txTransferRepo.delete({ id: oldPrimaryTransferId, application_id: id });
+          }
         }
 
         if (damages !== undefined) {
@@ -1851,7 +1889,16 @@ export class ApplicationsService {
 
     await this.intelligenceSync.syncApplicationById(id);
     if (statusChanged || deadlineChanged) {
-      void this.slaQueueService.scheduleForApplication(id);
+      if (oldDeadlineAt) {
+        void this.slaQueueService.scheduleForApplication(
+          id,
+          undefined,
+          undefined,
+          new Date(oldDeadlineAt).getTime(),
+        );
+      } else {
+        void this.slaQueueService.scheduleForApplication(id);
+      }
     }
     if (dto.status || dto.status_id) {
       const updatedApp = await this.findOne(id, currentUser);
@@ -1866,6 +1913,45 @@ export class ApplicationsService {
       return updatedApp;
     }
     return this.findOne(id, currentUser);
+  }
+
+  private async detachDeletedApplicationFromChain(deletedApp: Application): Promise<void> {
+    if (typeof this.applicationRepo.find !== 'function') return;
+    const deletedId = deletedApp.id;
+
+    if (deletedApp.parent_application_id) {
+      // O'rta bo'g'in o'chirilsa: bevosita bolalarini yuqoridagi otaga ulaymiz
+      await this.applicationRepo.update(
+        { parent_application_id: deletedId, is_deleted: false },
+        { parent_application_id: deletedApp.parent_application_id },
+      );
+      return;
+    }
+
+    // Ildiz (root) ariza o'chirilsa: eng birinchi faol avlodni yangi ildiz sifatida ko'taramiz
+    const descendants = await this.applicationRepo.find({
+      where: [
+        { root_application_id: deletedId, is_deleted: false },
+        { parent_application_id: deletedId, is_deleted: false },
+      ],
+      order: { repeat_sequence: 'ASC', created_at: 'ASC' },
+      select: { id: true, parent_application_id: true, repeat_sequence: true },
+    });
+    if (descendants.length === 0) return;
+
+    const newRoot = descendants[0];
+    await this.applicationRepo.update(newRoot.id, {
+      parent_application_id: null,
+      root_application_id: null,
+      repeat_sequence: 1,
+    });
+
+    for (const desc of descendants.slice(1)) {
+      await this.applicationRepo.update(desc.id, {
+        root_application_id: newRoot.id,
+        ...(desc.parent_application_id === deletedId ? { parent_application_id: newRoot.id } : {}),
+      });
+    }
   }
 
   async remove(
@@ -1892,6 +1978,7 @@ export class ApplicationsService {
           deleted_at: new Date(),
           deleted_by_id: currentUserId || null,
         });
+        await this.detachDeletedApplicationFromChain(application);
         await this.intelligenceSync.syncApplicationById(id);
         void this.slaQueueService.cancelForApplication(id);
         return { success: true, message: "Ariza arxivlandi (o'chirildi)" };
@@ -1906,6 +1993,7 @@ export class ApplicationsService {
       deleted_at: new Date(),
       deleted_by_id: adminUser?.id || null,
     });
+    await this.detachDeletedApplicationFromChain(application);
     await this.intelligenceSync.syncApplicationById(id);
     void this.slaQueueService.cancelForApplication(id);
     return { success: true, message: "Ariza muvaffaqiyatli o'chirildi" };

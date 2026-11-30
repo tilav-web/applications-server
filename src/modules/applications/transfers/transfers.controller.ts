@@ -39,8 +39,8 @@ export class TransfersController {
 
   @Post()
   @Roles(...WRITE_ROLES)
-  create(@Body() dto: CreateTransferDto) {
-    return this.transfersService.create(dto);
+  create(@Body() dto: CreateTransferDto, @CurrentUser() currentUser?: JwtAccessPayload) {
+    return this.transfersService.create(dto, currentUser);
   }
 
   @Get()

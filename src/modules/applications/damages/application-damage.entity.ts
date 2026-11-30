@@ -1,6 +1,7 @@
 import { Column, Entity, Index, JoinColumn, ManyToOne } from 'typeorm';
 
 import { BaseEntity } from '../../../common/database/base.entity';
+import { numericTransformer } from '../../../common/database/numeric.transformer';
 import { ApplicationDamageType } from '../../../common/enums/damage-type.enum';
 import type { Application } from '../application.entity';
 import { Bank } from '../transfers/banks/bank.entity';
@@ -14,6 +15,8 @@ import { PaymentProvider } from '../transfers/payment_providers/payment_provider
 @Entity('application_damages')
 @Index('IDX_application_damages_application_id', ['application_id'])
 @Index('IDX_application_damages_damage_type', ['damage_type'])
+@Index('IDX_application_damages_bank_id', ['bank_id'])
+@Index('IDX_application_damages_payment_provider_id', ['payment_provider_id'])
 export class ApplicationDamage extends BaseEntity {
   @Column({ name: 'application_id', type: 'uuid' })
   application_id: string;
@@ -55,6 +58,7 @@ export class ApplicationDamage extends BaseEntity {
     type: 'decimal',
     precision: 18,
     scale: 2,
+    transformer: numericTransformer,
   })
   amount: number;
 

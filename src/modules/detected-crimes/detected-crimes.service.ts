@@ -4,6 +4,7 @@ import {
   ForbiddenException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import * as ExcelJS from 'exceljs';
@@ -26,6 +27,7 @@ import {
   ApplicationStatus,
   ApplicationStatusCategory,
 } from '../applications/statuses/application-status.entity';
+import { IntelligenceSyncService } from '../intelligence/intelligence-sync.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { SlaQueueService } from '../notifications/sla-queue.service';
 import { User } from '../users/user.entity';
@@ -112,6 +114,8 @@ export class DetectedCrimesService {
     private readonly userRepo: Repository<User>,
     private readonly slaQueueService: SlaQueueService,
     private readonly notificationsService: NotificationsService,
+    @Optional()
+    private readonly intelligenceSync?: IntelligenceSyncService,
   ) {}
 
   private async getUserWithDistricts(currentUser?: JwtAccessPayload): Promise<User | null> {
@@ -189,10 +193,10 @@ export class DetectedCrimesService {
     await manager.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [lockKey]);
 
     const prefix = `AJ-${year}-`;
-    const rows: Array<{ max_seq: number | null }> = await manager.query(
-      `SELECT MAX(CAST(SUBSTRING(case_number FROM $1) AS INTEGER)) AS max_seq
+    const rows: Array<{ max_seq: string | number | null }> = await manager.query(
+      `SELECT MAX(CAST(SUBSTRING(case_number FROM $1) AS BIGINT)) AS max_seq
        FROM detected_crimes
-       WHERE case_number LIKE $2`,
+       WHERE is_deleted = false AND case_number LIKE $2 AND SUBSTRING(case_number FROM $1) ~ '^[0-9]{1,15}$'`,
       [`^AJ-${year}-([0-9]+)$`, `${prefix}%`],
     );
     const nextSeq = Number(rows[0]?.max_seq || 0) + 1;
@@ -389,6 +393,7 @@ export class DetectedCrimesService {
       throw err;
     }
 
+    await this.intelligenceSync?.syncDetectedCrimeById(savedId);
     void this.slaQueueService.scheduleForDetectedCrime(savedId);
     return this.findOne(savedId, currentUser);
   }
@@ -649,6 +654,7 @@ export class DetectedCrimesService {
       throw err;
     }
 
+    await this.intelligenceSync?.syncDetectedCrimeById(id);
     if (item.closed_at) {
       void this.slaQueueService.cancelForDetectedCrime(
         id,
@@ -663,7 +669,12 @@ export class DetectedCrimesService {
 
   async extendDeadline(
     id: string,
-    dto: { extend_days?: number; reason: string; prosecutor_approval_number?: string },
+    dto: {
+      new_deadline_at?: string;
+      extend_days?: number;
+      reason: string;
+      prosecutor_approval_number?: string;
+    },
     currentUser?: JwtAccessPayload,
   ): Promise<DetectedCrime> {
     const item = await this.findOne(id, currentUser);
@@ -675,8 +686,27 @@ export class DetectedCrimesService {
     }
 
     const base = item.detected_at || item.created_at || new Date();
+    const prevDeadlineMs = item.deadline_at ? new Date(item.deadline_at).getTime() : undefined;
     const days = Math.max(1, Math.min(365, Number(dto.extend_days) || 30));
-    const newDeadline = new Date(new Date(base).getTime() + days * 24 * 60 * 60 * 1000);
+
+    let newDeadline: Date;
+    if (dto.new_deadline_at) {
+      newDeadline = new Date(dto.new_deadline_at);
+      if (Number.isNaN(newDeadline.getTime())) {
+        throw new BadRequestException("Yangi muddat sanasi noto'g'ri");
+      }
+    } else {
+      const candidateFromBase = new Date(new Date(base).getTime() + days * 24 * 60 * 60 * 1000);
+      if (
+        prevDeadlineMs !== undefined &&
+        (candidateFromBase.getTime() <= prevDeadlineMs || candidateFromBase.getTime() <= Date.now())
+      ) {
+        const anchorMs = Math.max(prevDeadlineMs, Date.now());
+        newDeadline = new Date(anchorMs + days * 24 * 60 * 60 * 1000);
+      } else {
+        newDeadline = candidateFromBase;
+      }
+    }
 
     const extStatus = await this.statusRepo.findOne({
       where: [{ code: 'MUDDATI_UZAYTIRILGAN' }, { category: ApplicationStatusCategory.EXTENDED }],
@@ -692,7 +722,11 @@ export class DetectedCrimesService {
     });
 
     const updated = await this.findOne(id, currentUser);
-    void this.slaQueueService.scheduleForDetectedCrime(id);
+    if (prevDeadlineMs !== undefined) {
+      void this.slaQueueService.scheduleForDetectedCrime(id, undefined, undefined, prevDeadlineMs);
+    } else {
+      void this.slaQueueService.scheduleForDetectedCrime(id);
+    }
     void this.notificationsService.onDetectedCrimeDeadlineExtended(
       updated,
       newDeadline,
@@ -704,10 +738,18 @@ export class DetectedCrimesService {
 
   async remove(id: string, currentUser?: JwtAccessPayload) {
     const item = await this.findOne(id, currentUser);
-    if (currentUser?.role === Role.BOSS) {
+    if (currentUser?.role === Role.BOSS || currentUser?.role === Role.USER) {
       throw new ForbiddenException("Rahbar (Boss) hisobi faqat ko'rish rejimida ishlaydi");
     }
     const actorUser = await this.getUserWithDistricts(currentUser);
+    if (currentUser && currentUser.role !== Role.SUPER_ADMIN && currentUser.role !== Role.ADMIN) {
+      const ownsRecord =
+        Boolean(actorUser?.id) &&
+        (item.created_by_id === actorUser!.id || item.detected_by_id === actorUser!.id);
+      if (!ownsRecord) {
+        throw new ForbiddenException("Faqat o'zingiz kiritgan aniqlangan jinoyatni o'chira olasiz");
+      }
+    }
     await this.repo.update(item.id, {
       is_deleted: true,
       deleted_at: new Date(),

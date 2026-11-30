@@ -7,6 +7,7 @@ import {
   isPhoneLikeFieldKey,
   normalizeIdentifierValue,
   normalizePhoneDigits,
+  resolveCanonicalChannelIdentifierType,
 } from './identifier-normalizer.util';
 
 describe('identifier-normalizer.util', () => {
@@ -134,6 +135,29 @@ describe('identifier-normalizer.util', () => {
       expect(getIdentifierTypeLabel('crypto_wallet')).toBe('Kripto-hamyon');
       expect(getIdentifierTypeLabel('custom_tag')).toBe('custom_tag');
       expect(getIdentifierTypeLabel('')).toBe('Boshqa belgi');
+    });
+  });
+
+  describe('resolveCanonicalChannelIdentifierType', () => {
+    it('maps Telegram/Instagram/TikTok/OLX platforms and UID crypto channels to canonical suspect_tree types', () => {
+      expect(resolveCanonicalChannelIdentifierType('PLATFORM', 'Telegram Wallet')).toBe(
+        'telegram_username',
+      );
+      expect(resolveCanonicalChannelIdentifierType('PLATFORM', 'Instagram Shop')).toBe(
+        'instagram_username',
+      );
+      expect(resolveCanonicalChannelIdentifierType('PLATFORM', 'TikTok Coins')).toBe(
+        'tiktok_username',
+      );
+      expect(resolveCanonicalChannelIdentifierType('PLATFORM', 'OLX.uz')).toBe('olx_account');
+      expect(resolveCanonicalChannelIdentifierType('CRYPTO', 'Binance UID')).toBe('exchange_uid');
+      expect(resolveCanonicalChannelIdentifierType('CRYPTO', 'USDT TRC20')).toBe('crypto_wallet');
+      expect(resolveCanonicalChannelIdentifierType('BANK_ACCOUNT', 'Ipoteka hisob')).toBe(
+        'bank_account',
+      );
+      expect(resolveCanonicalChannelIdentifierType('PLATFORM', '1xBet Pro!')).toBe(
+        'platform_1xbet_pro_',
+      );
     });
   });
 });

@@ -368,6 +368,59 @@ describe('IntelligenceService', () => {
       expect(phoneRepo.remove).toHaveBeenCalledWith(ph);
     });
 
+    it('unlinkCardFromCitizen clears citizen_id on AUTO_SYNC and CONFIRMED_MATCH links (preserving MANUAL_OFFICER) and resyncs card applications', async () => {
+      cardRepo.findOne.mockResolvedValue({
+        id: 'card-99',
+        card_number: '9860111122223333',
+        citizen_id: 'cit-wrong',
+      });
+      const autoLink = {
+        id: 'l-auto',
+        card_id: 'card-99',
+        citizen_id: 'cit-wrong',
+        source: 'AUTO_SYNC',
+      };
+      const confirmedLink = {
+        id: 'l-conf',
+        card_id: 'card-99',
+        citizen_id: 'cit-wrong',
+        source: 'CONFIRMED_MATCH',
+      };
+      const manualLink = {
+        id: 'l-man',
+        card_id: 'card-99',
+        citizen_id: 'cit-wrong',
+        source: 'MANUAL_OFFICER',
+      };
+      linkRepo.find.mockResolvedValue([autoLink, confirmedLink, manualLink]);
+
+      await service.unlinkCardFromCitizen('card-99', ADMIN_USER);
+
+      expect(cardRepo.save).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'card-99', citizen_id: null }),
+      );
+      expect(autoLink.citizen_id).toBeNull();
+      expect(confirmedLink.citizen_id).toBeNull();
+      expect(confirmedLink.source).toBe('AUTO_SYNC');
+      expect(manualLink.citizen_id).toBe('cit-wrong');
+      expect(syncService.syncApplicationsByCardId).toHaveBeenCalledWith('card-99');
+    });
+
+    it('removeIdentifierFromCitizen preserves master DigitalIdentifier when referenced by transfers even if linkCount is 0', async () => {
+      const ident = { id: 'ident-crypto', type: 'crypto_wallet', citizen_id: 'cit-1' };
+      identifierRepo.findOne.mockResolvedValue(ident);
+      linkRepo.count.mockResolvedValueOnce(0);
+      (transferRepo as unknown as { count: jest.Mock }).count = jest.fn().mockResolvedValueOnce(2);
+
+      await service.removeIdentifierFromCitizen('ident-crypto', ADMIN_USER);
+
+      expect(identifierRepo.save).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'ident-crypto', citizen_id: null }),
+      );
+      expect(identifierRepo.remove).not.toHaveBeenCalled();
+      expect(syncService.syncApplicationsByIdentifierId).toHaveBeenCalledWith('ident-crypto');
+    });
+
     it('enforces application existence and DISTRICT_OFFICER district scope in linkCitizenRoleToApplication', async () => {
       appRepo.findOne.mockResolvedValueOnce(null);
       await expect(
@@ -385,6 +438,97 @@ describe('IntelligenceService', () => {
           OFFICER_USER,
         ),
       ).rejects.toThrow(ForbiddenException);
+    });
+
+    it('blocks DISTRICT_OFFICER IDOR access to unrelated cross-district CitizenDossier and bindEntityToCitizen', async () => {
+      userRepo.findOne.mockResolvedValue({ assigned_districts: [{ id: 'dist-qarshi' }] });
+      citizenRepo.findOne.mockResolvedValue({
+        id: 'cit-foreign',
+        full_name: 'Begona Fuqaro',
+        district_id: 'dist-shahrisabz',
+      });
+      (cardRepo as unknown as { find: jest.Mock }).find = jest.fn().mockResolvedValue([]);
+      phoneRepo.find.mockResolvedValue([]);
+      identifierRepo.find.mockResolvedValue([]);
+      linkRepo.find.mockResolvedValue([]);
+
+      await expect(service.getCitizenDossier('cit-foreign', OFFICER_USER)).rejects.toThrow(
+        ForbiddenException,
+      );
+
+      await expect(
+        service.bindEntityToCitizen(
+          { entity_type: 'card', entity_id: 'card-1', citizen_id: 'cit-foreign' },
+          OFFICER_USER,
+        ),
+      ).rejects.toThrow(ForbiddenException);
+    });
+
+    it('blocks DISTRICT_OFFICER from injecting transit transfers into another district application_id', async () => {
+      userRepo.findOne.mockResolvedValue({ assigned_districts: [{ id: 'dist-1' }] });
+      appRepo.findOne.mockResolvedValueOnce({
+        id: 'app-foreign',
+        district_id: 'dist-2',
+        is_deleted: false,
+      });
+
+      await expect(
+        service.createTransitTransfer(
+          {
+            application_id: 'app-foreign',
+            sender_card_id: 'c1',
+            receiver_card_id: 'c2',
+            amount: 500000,
+          },
+          OFFICER_USER,
+        ),
+      ).rejects.toThrow(ForbiddenException);
+    });
+
+    it('getCardDossier renders non-card CRYPTO exit nodes in financialGraph and populates destination_label on transfers', async () => {
+      const dropperCard = {
+        id: 'card-drop',
+        card_number: '9860111122223333',
+        citizen_id: null,
+        citizen: null,
+        bank: { name: 'Uzum Bank' },
+      };
+      cardRepo.findOne.mockResolvedValueOnce(dropperCard);
+      linkRepo.find.mockResolvedValue([]);
+      (transferRepo as unknown as { find: jest.Mock }).find = jest.fn().mockResolvedValueOnce([
+        {
+          id: 'tr-crypto-exit',
+          transaction_id: 'TX-99',
+          amount: 8500000,
+          currency: 'UZS',
+          transfer_date: '2026-11-29',
+          sender_card_id: 'card-drop',
+          sender_card: dropperCard,
+          receiver_card_id: null,
+          receiver_card: null,
+          destination_type: 'CRYPTO',
+          destination_label: 'Binance TRC20: TXyz999',
+          receiver_identifier_id: 'ident-usdt-1',
+          receiver_identifier: { id: 'ident-usdt-1', raw_value: 'TXyz999' },
+          custom_fields: [],
+        },
+      ]);
+      (appRepo as unknown as { find: jest.Mock }).find = jest.fn().mockResolvedValue([]);
+
+      const dossier = await service.getCardDossier('card-drop', ADMIN_USER);
+
+      expect(dossier.transfers[0]).toMatchObject({
+        direction: 'OUTGOING',
+        destination_type: 'CRYPTO',
+        destination_label: 'Binance TRC20: TXyz999',
+        receiver_identifier_id: 'ident-usdt-1',
+      });
+      expect(dossier.financialGraph.edges).toHaveLength(1);
+      expect(
+        dossier.financialGraph.nodes.some(
+          (n) => n.id === 'ident__ident-usdt-1' && n.role === 'CRYPTO_CASHOUT',
+        ),
+      ).toBe(true);
     });
   });
 
@@ -410,6 +554,7 @@ describe('IntelligenceService', () => {
     });
 
     it('creates CRYPTO -> CARD transit transfer, recovers from bank 23505 race, and maps duplicate transaction_id to ConflictException', async () => {
+      appRepo.findOne.mockResolvedValue({ id: 'app-1', district_id: 'dist-1', is_deleted: false });
       syncService.upsertDigitalIdentifier.mockResolvedValue({ id: 'ident-src' });
       bankRepo.findOne.mockResolvedValueOnce(null).mockResolvedValueOnce({ id: 'bank-race' });
       bankRepo.save.mockRejectedValueOnce({ code: '23505' });

@@ -9,6 +9,7 @@ import { SuspectFieldConfig } from '../applications/suspect-fields/suspect-field
 import { Bank } from '../applications/transfers/banks/bank.entity';
 import { Card } from '../applications/transfers/cards/card.entity';
 import { Transfer } from '../applications/transfers/transfer.entity';
+import { DetectedCrime } from '../detected-crimes/entities/detected-crime.entity';
 import { DigitalIdentifierEntity } from './entities/digital-identifier.entity';
 import { EntityApplicationLink, EntityLinkRole } from './entities/entity-application-link.entity';
 import { PhoneEntity } from './entities/phone.entity';
@@ -68,6 +69,9 @@ export class IntelligenceSyncService {
     @Optional()
     @InjectRepository(SuspectFieldConfig)
     private readonly suspectFieldRepo?: Repository<SuspectFieldConfig>,
+    @Optional()
+    @InjectRepository(DetectedCrime)
+    private readonly detectedCrimeRepo?: Repository<DetectedCrime>,
   ) {}
 
   /**
@@ -271,8 +275,28 @@ export class IntelligenceSyncService {
 
     let changed = false;
     if (opts?.citizenId && !card.citizen_id) {
-      card.citizen_id = opts.citizenId;
-      changed = true;
+      let isFraudCard = false;
+      if (this.cardRepo.manager?.query) {
+        try {
+          const rows: Array<{ is_fraud: boolean }> = await this.cardRepo.manager.query(
+            `SELECT (
+               EXISTS (SELECT 1 FROM transfers WHERE receiver_card_id = $1)
+               OR EXISTS (
+                 SELECT 1 FROM entity_application_links
+                 WHERE card_id = $1 AND role IN ('DROPPER', 'SUSPECT', 'TRANSIT')
+               )
+             ) AS is_fraud`,
+            [card.id],
+          );
+          isFraudCard = Boolean(rows?.[0]?.is_fraud);
+        } catch {
+          isFraudCard = false;
+        }
+      }
+      if (!isFraudCard) {
+        card.citizen_id = opts.citizenId;
+        changed = true;
+      }
     }
     if (opts?.fullName && !card.full_name) {
       card.full_name = opts.fullName;
@@ -300,8 +324,20 @@ export class IntelligenceSyncService {
   }
 
   async syncCitizenEntity(citizen: Citizen): Promise<void> {
-    if (citizen.phone_number) {
-      await this.upsertPhone(citizen.phone_number, {
+    const newClean = citizen.phone_number ? normalizePhoneDigits(citizen.phone_number) : '';
+    if (typeof this.phoneRepo.find === 'function') {
+      const prevPrimaries = await this.phoneRepo.find({
+        where: { citizen_id: citizen.id, is_primary: true },
+      });
+      for (const prev of prevPrimaries) {
+        if (prev.phone_number !== newClean) {
+          prev.is_primary = false;
+          await this.phoneRepo.save(prev);
+        }
+      }
+    }
+    if (newClean.length >= 7) {
+      await this.upsertPhone(newClean, {
         citizenId: citizen.id,
         isPrimary: true,
         label: 'Asosiy telefon raqami',
@@ -689,27 +725,41 @@ export class IntelligenceSyncService {
     }
 
     for (const tr of appTransfers) {
+      const isTransit = Boolean(tr.is_transit);
       if (tr.sender_card) {
         pushLink({
           card_id: tr.sender_card.id,
           citizen_id: tr.sender_card.citizen_id || null,
-          role: 'VICTIM',
-          note: 'Pul yechilgan (joʻnatuvchi) karta',
+          role: isTransit ? 'TRANSIT' : 'VICTIM',
+          note: isTransit
+            ? 'Tranzit (keyingi bosqich joʻnatuvchi) karta'
+            : 'Pul yechilgan (joʻnatuvchi) karta',
         });
+        if (isTransit && tr.sender_card.citizen_id) {
+          pushLink({
+            citizen_id: tr.sender_card.citizen_id,
+            card_id: tr.sender_card.id,
+            role: 'TRANSIT',
+            note: 'Tranzit karta egasi',
+          });
+        }
       }
       if (tr.receiver_card) {
+        const receiverRole: EntityLinkRole = isTransit ? 'TRANSIT' : 'DROPPER';
         pushLink({
           card_id: tr.receiver_card.id,
           citizen_id: tr.receiver_card.citizen_id || null,
-          role: 'DROPPER',
-          note: 'Pul tushgan (qabul qiluvchi / dropper) karta',
+          role: receiverRole,
+          note: isTransit
+            ? 'Tranzit qabul qiluvchi karta'
+            : 'Pul tushgan (qabul qiluvchi / dropper) karta',
         });
         if (tr.receiver_card.citizen_id) {
           pushLink({
             citizen_id: tr.receiver_card.citizen_id,
             card_id: tr.receiver_card.id,
-            role: 'DROPPER',
-            note: 'Qabul qiluvchi karta egasi (Dropper)',
+            role: receiverRole,
+            note: isTransit ? 'Tranzit karta egasi' : 'Qabul qiluvchi karta egasi (Dropper)',
           });
         }
       }
@@ -717,7 +767,7 @@ export class IntelligenceSyncService {
         pushLink({
           identifier_id: tr.receiver_identifier.id,
           citizen_id: tr.receiver_identifier.citizen_id || null,
-          role: 'DROPPER',
+          role: isTransit ? 'TRANSIT' : 'DROPPER',
           note: tr.destination_label || 'Oʻtkazma qabul qiluvchi raqamli manzil',
         });
       }
@@ -868,13 +918,38 @@ export class IntelligenceSyncService {
       }
     }
 
-    // Tranzaksiya ichida eski AUTO_SYNC yozuvlarini tozalab, ON CONFLICT DO NOTHING bilan yangilaymiz
-    // (MANUAL_OFFICER / CONFIRMED_MATCH yozuvlari saqlanib qoladi va 23505 crash bo'lmaydi)
+    // Tranzaksiya ichida eski AUTO_SYNC hamda arizadan olib tashlangan (eskirgan) CONFIRMED_MATCH yozuvlarini tozalaymiz
+    // (MANUAL_OFFICER va hali ham amalda bo'lgan CONFIRMED_MATCH yozuvlari saqlanib qoladi)
+    const activeCardIds = new Set(
+      newLinks.map((l) => l.card_id).filter((id): id is string => Boolean(id)),
+    );
+    const activePhoneIds = new Set(
+      newLinks.map((l) => l.phone_id).filter((id): id is string => Boolean(id)),
+    );
+    const activeIdentIds = new Set(
+      newLinks.map((l) => l.identifier_id).filter((id): id is string => Boolean(id)),
+    );
+
     await this.linkRepo.manager.transaction(async (manager) => {
       await manager.delete(EntityApplicationLink, {
         application_id: app.id,
         source: 'AUTO_SYNC',
       });
+
+      if (typeof manager.find === 'function') {
+        const confirmedLinks = await manager.find(EntityApplicationLink, {
+          where: { application_id: app.id, source: 'CONFIRMED_MATCH' },
+        });
+        for (const cl of confirmedLinks) {
+          const isStale =
+            (Boolean(cl.card_id) && !activeCardIds.has(cl.card_id!)) ||
+            (Boolean(cl.phone_id) && !activePhoneIds.has(cl.phone_id!)) ||
+            (Boolean(cl.identifier_id) && !activeIdentIds.has(cl.identifier_id!));
+          if (isStale) {
+            await manager.delete(EntityApplicationLink, { id: cl.id });
+          }
+        }
+      }
 
       if (newLinks.length > 0) {
         await manager
@@ -886,5 +961,97 @@ export class IntelligenceSyncService {
           .execute();
       }
     });
+  }
+
+  /**
+   * Aniqlangan jinoyat (DetectedCrime) dagi gumonlanuvchilar, suspect_tree va ashyoviy dalillarni
+   * ('cards', 'phones', 'digital_identifiers') yagona master jadvallarga dublikatsiz sinxronlash.
+   */
+  async syncDetectedCrimeById(crimeId: string): Promise<void> {
+    if (!crimeId || !this.detectedCrimeRepo) return;
+    const dc = await this.detectedCrimeRepo.findOne({
+      where: { id: crimeId },
+      relations: {
+        suspects: { citizen: true },
+        evidences: true,
+      },
+    });
+    if (!dc || dc.is_deleted) return;
+
+    for (const s of dc.suspects || []) {
+      if (s.citizen) {
+        await this.syncCitizenEntity(s.citizen);
+      }
+    }
+
+    const nonLinkableKeys = await this.getNonLinkableFieldKeys();
+    const suspectRows = this.extractSuspectRows(dc.suspect_tree);
+    for (const row of suspectRows) {
+      const key = row.field_key.toLowerCase().trim();
+      if (nonLinkableKeys.has(key) || !isLinkableIdentifierType(key)) continue;
+      if (isPhoneLikeFieldKey(key)) {
+        await this.upsertPhone(row.value, {
+          label: 'Aniqlangan jinoyatdagi gumonlanuvchi raqami',
+          notes: row.note || dc.case_number || null,
+        });
+      } else if (isCardLikeFieldKey(key)) {
+        await this.upsertCard(row.value);
+      } else {
+        await this.upsertDigitalIdentifier(key, row.value, {
+          typeLabel: row.field_label,
+          notes: row.note || dc.case_number || null,
+        });
+      }
+    }
+
+    if (dc.channel_or_source_url?.trim()) {
+      const rawUrl = dc.channel_or_source_url.trim();
+      const lowerUrl = rawUrl.toLowerCase();
+      const urlType =
+        lowerUrl.includes('t.me/') || lowerUrl.includes('telegram') || rawUrl.startsWith('@')
+          ? 'telegram_channel'
+          : lowerUrl.includes('instagram.com')
+            ? 'instagram_username'
+            : lowerUrl.includes('tiktok.com')
+              ? 'tiktok_username'
+              : 'website_domain';
+      await this.upsertDigitalIdentifier(urlType, rawUrl, {
+        notes: dc.case_number ? `Manba: ${dc.case_number}` : dc.title,
+      });
+    }
+
+    for (const ev of dc.evidences || []) {
+      const val = ev.identifier_value?.trim();
+      if (!val) continue;
+      const ownerCitId = ev.seized_from_citizen_id || null;
+      if (ev.evidence_type === 'BANK_CARD') {
+        const card = await this.upsertCard(val, { citizenId: ownerCitId });
+        if (card && ownerCitId && !card.citizen_id) {
+          card.citizen_id = ownerCitId;
+          await this.cardRepo.save(card);
+        }
+      } else if (ev.evidence_type === 'PHONE' || ev.evidence_type === 'SIM_CARD') {
+        const digits = val.replace(/\D/g, '');
+        if (digits.length === 15 && !digits.startsWith('998')) {
+          await this.upsertDigitalIdentifier('imei', digits, {
+            typeLabel: 'IMEI Kod',
+            citizenId: ownerCitId,
+            notes: ev.title,
+          });
+        } else {
+          await this.upsertPhone(val, {
+            citizenId: ownerCitId,
+            label: ev.title || 'Ashyoviy dalil telefoni',
+            notes: ev.notes || dc.case_number || null,
+          });
+        }
+      } else if (ev.evidence_type === 'CRYPTO_WALLET') {
+        await this.upsertDigitalIdentifier('crypto_wallet', val, {
+          typeLabel: 'Kripto-hamyon',
+          citizenId: ownerCitId,
+          notes: ev.title,
+        });
+      }
+    }
   }
 }

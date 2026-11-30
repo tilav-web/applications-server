@@ -156,6 +156,17 @@ describe('BanksService', () => {
       expect(bankRepo.remove).not.toHaveBeenCalled();
     });
 
+    it('blocks deletion with ConflictException when application_damages reference the bank', async () => {
+      bankRepo.findOne.mockResolvedValue({ id: 'b-1', name: 'TBC Bank' });
+      bankRepo.manager.query
+        .mockResolvedValueOnce([{ cnt: 0 }])
+        .mockResolvedValueOnce([{ cnt: 0 }])
+        .mockResolvedValueOnce([{ cnt: 2 }]);
+
+      await expect(service.remove('b-1')).rejects.toThrow(ConflictException);
+      expect(bankRepo.remove).not.toHaveBeenCalled();
+    });
+
     it('deletes bank cleanly without loading cards relation when unreferenced', async () => {
       const bank = { id: 'b-1', name: 'Unused Bank' };
       bankRepo.findOne.mockResolvedValue(bank);

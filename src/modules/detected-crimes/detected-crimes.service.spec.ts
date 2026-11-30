@@ -13,6 +13,7 @@ import type { JwtAccessPayload } from '../../common/types/jwt-payload.interface'
 import type { Citizen } from '../applications/citizens/citizen.entity';
 import type { District } from '../applications/districts/district.entity';
 import type { ApplicationStatus } from '../applications/statuses/application-status.entity';
+import type { IntelligenceSyncService } from '../intelligence/intelligence-sync.service';
 import type { NotificationsService } from '../notifications/notifications.service';
 import type { SlaQueueService } from '../notifications/sla-queue.service';
 import type { User } from '../users/user.entity';
@@ -116,6 +117,7 @@ describe('DetectedCrimesService', () => {
     cancelForDetectedCrime: jest.Mock;
   };
   let notificationsService: { onDetectedCrimeDeadlineExtended: jest.Mock };
+  let intelligenceSyncService: { syncDetectedCrimeById: jest.Mock };
 
   beforeEach(() => {
     suspectRepo = {
@@ -142,6 +144,9 @@ describe('DetectedCrimesService', () => {
     };
     notificationsService = {
       onDetectedCrimeDeadlineExtended: jest.fn().mockResolvedValue(undefined),
+    };
+    intelligenceSyncService = {
+      syncDetectedCrimeById: jest.fn().mockResolvedValue(undefined),
     };
 
     const txQuery = jest.fn().mockResolvedValue([{ max_seq: 4 }]);
@@ -179,6 +184,7 @@ describe('DetectedCrimesService', () => {
       userRepo as unknown as Repository<User>,
       slaQueueService as unknown as SlaQueueService,
       notificationsService as unknown as NotificationsService,
+      intelligenceSyncService as unknown as IntelligenceSyncService,
     );
   });
 
@@ -268,6 +274,7 @@ describe('DetectedCrimesService', () => {
         expect.objectContaining({ title: 'iPhone 15', identifier_value: '356938035643809' }),
       ]);
       expect(slaQueueService.scheduleForDetectedCrime).toHaveBeenCalledWith('dc-1');
+      expect(intelligenceSyncService.syncDetectedCrimeById).toHaveBeenCalledWith('dc-1');
     });
 
     it('converts duplicate manual case_number (23505) into ConflictException', async () => {
@@ -390,10 +397,45 @@ describe('DetectedCrimesService', () => {
       expect(notificationsService.onDetectedCrimeDeadlineExtended).toHaveBeenCalled();
     });
 
-    it('remove soft-deletes via atomic update and cancels SLA', async () => {
-      repo.findOne.mockResolvedValue({ id: 'dc-1', deadline_at: null });
-      userRepo.findOne.mockResolvedValue({ id: 'u-admin' });
+    it('extendDeadline on an overdue historical case extends into the future rather than computing a past date from detected_at', async () => {
+      const sixtyDaysAgo = new Date(Date.now() - 60 * 24 * 3600 * 1000);
+      const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 3600 * 1000);
+      repo.findOne.mockResolvedValue({
+        id: 'dc-old',
+        detected_at: sixtyDaysAgo,
+        deadline_at: thirtyDaysAgo,
+      });
+      statusRepo.findOne.mockResolvedValue({ id: 'st-ext' });
 
+      const beforeMs = Date.now();
+      await service.extendDeadline(
+        'dc-old',
+        { reason: 'Tergov uzaytirildi', extend_days: 15 },
+        ADMIN_USER,
+      );
+
+      const updatePatch = (repo.update.mock.calls[0] as [string, { deadline_at: Date }])[1];
+      expect(updatePatch.deadline_at.getTime()).toBeGreaterThanOrEqual(
+        beforeMs + 14 * 24 * 3600 * 1000,
+      );
+    });
+
+    it('remove soft-deletes via atomic update for ADMIN/creator and blocks non-admin deleting another officer record', async () => {
+      repo.findOne.mockResolvedValue({
+        id: 'dc-1',
+        district_id: 'dist-1',
+        created_by_id: 'u-other',
+        detected_by_id: 'u-other',
+        deadline_at: null,
+      });
+      userRepo.findOne.mockResolvedValue({
+        id: 'u-officer',
+        assigned_districts: [{ id: 'dist-1' }],
+      });
+
+      await expect(service.remove('dc-1', OFFICER_USER)).rejects.toThrow(ForbiddenException);
+
+      userRepo.findOne.mockResolvedValue({ id: 'u-admin' });
       const res = await service.remove('dc-1', ADMIN_USER);
       expect(repo.update).toHaveBeenCalledWith(
         'dc-1',

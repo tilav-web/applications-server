@@ -1,6 +1,7 @@
 import { Column, Entity } from 'typeorm';
 
 import { BaseEntity } from '../../../../common/database/base.entity';
+import { numericTransformer } from '../../../../common/database/numeric.transformer';
 
 @Entity('document_templates')
 export class DocumentTemplate extends BaseEntity {
@@ -30,7 +31,7 @@ export class DocumentTemplate extends BaseEntity {
   @Column({ name: 'file_name', type: 'varchar', length: 255 })
   file_name: string;
 
-  @Column({ name: 'file_size', type: 'bigint', default: 0 })
+  @Column({ name: 'file_size', type: 'bigint', default: 0, transformer: numericTransformer })
   file_size: number;
 
   @Column({ name: 'version', type: 'int', default: 1 })

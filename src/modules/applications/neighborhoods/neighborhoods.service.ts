@@ -10,7 +10,12 @@ import { FindOptionsWhere, ILike, Repository } from 'typeorm';
 
 import { assertNoDependencies } from '../../../common/database/dependency-guard.util';
 import type { PaginatedResult } from '../../../common/interfaces/pagination.interface';
-import { isPgUniqueViolation } from '../../../common/utils/normalization.util';
+import {
+  escapeLikePattern,
+  getApostropheVariants,
+  isPgUniqueViolation,
+  normalizeApostrophes,
+} from '../../../common/utils/normalization.util';
 import { District } from '../districts/district.entity';
 import { DEFAULT_QASHQADARYO_NEIGHBORHOODS } from '../seeds/qashqadaryo-data';
 import { DEFAULT_QASHQADARYO_NEIGHBORHOOD_COORDS } from '../seeds/qashqadaryo-geo-coords';
@@ -132,12 +137,18 @@ export class NeighborhoodsService implements OnApplicationBootstrap {
   }
 
   async create(dto: CreateNeighborhoodDto): Promise<Neighborhood> {
-    const cleanName = dto.name.trim();
+    const cleanName = normalizeApostrophes(dto.name || '').trim();
     if (!cleanName) throw new BadRequestException('Mahalla nomi kiritilishi shart');
-    const existing = await this.neighborhoodRepo.findOne({
-      where: { district_id: dto.district_id, name: ILike(cleanName) },
-      relations: { district: { region: true } },
-    });
+    const variants = getApostropheVariants(cleanName);
+    const findExisting = () =>
+      this.neighborhoodRepo.findOne({
+        where: variants.map((v) => ({
+          district_id: dto.district_id,
+          name: ILike(escapeLikePattern(v)),
+        })),
+        relations: { district: { region: true } },
+      });
+    const existing = await findExisting();
     if (existing) return existing;
 
     const neighborhood = this.neighborhoodRepo.create({
@@ -151,10 +162,7 @@ export class NeighborhoodsService implements OnApplicationBootstrap {
       return this.findOne(saved.id);
     } catch (err) {
       if (isPgUniqueViolation(err)) {
-        const raceExisting = await this.neighborhoodRepo.findOne({
-          where: { district_id: dto.district_id, name: ILike(cleanName) },
-          relations: { district: { region: true } },
-        });
+        const raceExisting = await findExisting();
         if (raceExisting) return raceExisting;
       }
       throw err;
@@ -172,21 +180,21 @@ export class NeighborhoodsService implements OnApplicationBootstrap {
 
     let where: FindOptionsWhere<Neighborhood> | FindOptionsWhere<Neighborhood>[] = {};
 
-    if (districtId && search) {
-      const q = `%${search.trim()}%`;
-      where = {
+    if (districtId && search && search.trim()) {
+      const variants = getApostropheVariants(normalizeApostrophes(search.trim()));
+      where = variants.map((v) => ({
         district_id: districtId,
-        name: ILike(q),
-      };
+        name: ILike(`%${escapeLikePattern(v)}%`),
+      }));
     } else if (districtId) {
       where = {
         district_id: districtId,
       };
-    } else if (search) {
-      const q = `%${search.trim()}%`;
-      where = {
-        name: ILike(q),
-      };
+    } else if (search && search.trim()) {
+      const variants = getApostropheVariants(normalizeApostrophes(search.trim()));
+      where = variants.map((v) => ({
+        name: ILike(`%${escapeLikePattern(v)}%`),
+      }));
     }
 
     const [items, total] = await this.neighborhoodRepo.findAndCount({
@@ -229,13 +237,18 @@ export class NeighborhoodsService implements OnApplicationBootstrap {
 
   async update(id: string, dto: UpdateNeighborhoodDto): Promise<Neighborhood> {
     const neighborhood = await this.findOne(id);
-    const nextName = dto.name !== undefined ? dto.name.trim() : neighborhood.name;
+    const nextName =
+      dto.name !== undefined ? normalizeApostrophes(dto.name).trim() : neighborhood.name;
     const nextDistrictId =
       dto.district_id !== undefined ? dto.district_id : neighborhood.district_id;
     if (!nextName) throw new BadRequestException("Mahalla nomi bo'sh bo'lishi mumkin emas");
 
+    const variants = getApostropheVariants(nextName);
     const existing = await this.neighborhoodRepo.findOne({
-      where: { district_id: nextDistrictId, name: ILike(nextName) },
+      where: variants.map((v) => ({
+        district_id: nextDistrictId,
+        name: ILike(escapeLikePattern(v)),
+      })),
     });
     if (existing && existing.id !== id) {
       throw new BadRequestException(`Bu tumanda "${nextName}" mahallasi allaqachon mavjud`);

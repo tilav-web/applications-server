@@ -1,10 +1,13 @@
-import { Column, Entity, JoinColumn, ManyToOne } from 'typeorm';
+import { Column, Entity, Index, JoinColumn, ManyToOne } from 'typeorm';
 
 import { BaseEntity } from '../../../common/database/base.entity';
+import { numericTransformer } from '../../../common/database/numeric.transformer';
 import type { DetectedCrime } from '../../detected-crimes/entities/detected-crime.entity';
 import type { Application } from '../application.entity';
 
 @Entity('application_documents')
+@Index('IDX_application_documents_application_id', ['application_id'])
+@Index('IDX_application_documents_detected_crime_id', ['detected_crime_id'])
 export class ApplicationDocument extends BaseEntity {
   @Column({ name: 'application_id', type: 'uuid', nullable: true })
   application_id: string | null;
@@ -35,7 +38,7 @@ export class ApplicationDocument extends BaseEntity {
   @Column({ name: 'file_type', type: 'varchar', length: 20, default: 'docx' })
   file_type: string;
 
-  @Column({ name: 'size', type: 'bigint', default: 0 })
+  @Column({ name: 'size', type: 'bigint', default: 0, transformer: numericTransformer })
   size: number;
 
   @Column({ name: 'version', type: 'int', default: 1 })

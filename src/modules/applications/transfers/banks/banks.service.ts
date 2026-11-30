@@ -13,6 +13,7 @@ import type { PaginatedResult } from '../../../../common/interfaces/pagination.i
 import { formatTitleCase } from '../../../../common/utils/name-formatter.util';
 import {
   escapeLikePattern,
+  getApostropheVariants,
   isPgUniqueViolation,
 } from '../../../../common/utils/normalization.util';
 import { Bank } from './bank.entity';
@@ -108,10 +109,11 @@ export class BanksService implements OnModuleInit {
     const cleanMfo = dto.mfo?.trim() || null;
     if (!cleanName) throw new BadRequestException('Bank nomi kiritilishi shart');
 
+    const nameVariants = getApostropheVariants(cleanName);
     const findExisting = () =>
       this.bankRepo.findOne({
         where: [
-          { name: ILike(escapeLikePattern(cleanName)) },
+          ...nameVariants.map((v) => ({ name: ILike(escapeLikePattern(v)) })),
           ...(cleanMfo ? [{ mfo: cleanMfo }] : []),
         ],
       });
@@ -231,6 +233,13 @@ export class BanksService implements OnModuleInit {
         table: 'transfer_custom_fields',
         column: 'bank_id',
         label: "o'tkazma qo'shimcha maydoni",
+      },
+      {
+        table: 'application_damages',
+        column: 'bank_id',
+        label: 'kartasiz moddiy zarar bandi',
+        extraWhere:
+          'EXISTS (SELECT 1 FROM applications a WHERE a.id = application_id AND a.is_deleted = false)',
       },
     ]);
     await this.bankRepo.remove(bank);

@@ -42,7 +42,7 @@ export class EntityApplicationLink extends BaseEntity {
   @Column({ name: 'citizen_id', type: 'uuid', nullable: true })
   citizen_id: string | null;
 
-  @ManyToOne(() => Citizen, { nullable: true, onDelete: 'CASCADE' })
+  @ManyToOne(() => Citizen, { nullable: true, onDelete: 'SET NULL' })
   @JoinColumn({ name: 'citizen_id' })
   citizen: Citizen | null;
 

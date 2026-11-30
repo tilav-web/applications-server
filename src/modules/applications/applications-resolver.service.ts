@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { type EntityManager, ILike, Repository } from 'typeorm';
 
@@ -6,6 +6,10 @@ import { TransferCustomFieldType } from '../../common/enums/transfer-custom-fiel
 import { TransferDestinationType } from '../../common/enums/transfer-destination-type.enum';
 import { formatTitleCase, formatUzbekName } from '../../common/utils/name-formatter.util';
 import {
+  escapeLikePattern,
+  getApostropheVariants,
+  isPgUniqueViolation,
+  normalizeApostrophes,
   normalizeCardNumber,
   normalizeCitizenFullName,
   normalizePassport,
@@ -16,6 +20,7 @@ import { DigitalIdentifierEntity } from '../intelligence/entities/digital-identi
 import {
   getIdentifierTypeLabel,
   normalizeIdentifierValue,
+  resolveCanonicalChannelIdentifierType,
 } from '../intelligence/utils/identifier-normalizer.util';
 import { Application } from './application.entity';
 import { Citizen } from './citizens/citizen.entity';
@@ -70,6 +75,229 @@ export class ApplicationsResolverService {
     return Number.isFinite(num) && num > 0 ? num : null;
   }
 
+  private async lookupExistingDistrictId(
+    districtRepo: Repository<District>,
+    rawName?: string | null,
+  ): Promise<string | null> {
+    const clean = rawName ? normalizeApostrophes(rawName).trim() : '';
+    if (!clean) return null;
+    const variants = getApostropheVariants(clean);
+    const existing = await districtRepo.findOne({
+      where: variants.map((v) => ({ name: ILike(escapeLikePattern(v)) })),
+    });
+    return existing?.id || null;
+  }
+
+  private async findOrCreateNeighborhoodId(
+    neighborhoodRepo: Repository<Neighborhood>,
+    districtId: string,
+    rawName?: string | null,
+  ): Promise<string | null> {
+    const clean = rawName ? formatTitleCase(normalizeApostrophes(rawName).trim()) : '';
+    if (!clean) return null;
+    const variants = getApostropheVariants(clean);
+    const findExisting = () =>
+      neighborhoodRepo.findOne({
+        where: variants.map((v) => ({
+          district_id: districtId,
+          name: ILike(escapeLikePattern(v)),
+        })),
+      });
+    let m = await findExisting();
+    if (!m) {
+      try {
+        m = await neighborhoodRepo.save(
+          neighborhoodRepo.create({ name: clean, district_id: districtId }),
+        );
+      } catch (err) {
+        if (isPgUniqueViolation(err)) {
+          m = await findExisting();
+          if (!m) throw err;
+        } else {
+          throw err;
+        }
+      }
+    }
+    return m.id;
+  }
+
+  private async findOrCreateBankId(
+    bankRepo: Repository<Bank>,
+    rawName?: string | null,
+    mfo?: string | null,
+  ): Promise<string | null> {
+    const clean = rawName ? formatTitleCase(normalizeApostrophes(rawName).trim()) : '';
+    if (!clean) return null;
+    const variants = getApostropheVariants(clean);
+    const findExisting = () =>
+      bankRepo.findOne({
+        where: variants.map((v) => ({ name: ILike(escapeLikePattern(v)) })),
+      });
+    let b = await findExisting();
+    if (!b) {
+      try {
+        b = await bankRepo.save(bankRepo.create({ name: clean, mfo: mfo?.trim() || null }));
+      } catch (err) {
+        if (isPgUniqueViolation(err)) {
+          b = await findExisting();
+          if (!b) throw err;
+        } else {
+          throw err;
+        }
+      }
+    }
+    return b.id;
+  }
+
+  private async findOrCreatePaymentProviderId(
+    paymentProviderRepo: Repository<PaymentProvider>,
+    rawName?: string | null,
+  ): Promise<string | null> {
+    const clean = rawName ? formatTitleCase(normalizeApostrophes(rawName).trim()) : '';
+    if (!clean) return null;
+    const code = clean
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '_')
+      .replace(/^_+|_+$/g, '')
+      .slice(0, 50);
+    const variants = getApostropheVariants(clean);
+    const findExisting = () =>
+      paymentProviderRepo.findOne({
+        where: [
+          ...variants.map((v) => ({ name: ILike(escapeLikePattern(v)) })),
+          ...(code ? [{ code }] : []),
+        ],
+      });
+    let prov = await findExisting();
+    if (!prov) {
+      try {
+        prov = await paymentProviderRepo.save(
+          paymentProviderRepo.create({ name: clean, code: code || null }),
+        );
+      } catch (err) {
+        if (isPgUniqueViolation(err)) {
+          prov = await findExisting();
+          if (!prov) throw err;
+        } else {
+          throw err;
+        }
+      }
+    }
+    return prov.id;
+  }
+
+  private async findOrCreateCrimeId(
+    crimeRepo: Repository<Crime>,
+    rawArticle?: string | null,
+    rawTitle?: string | null,
+    category?: string | null,
+    description?: string | null,
+  ): Promise<string | null> {
+    const cleanArt = rawArticle ? formatTitleCase(normalizeApostrophes(rawArticle).trim()) : '';
+    if (!cleanArt) return null;
+    const variants = getApostropheVariants(cleanArt);
+    const findExisting = () =>
+      crimeRepo.findOne({
+        where: [
+          ...variants.map((v) => ({ article: ILike(escapeLikePattern(v)) })),
+          ...variants.map((v) => ({ title: ILike(escapeLikePattern(v)) })),
+        ],
+      });
+    let cr = await findExisting();
+    if (!cr) {
+      try {
+        cr = await crimeRepo.save(
+          crimeRepo.create({
+            article: cleanArt,
+            title: rawTitle?.trim()
+              ? formatTitleCase(normalizeApostrophes(rawTitle).trim())
+              : cleanArt,
+            category: category || null,
+            description: description || null,
+          }),
+        );
+      } catch (err) {
+        if (isPgUniqueViolation(err)) {
+          cr = await findExisting();
+          if (!cr) throw err;
+        } else {
+          throw err;
+        }
+      }
+    }
+    return cr.id;
+  }
+
+  private async isCardFlaggedAsFraud(manager: EntityManager, cardId: string): Promise<boolean> {
+    if (!manager.query) return false;
+    try {
+      const rows: Array<{ is_fraud: boolean }> = await manager.query(
+        `SELECT (
+           EXISTS (SELECT 1 FROM transfers WHERE receiver_card_id = $1)
+           OR EXISTS (
+             SELECT 1 FROM entity_application_links
+             WHERE card_id = $1 AND role IN ('DROPPER', 'SUSPECT', 'TRANSIT')
+           )
+         ) AS is_fraud`,
+        [cardId],
+      );
+      return Boolean(rows?.[0]?.is_fraud);
+    } catch {
+      return false;
+    }
+  }
+
+  private async findCitizenMatchingPhoneAndName(
+    citizenRepo: Repository<Citizen>,
+    cleanPhone: string,
+    fullName: string | null,
+    cleanPassport: string | null,
+    cleanPinfl: string | null,
+  ): Promise<Citizen | null> {
+    const candidates: Citizen[] =
+      typeof citizenRepo.find === 'function'
+        ? await citizenRepo.find({ where: { phone_number: cleanPhone } })
+        : await citizenRepo
+            .findOne({ where: { phone_number: cleanPhone } })
+            .then((c) => (c ? [c] : []));
+
+    for (const cand of candidates) {
+      if (cleanPassport && cand.passport && cand.passport !== cleanPassport) continue;
+      if (cleanPinfl && cand.pinfl && cand.pinfl !== cleanPinfl) continue;
+      if (fullName && cand.full_name) {
+        const n1 = normalizeApostrophes(fullName).toLowerCase().trim();
+        const n2 = normalizeApostrophes(cand.full_name).toLowerCase().trim();
+        if (n1 !== n2) continue;
+      }
+      return cand;
+    }
+    return null;
+  }
+
+  private async assertNoCitizenIdentifierCollision(
+    citizenRepo: Repository<Citizen>,
+    currentCitizenId: string,
+    nextPassport: string | null | undefined,
+    nextPinfl: string | null | undefined,
+  ): Promise<void> {
+    if (nextPassport) {
+      const owner = await citizenRepo.findOne({ where: { passport: nextPassport } });
+      if (owner && owner.id !== currentCitizenId) {
+        throw new ConflictException(
+          `"${nextPassport}" pasport raqamli fuqaro bazada allaqachon boshqa profilga biriktirilgan`,
+        );
+      }
+    }
+    if (nextPinfl) {
+      const owner = await citizenRepo.findOne({ where: { pinfl: nextPinfl } });
+      if (owner && owner.id !== currentCitizenId) {
+        throw new ConflictException(
+          `"${nextPinfl}" JSHSHIR raqamli fuqaro bazada allaqachon boshqa profilga biriktirilgan`,
+        );
+      }
+    }
+  }
+
   private async upsertTransferFromInlineData(
     manager: EntityManager,
     tData: Record<string, unknown>,
@@ -113,19 +341,10 @@ export class ApplicationsResolverService {
       typeof tData.payment_provider_name === 'string' &&
       tData.payment_provider_name.trim()
     ) {
-      const provName = formatTitleCase(tData.payment_provider_name.trim());
-      let existingProv = await paymentProviderRepo.findOne({
-        where: { name: ILike(provName) },
-      });
-      if (!existingProv) {
-        existingProv = await paymentProviderRepo.save(
-          paymentProviderRepo.create({
-            name: provName,
-            code: provName.toLowerCase().replace(/\s+/g, '_'),
-          }),
-        );
-      }
-      providerId = existingProv.id;
+      providerId = await this.findOrCreatePaymentProviderId(
+        paymentProviderRepo,
+        tData.payment_provider_name,
+      );
     }
 
     let receiverCardId =
@@ -149,12 +368,7 @@ export class ApplicationsResolverService {
       typeof tData.receiver_bank_name === 'string' &&
       tData.receiver_bank_name.trim()
     ) {
-      const bName = formatTitleCase(tData.receiver_bank_name.trim());
-      let b = await bankRepo.findOne({ where: { name: ILike(bName) } });
-      if (!b) {
-        b = await bankRepo.save(bankRepo.create({ name: bName }));
-      }
-      receiverBankId = b.id;
+      receiverBankId = await this.findOrCreateBankId(bankRepo, tData.receiver_bank_name);
     }
 
     if (!receiverCardId && typeof tData.receiver_card_number === 'string') {
@@ -164,15 +378,28 @@ export class ApplicationsResolverService {
           where: { card_number: cleanedReceiver },
         });
         if (!existingReceiverCard) {
-          existingReceiverCard = await cardRepo.save(
-            cardRepo.create({
-              card_number: cleanedReceiver,
-              expire_date:
-                typeof tData.receiver_card_expire === 'string' ? tData.receiver_card_expire : null,
-              full_name: recFullName,
-              bank_id: receiverBankId,
-            }),
-          );
+          try {
+            existingReceiverCard = await cardRepo.save(
+              cardRepo.create({
+                card_number: cleanedReceiver,
+                expire_date:
+                  typeof tData.receiver_card_expire === 'string'
+                    ? tData.receiver_card_expire
+                    : null,
+                full_name: recFullName,
+                bank_id: receiverBankId,
+              }),
+            );
+          } catch (err) {
+            if (isPgUniqueViolation(err)) {
+              existingReceiverCard = await cardRepo.findOne({
+                where: { card_number: cleanedReceiver },
+              });
+              if (!existingReceiverCard) throw err;
+            } else {
+              throw err;
+            }
+          }
         } else {
           let dirty = false;
           if (recFullName && !existingReceiverCard.full_name) {
@@ -261,39 +488,41 @@ export class ApplicationsResolverService {
         destinationType !== TransferDestinationType.CASH
       ) {
         const identRepo = manager.getRepository(DigitalIdentifierEntity);
-        const identType =
-          destinationType === TransferDestinationType.CRYPTO
-            ? 'crypto_wallet'
-            : destinationType === TransferDestinationType.BANK_ACCOUNT
-              ? 'bank_account'
-              : destinationType === TransferDestinationType.PLATFORM
-                ? destPlatform
-                  ? `platform_${destPlatform.toLowerCase().replace(/[^a-z0-9]+/g, '_')}`
-                  : 'online_platform'
-                : 'cashout_destination';
+        const identType = resolveCanonicalChannelIdentifierType(destinationType, destPlatform);
         const normalized = normalizeIdentifierValue(identType, destValue);
         if (normalized && normalized.length >= 2) {
           let ident = await identRepo.findOne({
             where: { type: identType, normalized_value: normalized },
           });
           if (!ident) {
-            ident = await identRepo.save(
-              identRepo.create({
-                type: identType,
-                type_label:
-                  destPlatform ||
-                  getIdentifierTypeLabel(
-                    identType,
-                    destinationType === TransferDestinationType.CRYPTO
-                      ? 'Kripto-hamyon / Birja'
-                      : destinationType === TransferDestinationType.BANK_ACCOUNT
-                        ? 'Bank hisob raqami'
-                        : 'Onlayn tizim / Profil',
-                  ),
-                raw_value: destValue,
-                normalized_value: normalized,
-              }),
-            );
+            try {
+              ident = await identRepo.save(
+                identRepo.create({
+                  type: identType,
+                  type_label:
+                    destPlatform ||
+                    getIdentifierTypeLabel(
+                      identType,
+                      destinationType === TransferDestinationType.CRYPTO
+                        ? 'Kripto-hamyon / Birja'
+                        : destinationType === TransferDestinationType.BANK_ACCOUNT
+                          ? 'Bank hisob raqami'
+                          : 'Onlayn tizim / Profil',
+                    ),
+                  raw_value: destValue,
+                  normalized_value: normalized,
+                }),
+              );
+            } catch (err) {
+              if (isPgUniqueViolation(err)) {
+                ident = await identRepo.findOne({
+                  where: { type: identType, normalized_value: normalized },
+                });
+                if (!ident) throw err;
+              } else {
+                throw err;
+              }
+            }
           }
           receiverIdentifierId = ident.id;
         }
@@ -427,19 +656,14 @@ export class ApplicationsResolverService {
         const addr =
           typeof cData.address === 'string' && cData.address.trim() ? cData.address.trim() : null;
 
-        // Tuman va Mahallani aniqlash (Unique Models)
+        // Tuman va Mahallani aniqlash (Unique Models — dublikat tuman avto-yaratilmaydi)
         let citDistrictId = cData.district_id || null;
         if (
           !citDistrictId &&
           typeof cData.district_name === 'string' &&
           cData.district_name.trim()
         ) {
-          const dName = cData.district_name.trim();
-          let d = await districtRepo.findOne({ where: { name: ILike(dName) } });
-          if (!d) {
-            d = await districtRepo.save(districtRepo.create({ name: dName }));
-          }
-          citDistrictId = d.id;
+          citDistrictId = await this.lookupExistingDistrictId(districtRepo, cData.district_name);
         }
 
         let citNeighborhoodId = cData.neighborhood_id || null;
@@ -449,62 +673,103 @@ export class ApplicationsResolverService {
           cData.neighborhood_name.trim() &&
           citDistrictId
         ) {
-          const mNameStr = cData.neighborhood_name.trim();
-          let m = await neighborhoodRepo.findOne({
-            where: { name: ILike(mNameStr), district_id: citDistrictId },
-          });
-          if (!m) {
-            m = await neighborhoodRepo.save(
-              neighborhoodRepo.create({ name: mNameStr, district_id: citDistrictId }),
-            );
-          }
-          citNeighborhoodId = m.id;
+          citNeighborhoodId = await this.findOrCreateNeighborhoodId(
+            neighborhoodRepo,
+            citDistrictId,
+            cData.neighborhood_name,
+          );
         }
 
         if (citizenId) {
-          // Mavjud qo'shimcha fuqaro tahrirlanayotgan bo'lsa — barcha o'zgartirilgan maydonlarni yangilaymiz
+          // Mavjud qo'shimcha fuqaro tahrirlanayotgan bo'lsa — faqat mazmunli maydonlarni yangilaymiz va kolliziyani tekshiramiz
           const existingLinked = await citizenRepo.findOne({ where: { id: citizenId } });
           if (existingLinked) {
+            await this.assertNoCitizenIdentifierCollision(
+              citizenRepo,
+              existingLinked.id,
+              pass,
+              pinfl,
+            );
             if (
-              cData.full_name !== undefined ||
-              cData.first_name !== undefined ||
-              cData.last_name !== undefined ||
-              cData.middle_name !== undefined
+              (cData.full_name !== undefined ||
+                cData.first_name !== undefined ||
+                cData.last_name !== undefined ||
+                cData.middle_name !== undefined) &&
+              fullName
             ) {
               existingLinked.full_name = fullName;
             }
-            if (cData.passport !== undefined) existingLinked.passport = pass;
-            if (cData.pinfl !== undefined) existingLinked.pinfl = pinfl;
-            if (cData.phone_number !== undefined) existingLinked.phone_number = pNum;
-            if (cData.address !== undefined) existingLinked.address = addr;
-            if (cData.birth_date !== undefined)
-              existingLinked.birth_date = cData.birth_date || null;
-            if (cData.gender !== undefined) {
-              existingLinked.gender = (cData.gender as 'male' | 'female') || null;
+            if (pass) existingLinked.passport = pass;
+            if (pinfl) existingLinked.pinfl = pinfl;
+            if (pNum) existingLinked.phone_number = pNum;
+            if (cData.address !== undefined && (addr || cData.address === null)) {
+              existingLinked.address = addr;
             }
-            if (citDistrictId !== null || cData.district_id !== undefined) {
+            if (cData.birth_date) {
+              existingLinked.birth_date = cData.birth_date;
+            } else if (cData.birth_date === null) {
+              existingLinked.birth_date = null;
+            }
+            if (cData.gender) {
+              existingLinked.gender = cData.gender as 'male' | 'female';
+            } else if (cData.gender === null) {
+              existingLinked.gender = null;
+            }
+            if (citDistrictId !== null || cData.district_id === null) {
               existingLinked.district_id = citDistrictId;
             }
-            if (citNeighborhoodId !== null || cData.neighborhood_id !== undefined) {
+            if (citNeighborhoodId !== null || cData.neighborhood_id === null) {
               existingLinked.neighborhood_id = citNeighborhoodId;
             }
-            await citizenRepo.save(existingLinked);
+            try {
+              await citizenRepo.save(existingLinked);
+            } catch (err) {
+              if (isPgUniqueViolation(err)) {
+                throw new ConflictException(
+                  'Fuqaro identifikatori (pasport yoki JSHSHIR) boshqa profilga biriktirilgan',
+                );
+              }
+              throw err;
+            }
           }
         } else if (fullName || pass || pinfl || pNum || citDistrictId || citNeighborhoodId) {
-          let existingCitizen: Citizen | null = null;
-          if (pass) {
-            existingCitizen = await citizenRepo.findOne({ where: { passport: pass } });
+          const byPassport = pass ? await citizenRepo.findOne({ where: { passport: pass } }) : null;
+          const byPinfl = pinfl ? await citizenRepo.findOne({ where: { pinfl } }) : null;
+
+          if (byPassport && byPinfl && byPassport.id !== byPinfl.id) {
+            throw new ConflictException(
+              'Kiritilgan pasport va JSHSHIR ikki xil fuqaroga tegishli — ma’lumotlarni tekshiring',
+            );
           }
-          if (!existingCitizen && pinfl) {
-            existingCitizen = await citizenRepo.findOne({ where: { pinfl } });
+          if (byPassport && pinfl && byPassport.pinfl && byPassport.pinfl !== pinfl) {
+            throw new ConflictException(
+              `"${pass}" pasportli fuqaro bazada boshqa JSHSHIR bilan ro'yxatdan o'tgan`,
+            );
           }
-          if (!existingCitizen && pNum && fullName) {
-            existingCitizen = await citizenRepo.findOne({
-              where: { phone_number: pNum, full_name: fullName },
-            });
+          if (byPinfl && pass && byPinfl.passport && byPinfl.passport !== pass) {
+            throw new ConflictException(
+              `"${pinfl}" JSHSHIRli fuqaro bazada boshqa pasport bilan ro'yxatdan o'tgan`,
+            );
+          }
+
+          let existingCitizen: Citizen | null = byPassport || byPinfl;
+          if (!existingCitizen && pNum && pNum.length >= 7) {
+            existingCitizen = await this.findCitizenMatchingPhoneAndName(
+              citizenRepo,
+              pNum,
+              fullName,
+              pass,
+              pinfl,
+            );
           }
 
           if (existingCitizen) {
+            await this.assertNoCitizenIdentifierCollision(
+              citizenRepo,
+              existingCitizen.id,
+              !existingCitizen.passport ? pass : null,
+              !existingCitizen.pinfl ? pinfl : null,
+            );
             // Faqat bo'sh maydonlarni to'ldiramiz, mavjud identifikatorlarni qayta yozmaymiz
             if (addr && !existingCitizen.address) existingCitizen.address = addr;
             if (fullName && !existingCitizen.full_name) existingCitizen.full_name = fullName;
@@ -516,6 +781,9 @@ export class ApplicationsResolverService {
               existingCitizen.district_id = citDistrictId;
             if (citNeighborhoodId && !existingCitizen.neighborhood_id)
               existingCitizen.neighborhood_id = citNeighborhoodId;
+            if (pass && !existingCitizen.passport) existingCitizen.passport = pass;
+            if (pinfl && !existingCitizen.pinfl) existingCitizen.pinfl = pinfl;
+            if (pNum && !existingCitizen.phone_number) existingCitizen.phone_number = pNum;
             await citizenRepo.save(existingCitizen);
             citizenId = existingCitizen.id;
           } else {
@@ -530,8 +798,29 @@ export class ApplicationsResolverService {
               district_id: citDistrictId,
               neighborhood_id: citNeighborhoodId,
             });
-            const savedCitizen = await citizenRepo.save(createdCitizen);
-            citizenId = savedCitizen.id;
+            try {
+              const savedCitizen = await citizenRepo.save(createdCitizen);
+              citizenId = savedCitizen.id;
+            } catch (err) {
+              if (isPgUniqueViolation(err)) {
+                const raced =
+                  (pass ? await citizenRepo.findOne({ where: { passport: pass } }) : null) ||
+                  (pinfl ? await citizenRepo.findOne({ where: { pinfl } }) : null);
+                if (
+                  raced &&
+                  (!pass || !raced.passport || raced.passport === pass) &&
+                  (!pinfl || !raced.pinfl || raced.pinfl === pinfl)
+                ) {
+                  citizenId = raced.id;
+                } else {
+                  throw new ConflictException(
+                    'Fuqaro identifikatori (pasport yoki JSHSHIR) boshqa profilga biriktirilgan',
+                  );
+                }
+              } else {
+                throw err;
+              }
+            }
           }
         }
       }
@@ -540,25 +829,37 @@ export class ApplicationsResolverService {
       if (f.inline_card) {
         const cdData = f.inline_card as Record<string, string>;
         const cleaned = normalizeCardNumber(cdData.card_number);
+        if (cleaned && cleaned.length < 8) {
+          throw new BadRequestException("Karta raqami kamida 8 ta raqamdan iborat bo'lishi shart");
+        }
         let bankId = cdData.bank_id || null;
         if (!bankId && cdData.bank_name) {
-          const bName = formatTitleCase(cdData.bank_name.trim());
-          let existingBank = await bankRepo.findOne({ where: { name: ILike(bName) } });
-          if (!existingBank) {
-            existingBank = await bankRepo.save(
-              bankRepo.create({
-                name: bName,
-                mfo: cdData.bank_mfo || null,
-              }),
-            );
-          }
-          bankId = existingBank.id;
+          bankId = await this.findOrCreateBankId(bankRepo, cdData.bank_name, cdData.bank_mfo);
         }
         const cardFullName = cdData.full_name ? formatUzbekName(cdData.full_name) : null;
 
         if (!cardId && cleaned) {
-          const existingCard = await cardRepo.findOne({ where: { card_number: cleaned } });
-          if (existingCard) {
+          let existingCard = await cardRepo.findOne({ where: { card_number: cleaned } });
+          if (!existingCard) {
+            try {
+              existingCard = await cardRepo.save(
+                cardRepo.create({
+                  card_number: cleaned,
+                  expire_date: cdData.expire_date || null,
+                  full_name: cardFullName,
+                  bank_id: bankId,
+                  citizen_id: citizenId || cdData.citizen_id || null,
+                }),
+              );
+            } catch (err) {
+              if (isPgUniqueViolation(err)) {
+                existingCard = await cardRepo.findOne({ where: { card_number: cleaned } });
+                if (!existingCard) throw err;
+              } else {
+                throw err;
+              }
+            }
+          } else {
             let dirty = false;
             if (cardFullName && !existingCard.full_name) {
               existingCard.full_name = cardFullName;
@@ -569,18 +870,8 @@ export class ApplicationsResolverService {
               dirty = true;
             }
             if (dirty) await cardRepo.save(existingCard);
-            cardId = existingCard.id;
-          } else {
-            const createdCard = cardRepo.create({
-              card_number: cleaned,
-              expire_date: cdData.expire_date || null,
-              full_name: cardFullName,
-              bank_id: bankId,
-              citizen_id: citizenId || cdData.citizen_id || null,
-            });
-            const savedCard = await cardRepo.save(createdCard);
-            cardId = savedCard.id;
           }
+          cardId = existingCard.id;
         } else if (cardId && (cardFullName || bankId)) {
           const existingCard = await cardRepo.findOne({ where: { id: cardId } });
           if (existingCard) {
@@ -602,42 +893,20 @@ export class ApplicationsResolverService {
       if (f.inline_crime && !crimeId) {
         const crData = f.inline_crime as Record<string, string>;
         if (crData.article) {
-          const cArt = formatTitleCase(crData.article.trim());
-          const existingCrime = await crimeRepo.findOne({
-            where: [{ article: ILike(cArt) }, { title: ILike(cArt) }],
-          });
-          if (existingCrime) {
-            crimeId = existingCrime.id;
-          } else {
-            const createdCrime = crimeRepo.create({
-              article: cArt,
-              title: crData.title ? formatTitleCase(crData.title) : cArt,
-              category: crData.category || null,
-              description: crData.description || null,
-            });
-            const savedCrime = await crimeRepo.save(createdCrime);
-            crimeId = savedCrime.id;
-          }
+          crimeId = await this.findOrCreateCrimeId(
+            crimeRepo,
+            crData.article,
+            crData.title,
+            crData.category,
+            crData.description,
+          );
         }
       }
 
-      // 4. Yangi yoki mavjud Tuman (inline_district)
+      // 4. Mavjud Tuman (inline_district — dublikat tuman avto-yaratilmaydi)
       if (f.inline_district && !districtId) {
         const dData = f.inline_district as Record<string, string>;
-        const dName = (dData.name || '').trim();
-        if (dName) {
-          const formattedDName = formatTitleCase(dName);
-          const existingDistrict = await districtRepo.findOne({
-            where: { name: ILike(formattedDName) },
-          });
-          if (existingDistrict) {
-            districtId = existingDistrict.id;
-          } else {
-            const createdDistrict = districtRepo.create({ name: formattedDName });
-            const savedDistrict = await districtRepo.save(createdDistrict);
-            districtId = savedDistrict.id;
-          }
-        }
+        districtId = await this.lookupExistingDistrictId(districtRepo, dData.name);
       }
 
       // 5. Yangi yoki mavjud inline Transfer kiritilgan/tahrirlangan bo'lsa
@@ -785,14 +1054,22 @@ export class ApplicationsResolverService {
       const data = dto.citizen_data as Record<string, string | null | undefined>;
       const existing = await citizenRepo.findOne({ where: { id: citizenId } });
       if (existing) {
+        const nextPassport =
+          data.passport !== undefined ? normalizePassport(data.passport) : undefined;
+        const nextPinfl = data.pinfl !== undefined ? normalizePinfl(data.pinfl) : undefined;
+        const nextPhone =
+          data.phone_number !== undefined ? normalizeUzPhone(data.phone_number) : undefined;
+
+        await this.assertNoCitizenIdentifierCollision(
+          citizenRepo,
+          existing.id,
+          nextPassport,
+          nextPinfl,
+        );
+
         let citDistrictId = data.district_id || null;
         if (!citDistrictId && typeof data.district_name === 'string' && data.district_name.trim()) {
-          const dName = data.district_name.trim();
-          let d = await districtRepo.findOne({ where: { name: ILike(dName) } });
-          if (!d) {
-            d = await districtRepo.save(districtRepo.create({ name: formatTitleCase(dName) }));
-          }
-          citDistrictId = d.id;
+          citDistrictId = await this.lookupExistingDistrictId(districtRepo, data.district_name);
         }
 
         let citNeighborhoodId = data.neighborhood_id || null;
@@ -802,25 +1079,35 @@ export class ApplicationsResolverService {
           data.neighborhood_name.trim() &&
           citDistrictId
         ) {
-          const mName = data.neighborhood_name.trim();
-          let m = await neighborhoodRepo.findOne({
-            where: { name: ILike(mName), district_id: citDistrictId },
-          });
-          if (!m) {
-            m = await neighborhoodRepo.save(
-              neighborhoodRepo.create({ name: formatTitleCase(mName), district_id: citDistrictId }),
-            );
-          }
-          citNeighborhoodId = m.id;
+          citNeighborhoodId = await this.findOrCreateNeighborhoodId(
+            neighborhoodRepo,
+            citDistrictId,
+            data.neighborhood_name,
+          );
         }
 
-        if (citDistrictId !== null || data.district_id !== undefined)
+        if (citDistrictId !== null || data.district_id === null) {
           existing.district_id = citDistrictId;
-        if (citNeighborhoodId !== null || data.neighborhood_id !== undefined)
+        }
+        if (citNeighborhoodId !== null || data.neighborhood_id === null) {
           existing.neighborhood_id = citNeighborhoodId;
-        if (data.address !== undefined) existing.address = data.address || null;
-        if (data.birth_date !== undefined) existing.birth_date = data.birth_date || null;
-        if (data.gender !== undefined) existing.gender = (data.gender as 'male' | 'female') || null;
+        }
+        if (data.address !== undefined) {
+          const cleanAddr = typeof data.address === 'string' ? data.address.trim() : null;
+          if (cleanAddr || data.address === null) {
+            existing.address = cleanAddr || null;
+          }
+        }
+        if (data.birth_date) {
+          existing.birth_date = data.birth_date;
+        } else if (data.birth_date === null) {
+          existing.birth_date = null;
+        }
+        if (data.gender) {
+          existing.gender = data.gender as 'male' | 'female';
+        } else if (data.gender === null) {
+          existing.gender = null;
+        }
         if (
           data.full_name !== undefined ||
           data.first_name !== undefined ||
@@ -828,16 +1115,45 @@ export class ApplicationsResolverService {
           data.middle_name !== undefined
         ) {
           const merged = normalizeCitizenFullName(data);
-          existing.full_name = merged ? formatUzbekName(merged) : null;
+          if (merged) {
+            existing.full_name = formatUzbekName(merged);
+          }
         }
-        if (data.passport !== undefined) existing.passport = normalizePassport(data.passport);
-        if (data.pinfl !== undefined) existing.pinfl = normalizePinfl(data.pinfl);
-        if (data.phone_number !== undefined)
-          existing.phone_number = normalizeUzPhone(data.phone_number);
-        if (data.occupation_category_id !== undefined)
-          existing.occupation_category_id = data.occupation_category_id || null;
-        if (data.occupation_id !== undefined) existing.occupation_id = data.occupation_id || null;
-        await citizenRepo.save(existing);
+        if (nextPassport) {
+          existing.passport = nextPassport;
+        } else if (data.passport === null) {
+          existing.passport = null;
+        }
+        if (nextPinfl) {
+          existing.pinfl = nextPinfl;
+        } else if (data.pinfl === null) {
+          existing.pinfl = null;
+        }
+        if (nextPhone) {
+          existing.phone_number = nextPhone;
+        } else if (data.phone_number === null) {
+          existing.phone_number = null;
+        }
+        if (data.occupation_category_id) {
+          existing.occupation_category_id = data.occupation_category_id;
+        } else if (data.occupation_category_id === null) {
+          existing.occupation_category_id = null;
+        }
+        if (data.occupation_id) {
+          existing.occupation_id = data.occupation_id;
+        } else if (data.occupation_id === null) {
+          existing.occupation_id = null;
+        }
+        try {
+          await citizenRepo.save(existing);
+        } catch (err) {
+          if (isPgUniqueViolation(err)) {
+            throw new ConflictException(
+              'Fuqaro identifikatori (pasport yoki JSHSHIR) boshqa profilga biriktirilgan',
+            );
+          }
+          throw err;
+        }
       }
     } else if (!citizenId && dto.citizen_data && Object.keys(dto.citizen_data).length > 0) {
       const data = dto.citizen_data as Record<string, string>;
@@ -845,28 +1161,46 @@ export class ApplicationsResolverService {
       const cleanPinfl = normalizePinfl(data.pinfl);
       const cleanPhone = normalizeUzPhone(data.phone_number);
       const rawFullName = normalizeCitizenFullName(data);
+      const fullName = rawFullName ? formatUzbekName(rawFullName) : null;
 
       if (rawFullName || cleanPassport || cleanPhone || cleanPinfl) {
-        // Faqat yagona identifikatorlar (pasport, JSHSHIR, telefon) bo'yicha qidiramiz — ism/familiya bilan birlashtirmaymiz!
-        let existingCitizen: Citizen | null = null;
-        if (cleanPassport) {
-          existingCitizen = await citizenRepo.findOne({ where: { passport: cleanPassport } });
+        const byPassport = cleanPassport
+          ? await citizenRepo.findOne({ where: { passport: cleanPassport } })
+          : null;
+        const byPinfl = cleanPinfl
+          ? await citizenRepo.findOne({ where: { pinfl: cleanPinfl } })
+          : null;
+
+        if (byPassport && byPinfl && byPassport.id !== byPinfl.id) {
+          throw new ConflictException(
+            'Kiritilgan pasport va JSHSHIR ikki xil fuqaroga tegishli — ma’lumotlarni tekshiring',
+          );
         }
-        if (!existingCitizen && cleanPinfl) {
-          existingCitizen = await citizenRepo.findOne({ where: { pinfl: cleanPinfl } });
+        if (byPassport && cleanPinfl && byPassport.pinfl && byPassport.pinfl !== cleanPinfl) {
+          throw new ConflictException(
+            `"${cleanPassport}" pasportli fuqaro bazada boshqa JSHSHIR bilan ro'yxatdan o'tgan`,
+          );
         }
+        if (byPinfl && cleanPassport && byPinfl.passport && byPinfl.passport !== cleanPassport) {
+          throw new ConflictException(
+            `"${cleanPinfl}" JSHSHIRli fuqaro bazada boshqa pasport bilan ro'yxatdan o'tgan`,
+          );
+        }
+
+        let existingCitizen: Citizen | null = byPassport || byPinfl;
         if (!existingCitizen && cleanPhone && cleanPhone.length >= 7) {
-          existingCitizen = await citizenRepo.findOne({ where: { phone_number: cleanPhone } });
+          existingCitizen = await this.findCitizenMatchingPhoneAndName(
+            citizenRepo,
+            cleanPhone,
+            fullName,
+            cleanPassport,
+            cleanPinfl,
+          );
         }
 
         let citDistrictId = data.district_id || null;
         if (!citDistrictId && typeof data.district_name === 'string' && data.district_name.trim()) {
-          const dName = data.district_name.trim();
-          let d = await districtRepo.findOne({ where: { name: ILike(dName) } });
-          if (!d) {
-            d = await districtRepo.save(districtRepo.create({ name: formatTitleCase(dName) }));
-          }
-          citDistrictId = d.id;
+          citDistrictId = await this.lookupExistingDistrictId(districtRepo, data.district_name);
         }
 
         let citNeighborhoodId = data.neighborhood_id || null;
@@ -876,21 +1210,20 @@ export class ApplicationsResolverService {
           data.neighborhood_name.trim() &&
           citDistrictId
         ) {
-          const mName = data.neighborhood_name.trim();
-          let m = await neighborhoodRepo.findOne({
-            where: { name: ILike(mName), district_id: citDistrictId },
-          });
-          if (!m) {
-            m = await neighborhoodRepo.save(
-              neighborhoodRepo.create({ name: formatTitleCase(mName), district_id: citDistrictId }),
-            );
-          }
-          citNeighborhoodId = m.id;
+          citNeighborhoodId = await this.findOrCreateNeighborhoodId(
+            neighborhoodRepo,
+            citDistrictId,
+            data.neighborhood_name,
+          );
         }
 
-        const fullName = rawFullName ? formatUzbekName(rawFullName) : null;
-
         if (existingCitizen) {
+          await this.assertNoCitizenIdentifierCollision(
+            citizenRepo,
+            existingCitizen.id,
+            !existingCitizen.passport ? cleanPassport : null,
+            !existingCitizen.pinfl ? cleanPinfl : null,
+          );
           // Avto-biriktirilganda mavjud ma'lumotlarni buzib yubormasdan faqat bo'sh maydonlarni to'ldiramiz
           if (citDistrictId && !existingCitizen.district_id)
             existingCitizen.district_id = citDistrictId;
@@ -927,29 +1260,39 @@ export class ApplicationsResolverService {
             occupation_category_id: data.occupation_category_id || null,
             occupation_id: data.occupation_id || null,
           });
-          const saved = await citizenRepo.save(newCitizen);
-          citizenId = saved.id;
+          try {
+            const saved = await citizenRepo.save(newCitizen);
+            citizenId = saved.id;
+          } catch (err) {
+            if (isPgUniqueViolation(err)) {
+              const raced =
+                (cleanPassport
+                  ? await citizenRepo.findOne({ where: { passport: cleanPassport } })
+                  : null) ||
+                (cleanPinfl ? await citizenRepo.findOne({ where: { pinfl: cleanPinfl } }) : null);
+              if (
+                raced &&
+                (!cleanPassport || !raced.passport || raced.passport === cleanPassport) &&
+                (!cleanPinfl || !raced.pinfl || raced.pinfl === cleanPinfl)
+              ) {
+                citizenId = raced.id;
+              } else {
+                throw new ConflictException(
+                  'Fuqaro identifikatori (pasport yoki JSHSHIR) boshqa profilga biriktirilgan',
+                );
+              }
+            } else {
+              throw err;
+            }
+          }
         }
       }
     }
 
-    // 2. Tuman
+    // 2. Tuman (Mavjud tumanni topish — dublikat tuman avto-yaratilmaydi)
     if (!districtId && dto.district_data && Object.keys(dto.district_data).length > 0) {
       const data = dto.district_data as Record<string, string>;
-      const dName = (data.name || '').trim();
-      if (dName) {
-        const formattedDName = formatTitleCase(dName);
-        const existingDistrict = await districtRepo.findOne({
-          where: { name: ILike(formattedDName) },
-        });
-        if (existingDistrict) {
-          districtId = existingDistrict.id;
-        } else {
-          const newDistrict = districtRepo.create({ name: formattedDName });
-          const saved = await districtRepo.save(newDistrict);
-          districtId = saved.id;
-        }
-      }
+      districtId = await this.lookupExistingDistrictId(districtRepo, data.name);
     }
 
     // 3. Jinoyat turi
@@ -957,20 +1300,7 @@ export class ApplicationsResolverService {
       const data = dto.crime_data as Record<string, string>;
       const rawCrimeName = (data.article || data.title || '').trim();
       if (rawCrimeName) {
-        const crimeName = formatTitleCase(rawCrimeName);
-        const existingCrime = await crimeRepo.findOne({
-          where: [{ article: ILike(crimeName) }, { title: ILike(crimeName) }],
-        });
-        if (existingCrime) {
-          crimeId = existingCrime.id;
-        } else {
-          const newCrime = crimeRepo.create({
-            article: crimeName,
-            title: data.title ? formatTitleCase(data.title) : crimeName,
-          });
-          const saved = await crimeRepo.save(newCrime);
-          crimeId = saved.id;
-        }
+        crimeId = await this.findOrCreateCrimeId(crimeRepo, rawCrimeName, data.title);
       }
     }
 
@@ -978,21 +1308,38 @@ export class ApplicationsResolverService {
     if (dto.card_data && Object.keys(dto.card_data).length > 0) {
       const data = dto.card_data as Record<string, string>;
       const cleaned = normalizeCardNumber(data.card_number);
+      if (cleaned && cleaned.length < 8) {
+        throw new BadRequestException("Karta raqami kamida 8 ta raqamdan iborat bo'lishi shart");
+      }
       const cardFullName = data.full_name ? formatUzbekName(data.full_name) : null;
 
       let bankId = data.bank_id || null;
       if (!bankId && data.bank_name) {
-        const bName = formatTitleCase(data.bank_name.trim());
-        let existingBank = await bankRepo.findOne({ where: { name: ILike(bName) } });
-        if (!existingBank) {
-          existingBank = await bankRepo.save(bankRepo.create({ name: bName }));
-        }
-        bankId = existingBank.id;
+        bankId = await this.findOrCreateBankId(bankRepo, data.bank_name, data.bank_mfo);
       }
 
       if (!cardId && cleaned) {
-        const existingCard = await cardRepo.findOne({ where: { card_number: cleaned } });
-        if (existingCard) {
+        let existingCard = await cardRepo.findOne({ where: { card_number: cleaned } });
+        if (!existingCard) {
+          try {
+            existingCard = await cardRepo.save(
+              cardRepo.create({
+                card_number: cleaned,
+                expire_date: data.expire_date || null,
+                full_name: cardFullName,
+                bank_id: bankId,
+                citizen_id: citizenId || data.citizen_id || null,
+              }),
+            );
+          } catch (err) {
+            if (isPgUniqueViolation(err)) {
+              existingCard = await cardRepo.findOne({ where: { card_number: cleaned } });
+              if (!existingCard) throw err;
+            } else {
+              throw err;
+            }
+          }
+        } else {
           let dirty = false;
           if (cardFullName && !existingCard.full_name) {
             existingCard.full_name = cardFullName;
@@ -1002,21 +1349,19 @@ export class ApplicationsResolverService {
             existingCard.bank_id = bankId;
             dirty = true;
           }
+          if (
+            !existingCard.citizen_id &&
+            citizenId &&
+            !(await this.isCardFlaggedAsFraud(manager, existingCard.id))
+          ) {
+            existingCard.citizen_id = citizenId;
+            dirty = true;
+          }
           if (dirty) {
             await cardRepo.save(existingCard);
           }
-          cardId = existingCard.id;
-        } else {
-          const newCard = cardRepo.create({
-            card_number: cleaned,
-            expire_date: data.expire_date || null,
-            full_name: cardFullName,
-            bank_id: bankId,
-            citizen_id: citizenId || data.citizen_id || null,
-          });
-          const saved = await cardRepo.save(newCard);
-          cardId = saved.id;
         }
+        cardId = existingCard.id;
       } else if (cardId && (cardFullName || bankId)) {
         const existingCard = await cardRepo.findOne({ where: { id: cardId } });
         if (existingCard) {
@@ -1089,19 +1434,22 @@ export class ApplicationsResolverService {
       }
     }
 
-    // Ish joyi / Tashkilot (workplaces master modeli) ni hal qilish (findOrCreate)
+    // Ish joyi / Tashkilot (workplaces master modeli) ni hal qilish (findOrCreate — tranzaksiya ichida)
     let workplaceId: string | null | undefined = dto.workplace_id;
     if (!workplaceId && dto.workplace_data) {
       const wpData = dto.workplace_data as Record<string, string | null | undefined>;
       if (wpData.name && wpData.name.trim()) {
-        const wp = await this.workplacesService.findOrCreate({
-          name: wpData.name,
-          district_id: wpData.district_id || null,
-          neighborhood_id: wpData.neighborhood_id || null,
-          occupation_category_id: wpData.occupation_category_id || null,
-          address: wpData.address || null,
-          inn: wpData.inn || null,
-        });
+        const wp = await this.workplacesService.findOrCreate(
+          {
+            name: wpData.name,
+            district_id: wpData.district_id || null,
+            neighborhood_id: wpData.neighborhood_id || null,
+            occupation_category_id: wpData.occupation_category_id || null,
+            address: wpData.address || null,
+            inn: wpData.inn || null,
+          },
+          manager,
+        );
         workplaceId = wp.id;
       }
     }
@@ -1109,10 +1457,11 @@ export class ApplicationsResolverService {
     const workPosition =
       dto.work_position !== undefined ? dto.work_position?.trim() || null : undefined;
 
-    if (citizenId && (workplaceId !== undefined || workPosition !== undefined)) {
-      const citizenPatch: { workplace_id?: string | null; work_position?: string | null } = {};
-      if (workplaceId !== undefined) citizenPatch.workplace_id = workplaceId || null;
-      if (workPosition !== undefined) citizenPatch.work_position = workPosition;
+    // Ariza darajasida bo'sh qoldirilgan workplace_id/work_position mavjud Fuqaro profilini tozalab yubormaydi
+    if (citizenId && (workplaceId || workPosition)) {
+      const citizenPatch: { workplace_id?: string; work_position?: string } = {};
+      if (workplaceId) citizenPatch.workplace_id = workplaceId;
+      if (workPosition) citizenPatch.work_position = workPosition;
       if (Object.keys(citizenPatch).length > 0) {
         await citizenRepo.update(citizenId, citizenPatch);
       }

@@ -688,13 +688,21 @@ export class CyberControlShablonExcelService {
   }
 
   private calculateTotalLoss(app: Application, extraTransfers: Transfer[]): number {
+    if (String(app.repeat_type || '').toUpperCase() === 'DUPLICATE') {
+      return 0;
+    }
     const seenIds = new Set<string>();
     let sum = 0;
 
     const addTransfer = (
-      t?: { id?: string | null; amount?: number | string | null; currency?: string | null } | null,
+      t?: {
+        id?: string | null;
+        amount?: number | string | null;
+        currency?: string | null;
+        is_transit?: boolean;
+      } | null,
     ) => {
-      if (!t) return;
+      if (!t || t.is_transit) return;
       if (t.id) {
         if (seenIds.has(t.id)) return;
         seenIds.add(t.id);

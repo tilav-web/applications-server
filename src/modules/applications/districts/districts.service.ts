@@ -10,7 +10,12 @@ import { FindOptionsWhere, ILike, Repository } from 'typeorm';
 
 import { assertNoDependencies } from '../../../common/database/dependency-guard.util';
 import type { PaginatedResult } from '../../../common/interfaces/pagination.interface';
-import { isPgUniqueViolation } from '../../../common/utils/normalization.util';
+import {
+  escapeLikePattern,
+  getApostropheVariants,
+  isPgUniqueViolation,
+  normalizeApostrophes,
+} from '../../../common/utils/normalization.util';
 import { RegionsService } from '../regions/regions.service';
 import { DEFAULT_QASHQADARYO_DISTRICTS } from '../seeds/qashqadaryo-data';
 import { DEFAULT_QASHQADARYO_DISTRICT_COORDS } from '../seeds/qashqadaryo-geo-coords';
@@ -93,12 +98,13 @@ export class DistrictsService implements OnApplicationBootstrap {
   }
 
   async create(dto: CreateDistrictDto): Promise<District> {
-    const cleanName = dto.name?.trim();
+    const cleanName = dto.name ? normalizeApostrophes(dto.name).trim() : '';
     if (!cleanName) {
       throw new BadRequestException('Tuman nomi kiritilishi shart');
     }
+    const variants = getApostropheVariants(cleanName);
     const existing = await this.districtRepo.findOne({
-      where: { name: ILike(cleanName) },
+      where: variants.map((v) => ({ name: ILike(escapeLikePattern(v)) })),
       relations: { region: true },
     });
     if (existing) return existing;
@@ -138,13 +144,16 @@ export class DistrictsService implements OnApplicationBootstrap {
     const take = limit;
     const skip = (page - 1) * limit;
 
-    const where: FindOptionsWhere<District> = {};
-    if (search && search.trim()) {
-      where.name = ILike(`%${search.trim()}%`);
-    }
-    if (regionId) {
-      where.region_id = regionId;
-    }
+    const where: FindOptionsWhere<District>[] | FindOptionsWhere<District> = (() => {
+      if (search && search.trim()) {
+        const variants = getApostropheVariants(search.trim());
+        return variants.map((v) => ({
+          name: ILike(`%${escapeLikePattern(v)}%`),
+          ...(regionId ? { region_id: regionId } : {}),
+        }));
+      }
+      return regionId ? { region_id: regionId } : {};
+    })();
 
     const [items, total] = await this.districtRepo.findAndCount({
       where,

@@ -158,9 +158,12 @@ export class UsersService {
       });
     }
     if (filters?.districtId?.trim()) {
-      query.andWhere('districts.id = :uDistrictId', {
-        uDistrictId: filters.districtId.trim(),
-      });
+      query.andWhere(
+        'EXISTS (SELECT 1 FROM user_assigned_districts uad WHERE uad.user_id = user.id AND uad.district_id = :uDistrictId)',
+        {
+          uDistrictId: filters.districtId.trim(),
+        },
+      );
     }
 
     if (search && search.trim()) {

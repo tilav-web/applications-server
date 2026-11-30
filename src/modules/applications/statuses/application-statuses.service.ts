@@ -380,8 +380,19 @@ export class ApplicationStatusesService implements OnApplicationBootstrap {
       status.name = dto.name.trim();
     }
 
-    if (dto.code) status.code = dto.code.trim().toUpperCase();
-    if (dto.color !== undefined) status.color = dto.color;
+    if (dto.code !== undefined) {
+      const nextCode = dto.code?.trim() ? dto.code.trim().toUpperCase() : null;
+      if (nextCode && nextCode !== status.code) {
+        const dupCode = await this.statusRepo.findOne({
+          where: { code: ILike(nextCode) },
+        });
+        if (dupCode && dupCode.id !== id) {
+          throw new BadRequestException(`"${nextCode}" kodli status allaqachon mavjud`);
+        }
+      }
+      status.code = nextCode;
+    }
+    if (dto.color !== undefined) status.color = dto.color?.trim() || 'blue';
     if (dto.description !== undefined) status.description = dto.description;
     if (dto.category !== undefined) status.category = dto.category;
     if (dto.tracks_sla !== undefined) status.tracks_sla = dto.tracks_sla;

@@ -267,6 +267,7 @@ export class ApplicationsStatisticsService {
       const list = getAppTransfers(app);
       let sum = 0;
       for (const tr of list) {
+        if (tr.is_transit) continue;
         if (!tr.currency || tr.currency.toUpperCase() === 'UZS') {
           sum += Number(tr.amount || 0);
         }
@@ -344,6 +345,7 @@ export class ApplicationsStatisticsService {
       )
       .select('COALESCE(SUM(tr.amount), 0)', 'loss')
       .where("(tr.currency IS NULL OR UPPER(tr.currency) = 'UZS')")
+      .andWhere('COALESCE(tr.is_transit, false) = false')
       .andWhere('COALESCE(app.date, app.created_at) BETWEEN :prevStart AND :prevEnd', {
         prevStart,
         prevEnd,
@@ -562,7 +564,11 @@ export class ApplicationsStatisticsService {
           const pName = tr.payment_provider.name || 'Boshqa';
           const p = providerMap.get(pName) || { name: pName, count: 0, totalAmount: 0 };
           p.count++;
-          if (includeInTotal && (!tr.currency || tr.currency.toUpperCase() === 'UZS')) {
+          if (
+            includeInTotal &&
+            !tr.is_transit &&
+            (!tr.currency || tr.currency.toUpperCase() === 'UZS')
+          ) {
             p.totalAmount += Number(tr.amount || 0);
           }
           providerMap.set(pName, p);

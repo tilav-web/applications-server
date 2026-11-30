@@ -151,7 +151,7 @@ describe('CitizensService', () => {
 
     it('returns existing citizen by passport without creating duplicate or syncing', async () => {
       const existing = { id: 'cit-existing', passport: 'AA1234567' } as Citizen;
-      citizenRepo.findOne.mockResolvedValueOnce(existing);
+      citizenRepo.findOne.mockResolvedValueOnce(existing).mockResolvedValueOnce(null);
 
       const res = await service.create({
         full_name: 'Ali Valiyev',
@@ -160,9 +160,38 @@ describe('CitizensService', () => {
       });
 
       expect(res).toBe(existing);
-      expect(citizenRepo.findOne).toHaveBeenCalledTimes(1);
+      expect(citizenRepo.findOne).toHaveBeenCalledTimes(2);
       expect(citizenRepo.save).not.toHaveBeenCalled();
       expect(intelligenceSync.syncCitizenEntity).not.toHaveBeenCalled();
+    });
+
+    it('throws ConflictException when passport and pinfl belong to two different existing citizens', async () => {
+      citizenRepo.findOne
+        .mockResolvedValueOnce({ id: 'cit-A', passport: 'AA1234567', pinfl: null })
+        .mockResolvedValueOnce({ id: 'cit-B', passport: null, pinfl: '30101900010011' });
+
+      await expect(
+        service.create({
+          full_name: 'Ali Valiyev',
+          passport: 'AA1234567',
+          pinfl: '30101900010011',
+        }),
+      ).rejects.toThrow(ConflictException);
+      expect(citizenRepo.save).not.toHaveBeenCalled();
+    });
+
+    it('throws ConflictException when matched passport owner already has a different pinfl', async () => {
+      citizenRepo.findOne
+        .mockResolvedValueOnce({ id: 'cit-A', passport: 'AA1234567', pinfl: '99999999999999' })
+        .mockResolvedValueOnce(null);
+
+      await expect(
+        service.create({
+          full_name: 'Ali Valiyev',
+          passport: 'AA1234567',
+          pinfl: '30101900010011',
+        }),
+      ).rejects.toThrow(ConflictException);
     });
 
     it('returns existing citizen by pinfl when passport does not match', async () => {
@@ -226,6 +255,23 @@ describe('CitizensService', () => {
       citizenRepo.save.mockRejectedValueOnce(new Error('DB connection lost'));
 
       await expect(service.create({ full_name: 'Test' })).rejects.toThrow('DB connection lost');
+    });
+
+    it('blocks read-only BOSS and USER roles from creating or updating citizens', async () => {
+      await expect(
+        service.create(
+          { full_name: 'Test' },
+          { sub: 'auth-boss', username: 'boss', role: Role.BOSS },
+        ),
+      ).rejects.toThrow(ForbiddenException);
+
+      await expect(
+        service.update(
+          'cit-1',
+          { full_name: 'Test' },
+          { sub: 'auth-user', username: 'user', role: Role.USER },
+        ),
+      ).rejects.toThrow(ForbiddenException);
     });
   });
 
@@ -441,15 +487,36 @@ describe('CitizensService', () => {
       expect(citizenRepo.remove).not.toHaveBeenCalled();
     });
 
-    it('deletes citizen cleanly when there are zero dependencies', async () => {
+    it('deletes citizen cleanly when there are zero dependencies and purges soft-deleted suspect/citizen-only links', async () => {
       const entity = { id: 'cit-1', full_name: 'Ali Valiyev' } as Citizen;
       citizenRepo.findOne.mockResolvedValue(entity);
       citizenRepo.manager.query.mockResolvedValue([{ cnt: 0 }]);
 
       const res = await service.remove('cit-1');
 
+      expect(citizenRepo.manager.query).toHaveBeenCalledWith(
+        expect.stringContaining('DELETE FROM "detected_crime_suspects"'),
+        ['cit-1'],
+      );
+      expect(citizenRepo.manager.query).toHaveBeenCalledWith(
+        expect.stringContaining('DELETE FROM "entity_application_links"'),
+        ['cit-1'],
+      );
       expect(citizenRepo.remove).toHaveBeenCalledWith(entity);
       expect(res.success).toBe(true);
+    });
+
+    it('strips soft-deleted applications from findOne even for ADMIN users', async () => {
+      citizenRepo.findOne.mockResolvedValue({
+        id: 'cit-admin',
+        applications: [
+          { id: 'app-live', district_id: 'dist-1', is_deleted: false },
+          { id: 'app-deleted', district_id: 'dist-1', is_deleted: true },
+        ],
+      });
+
+      const found = await service.findOne('cit-admin', ADMIN_USER);
+      expect(found.applications.map((a) => a.id)).toEqual(['app-live']);
     });
   });
 

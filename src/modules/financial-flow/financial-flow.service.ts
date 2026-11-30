@@ -232,14 +232,21 @@ export class FinancialFlowService {
     });
 
     const allowedAppIds = applications.map((a) => a.id);
+    const primaryTransferIds = Array.from(
+      new Set(applications.map((a) => a.transfer_id).filter((tid): tid is string => Boolean(tid))),
+    );
 
     // 2. O'tkazmalarni yuklash (cheklangan va kerak bo'lsa searchCard bo'yicha SQL filtrlangan)
     let transfers: Transfer[];
     if (allowedDistrictIds !== null) {
+      const officerTransferWhere = [
+        ...(allowedAppIds.length > 0 ? [{ application_id: In(allowedAppIds) }] : []),
+        ...(primaryTransferIds.length > 0 ? [{ id: In(primaryTransferIds) }] : []),
+      ];
       transfers =
-        allowedAppIds.length > 0
+        officerTransferWhere.length > 0
           ? await this.transferRepo.find({
-              where: { application_id: In(allowedAppIds) },
+              where: officerTransferWhere,
               relations: {
                 payment_provider: true,
                 sender_card: { bank: true, citizen: true },
@@ -748,17 +755,26 @@ export class FinancialFlowService {
     let nodes = Array.from(nodeMap.values());
     let edges = Array.from(edgeMap.values());
 
-    // Qidiruv filtri
+    // Qidiruv filtri (mos tugunning barcha kirim/chiqim bog'lamalari va qo'shni tugunlari saqlanadi)
     if (filter.searchCard) {
       const q = filter.searchCard.toLowerCase().replace(/\s+/g, '');
-      nodes = nodes.filter((n) => {
-        const cardMatch = n.cardNumber.toLowerCase().includes(q);
-        const ownerMatch = (n.ownerName || '').toLowerCase().includes(q);
-        const bankMatch = (n.bankName || '').toLowerCase().includes(q);
-        return cardMatch || ownerMatch || bankMatch;
-      });
-      const validNodeIds = new Set(nodes.map((n) => n.id));
-      edges = edges.filter((e) => validNodeIds.has(e.from) && validNodeIds.has(e.to));
+      const matchedNodeIds = new Set(
+        nodes
+          .filter((n) => {
+            const cardMatch = n.cardNumber.toLowerCase().includes(q);
+            const ownerMatch = (n.ownerName || '').toLowerCase().includes(q);
+            const bankMatch = (n.bankName || '').toLowerCase().includes(q);
+            return cardMatch || ownerMatch || bankMatch;
+          })
+          .map((n) => n.id),
+      );
+      edges = edges.filter((e) => matchedNodeIds.has(e.from) || matchedNodeIds.has(e.to));
+      const keepNodeIds = new Set<string>(matchedNodeIds);
+      for (const e of edges) {
+        keepNodeIds.add(e.from);
+        keepNodeIds.add(e.to);
+      }
+      nodes = nodes.filter((n) => keepNodeIds.has(n.id));
     }
 
     // Minimal summa filtri
@@ -772,23 +788,32 @@ export class FinancialFlowService {
       nodes = nodes.filter((n) => connectedNodeIds.has(n.id));
     }
 
-    // Xavf darajasi / kanal filtri
+    // Xavf darajasi / kanal filtri (tanlangan rol tugunlari hamda ularning oqim qo'shnilari ko'rsatiladi)
     if (filter.riskLevel && filter.riskLevel !== 'ALL') {
+      let roleMatchedNodes = nodes;
       if (filter.riskLevel === 'RED') {
-        nodes = nodes.filter((n) => n.role === 'MULE_DROPPER' || n.riskScore >= 70);
+        roleMatchedNodes = nodes.filter((n) => n.role === 'MULE_DROPPER' || n.riskScore >= 70);
       } else if (filter.riskLevel === 'YELLOW') {
-        nodes = nodes.filter((n) => n.role === 'TRANSIT');
+        roleMatchedNodes = nodes.filter((n) => n.role === 'TRANSIT');
       } else if (filter.riskLevel === 'BLUE') {
-        nodes = nodes.filter((n) => n.role === 'VICTIM_SOURCE');
+        roleMatchedNodes = nodes.filter((n) => n.role === 'VICTIM_SOURCE');
       } else if (filter.riskLevel === 'CRYPTO') {
-        nodes = nodes.filter((n) => n.role === 'CRYPTO_CASHOUT');
+        roleMatchedNodes = nodes.filter((n) => n.role === 'CRYPTO_CASHOUT');
       } else if (filter.riskLevel === 'CASH') {
-        nodes = nodes.filter((n) => n.role === 'ATM_TERMINAL');
+        roleMatchedNodes = nodes.filter((n) => n.role === 'ATM_TERMINAL');
       } else if (filter.riskLevel === 'PLATFORM') {
-        nodes = nodes.filter((n) => n.role === 'PLATFORM_CASHOUT' || n.role === 'BANK_ACCOUNT_OUT');
+        roleMatchedNodes = nodes.filter(
+          (n) => n.role === 'PLATFORM_CASHOUT' || n.role === 'BANK_ACCOUNT_OUT',
+        );
       }
-      const validNodeIds = new Set(nodes.map((n) => n.id));
-      edges = edges.filter((e) => validNodeIds.has(e.from) && validNodeIds.has(e.to));
+      const matchedNodeIds = new Set(roleMatchedNodes.map((n) => n.id));
+      edges = edges.filter((e) => matchedNodeIds.has(e.from) || matchedNodeIds.has(e.to));
+      const keepNodeIds = new Set<string>(matchedNodeIds);
+      for (const e of edges) {
+        keepNodeIds.add(e.from);
+        keepNodeIds.add(e.to);
+      }
+      nodes = nodes.filter((n) => keepNodeIds.has(n.id));
     }
 
     const totalFlowAmount = edges.reduce((acc, e) => acc + (Number(e.amount) || 0), 0);

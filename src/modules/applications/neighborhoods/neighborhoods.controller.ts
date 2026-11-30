@@ -45,7 +45,7 @@ export class NeighborhoodsController {
     @Query('district_id') districtId?: string,
     @Query('search') search?: string,
   ) {
-    const pagination = normalizePagination(page, limit, 100);
+    const pagination = normalizePagination(page, limit, 200, 1000);
     return this.neighborhoodsService.findAll(pagination.page, pagination.limit, districtId, search);
   }
 

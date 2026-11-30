@@ -7,6 +7,7 @@ import type { JwtAccessPayload } from '../types/jwt-payload.interface';
 import {
   assertDistrictAccess,
   getAllowedDistrictIds,
+  isDistrictScopedRole,
   maskCardNumberForAlert,
 } from './district-scope.util';
 
@@ -47,6 +48,24 @@ describe('district-scope.util', () => {
 
     expect(await getAllowedDistrictIds(mockRepo, officer)).toEqual(['d-1', 'd-2']);
     expect(await getAllowedDistrictIds(mockRepo, officer)).toEqual([]);
+  });
+
+  it('scopes OPERATOR and USER roles to assigned_districts while keeping STAFF/INSPECTOR unrestricted', async () => {
+    expect(isDistrictScopedRole(Role.DISTRICT_OFFICER)).toBe(true);
+    expect(isDistrictScopedRole(Role.OPERATOR)).toBe(true);
+    expect(isDistrictScopedRole(Role.USER)).toBe(true);
+    expect(isDistrictScopedRole(Role.STAFF)).toBe(false);
+    expect(isDistrictScopedRole(Role.INSPECTOR)).toBe(false);
+
+    const findOne = jest.fn().mockResolvedValueOnce({ assigned_districts: [{ id: 'd-op' }] });
+    const mockRepo = { findOne } as unknown as Repository<User>;
+    expect(
+      await getAllowedDistrictIds(mockRepo, {
+        sub: 'auth-op',
+        username: 'op',
+        role: Role.OPERATOR,
+      }),
+    ).toEqual(['d-op']);
   });
 
   it('enforces fail-closed district access checks', () => {

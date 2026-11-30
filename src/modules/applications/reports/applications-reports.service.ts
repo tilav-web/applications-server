@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import * as ExcelJS from 'exceljs';
-import { Repository } from 'typeorm';
+import { In, Repository } from 'typeorm';
 
 import type { JwtAccessPayload } from '../../../common/types/jwt-payload.interface';
 import { getAllowedDistrictIds } from '../../../common/utils/district-scope.util';
@@ -9,8 +9,10 @@ import { sanitizeExcelValue } from '../../../common/utils/excel-style.util';
 import { escapeLikePattern } from '../../../common/utils/normalization.util';
 import { User } from '../../users/user.entity';
 import { Application } from '../application.entity';
+import { shouldIncludeInDamageTotal } from '../application-chain.util';
 import { Crime } from '../crimes/crime.entity';
 import { District } from '../districts/district.entity';
+import { Transfer } from '../transfers/transfer.entity';
 import {
   DepartmentServicesQueryDto,
   OperationalMatrixQueryDto,
@@ -987,6 +989,21 @@ export class ApplicationsReportsService {
 
     const [applications, total] = await qb.skip(skip).take(limit).getManyAndCount();
 
+    const extraTransfersMap = new Map<string, Transfer[]>();
+    const pageAppIds = applications.map((a) => a.id).filter(Boolean);
+    if (pageAppIds.length > 0 && this.applicationRepo.manager?.getRepository) {
+      const linkedTransfers = await this.applicationRepo.manager.getRepository(Transfer).find({
+        where: { application_id: In(pageAppIds) },
+        relations: { payment_provider: true, sender_card: { bank: true } },
+      });
+      for (const tr of linkedTransfers) {
+        if (!tr.application_id) continue;
+        const arr = extraTransfersMap.get(tr.application_id) || [];
+        arr.push(tr);
+        extraTransfersMap.set(tr.application_id, arr);
+      }
+    }
+
     const items: RegistryReportItem[] = applications.map((app, idx) => {
       const authorName = app.citizen?.full_name?.trim() || '';
 
@@ -1034,23 +1051,38 @@ export class ApplicationsReportsService {
 
       const seenTransferIds = new Set<string>();
       let totalRegistryLoss = 0;
-      if (app.transfer) {
-        if (app.transfer.id) seenTransferIds.add(app.transfer.id);
-        if (!app.transfer.currency || app.transfer.currency.toUpperCase() === 'UZS') {
-          totalRegistryLoss += Number(app.transfer.amount || 0);
+      const includeLoss = shouldIncludeInDamageTotal(app.repeat_type);
+      const addRegistryTransfer = (tr?: Transfer | null) => {
+        if (!tr) return;
+        if (tr.id) {
+          if (seenTransferIds.has(tr.id)) return;
+          seenTransferIds.add(tr.id);
         }
-      }
-      if (app.custom_fields) {
-        for (const cf of app.custom_fields) {
-          if (cf.transfer && (!cf.transfer.id || !seenTransferIds.has(cf.transfer.id))) {
-            if (cf.transfer.id) seenTransferIds.add(cf.transfer.id);
-            if (!cf.transfer.currency || cf.transfer.currency.toUpperCase() === 'UZS') {
-              totalRegistryLoss += Number(cf.transfer.amount || 0);
-            }
+        if (tr.payment_provider?.name && !providerList.includes(tr.payment_provider.name)) {
+          providerList.push(tr.payment_provider.name);
+        }
+        if (tr.sender_card?.card_number && !cardList.includes(tr.sender_card.card_number)) {
+          cardList.push(tr.sender_card.card_number);
+          if (tr.sender_card.bank?.name && !bankList.includes(tr.sender_card.bank.name)) {
+            bankList.push(tr.sender_card.bank.name);
           }
         }
+        if (!includeLoss || tr.is_transit) return;
+        if (!tr.currency || tr.currency.toUpperCase() === 'UZS') {
+          totalRegistryLoss += Number(tr.amount || 0);
+        }
+      };
+
+      addRegistryTransfer(app.transfer);
+      if (app.custom_fields) {
+        for (const cf of app.custom_fields) {
+          addRegistryTransfer(cf.transfer);
+        }
       }
-      if (Array.isArray(app.damages)) {
+      for (const et of extraTransfersMap.get(app.id) || []) {
+        addRegistryTransfer(et);
+      }
+      if (includeLoss && Array.isArray(app.damages)) {
         for (const dmg of app.damages) {
           if (!dmg.currency || dmg.currency.toUpperCase() === 'UZS') {
             totalRegistryLoss += Number(dmg.amount || 0);

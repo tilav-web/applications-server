@@ -137,6 +137,9 @@ export interface DossierTransferItem {
   receiver_card_id: string | null;
   receiver_card_number: string | null;
   receiver_owner_name: string | null;
+  destination_type?: string | null;
+  destination_label?: string | null;
+  receiver_identifier_id?: string | null;
   application_id: string | null;
   application_number: string | null;
   images: string[];

@@ -26,14 +26,7 @@ export class DistrictsController {
   constructor(private readonly districtsService: DistrictsService) {}
 
   @Post()
-  @Roles(
-    Role.SUPER_ADMIN,
-    Role.ADMIN,
-    Role.INSPECTOR,
-    Role.STAFF,
-    Role.DISTRICT_OFFICER,
-    Role.OPERATOR,
-  )
+  @Roles(Role.SUPER_ADMIN, Role.ADMIN)
   create(@Body() dto: CreateDistrictDto) {
     return this.districtsService.create(dto);
   }

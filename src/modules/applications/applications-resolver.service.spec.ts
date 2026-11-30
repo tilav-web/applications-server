@@ -1,6 +1,8 @@
+import { BadRequestException, ConflictException } from '@nestjs/common';
 import type { EntityManager, Repository } from 'typeorm';
 
 import { CustomFieldType } from '../../common/enums/custom-field-type.enum';
+import { DigitalIdentifierEntity } from '../intelligence/entities/digital-identifier.entity';
 import { Application } from './application.entity';
 import { ApplicationsResolverService } from './applications-resolver.service';
 import { Citizen } from './citizens/citizen.entity';
@@ -23,6 +25,9 @@ interface MockStore {
   providers: Map<string, Partial<PaymentProvider>>;
   citizens: Map<string, Partial<Citizen>>;
   applications: Map<string, Partial<Application>>;
+  districts: Map<string, Partial<District>>;
+  identifiers: Map<string, Partial<DigitalIdentifierEntity>>;
+  fraudCardIds: Set<string>;
 }
 
 function createMockManager(store: MockStore): EntityManager {
@@ -97,6 +102,13 @@ function createMockManager(store: MockStore): EntityManager {
   });
 
   repos.set(Citizen, {
+    find: jest.fn(({ where }: { where: Partial<Citizen> }) => {
+      const out: Partial<Citizen>[] = [];
+      for (const c of store.citizens.values()) {
+        if (where?.phone_number && c.phone_number === where.phone_number) out.push(c);
+      }
+      return Promise.resolve(out);
+    }),
     findOne: jest.fn(({ where }: { where: Partial<Citizen> }) => {
       if (where?.id) return Promise.resolve(store.citizens.get(where.id) ?? null);
       for (const c of store.citizens.values()) {
@@ -120,6 +132,40 @@ function createMockManager(store: MockStore): EntityManager {
     }),
   });
 
+  repos.set(District, {
+    findOne: jest.fn(() => {
+      for (const d of store.districts.values()) {
+        return Promise.resolve(d);
+      }
+      return Promise.resolve(null);
+    }),
+    create: jest.fn((data: Partial<District>) => ({ ...data })),
+    save: jest.fn((entity: Partial<District>) => {
+      const id = entity.id || nextId('dist');
+      const saved = { ...entity, id };
+      store.districts.set(id, saved);
+      return Promise.resolve(saved);
+    }),
+  });
+
+  repos.set(DigitalIdentifierEntity, {
+    findOne: jest.fn(({ where }: { where: { type?: string; normalized_value?: string } }) => {
+      for (const ident of store.identifiers.values()) {
+        if (ident.type === where?.type && ident.normalized_value === where?.normalized_value) {
+          return Promise.resolve(ident);
+        }
+      }
+      return Promise.resolve(null);
+    }),
+    create: jest.fn((data: Partial<DigitalIdentifierEntity>) => ({ ...data })),
+    save: jest.fn((entity: Partial<DigitalIdentifierEntity>) => {
+      const id = entity.id || nextId('ident');
+      const saved = { ...entity, id };
+      store.identifiers.set(id, saved);
+      return Promise.resolve(saved);
+    }),
+  });
+
   const noopRepo = () => ({
     findOne: jest.fn(() => Promise.resolve(null)),
     create: jest.fn((data: Record<string, unknown>) => ({ ...data })),
@@ -130,7 +176,6 @@ function createMockManager(store: MockStore): EntityManager {
   for (const cls of [
     ApplicationCustomField,
     Crime,
-    District,
     Neighborhood,
     TransferCustomField,
     ApplicationStatus,
@@ -140,6 +185,10 @@ function createMockManager(store: MockStore): EntityManager {
 
   return {
     getRepository: jest.fn((entity: unknown) => repos.get(entity)),
+    query: jest.fn((_sql: string, params: unknown[]) => {
+      const cardId = typeof params?.[0] === 'string' ? params[0] : '';
+      return Promise.resolve([{ is_fraud: store.fraudCardIds.has(cardId) }]);
+    }),
   } as unknown as EntityManager;
 }
 
@@ -156,6 +205,9 @@ describe('ApplicationsResolverService (multi-transfer create & edit)', () => {
       providers: new Map(),
       citizens: new Map(),
       applications: new Map(),
+      districts: new Map(),
+      identifiers: new Map(),
+      fraudCardIds: new Set(),
     };
     manager = createMockManager(store);
     const appRepo = { manager } as unknown as Repository<Application>;
@@ -368,5 +420,182 @@ describe('ApplicationsResolverService (multi-transfer create & edit)', () => {
     expect(store.citizens.get(resolved.citizen_id!)?.full_name).toBe('Toshev Bekzod');
     expect(resolved.district_id).toBeNull();
     expect(resolved.crime_id).toBeNull();
+  });
+
+  it('does NOT merge family members sharing the same phone number when full_name differs, while merging same citizen', async () => {
+    store.citizens.set('cit-father', {
+      id: 'cit-father',
+      full_name: 'Karimov Alisher',
+      phone_number: '998901234567',
+      passport: 'AA1112233',
+    });
+
+    // Spouse/child with same household phone -> must create separate Citizen
+    const spouseResolved = await service.resolvePrimaryModels(
+      {
+        citizen_data: {
+          full_name: 'KARIMOVA MALIKA',
+          phone_number: '+998 90 123-45-67',
+        },
+      },
+      undefined,
+      manager,
+    );
+
+    expect(spouseResolved.citizen_id).toBeTruthy();
+    expect(spouseResolved.citizen_id).not.toBe('cit-father');
+    expect(store.citizens.get('cit-father')?.passport).toBe('AA1112233');
+    expect(store.citizens.get(spouseResolved.citizen_id!)?.full_name).toBe('Karimova Malika');
+
+    // Same citizen returning with phone + name -> reuses cit-father
+    const sameResolved = await service.resolvePrimaryModels(
+      {
+        citizen_data: {
+          full_name: 'karimov alisher',
+          phone_number: '90 123 45 67',
+        },
+      },
+      undefined,
+      manager,
+    );
+    expect(sameResolved.citizen_id).toBe('cit-father');
+  });
+
+  it('throws ConflictException on partial citizen identifier collisions (passport vs pinfl)', async () => {
+    store.citizens.set('cit-a', {
+      id: 'cit-a',
+      full_name: 'Ali Valiyev',
+      passport: 'AB1111111',
+      pinfl: null,
+    });
+    store.citizens.set('cit-b', {
+      id: 'cit-b',
+      full_name: 'Olim Hasanov',
+      passport: null,
+      pinfl: '30101900010099',
+    });
+
+    await expect(
+      service.resolvePrimaryModels(
+        {
+          citizen_data: {
+            full_name: 'Ali Valiyev',
+            passport: 'ab 1111111',
+            pinfl: '30101900010099',
+          },
+        },
+        undefined,
+        manager,
+      ),
+    ).rejects.toThrow(ConflictException);
+  });
+
+  it('preserves existing Citizen passport, workplace_id, and work_position when application sends empty strings or null workplace', async () => {
+    store.citizens.set('cit-1', {
+      id: 'cit-1',
+      full_name: 'Ergashev Rustam',
+      passport: 'AD7654321',
+      pinfl: '31505920010012',
+      phone_number: '998912223344',
+      workplace_id: 'wp-school-12',
+      work_position: "O'qituvchi",
+    });
+
+    const resolved = await service.resolvePrimaryModels(
+      {
+        citizen_id: 'cit-1',
+        citizen_data: {
+          full_name: 'ERGASHEV RUSTAM',
+          passport: '',
+          pinfl: '',
+        },
+        workplace_id: null,
+        work_position: '',
+      },
+      undefined,
+      manager,
+    );
+
+    expect(resolved.workplace_id).toBeNull();
+    expect(resolved.work_position).toBeNull();
+    const cit = store.citizens.get('cit-1');
+    expect(cit?.passport).toBe('AD7654321');
+    expect(cit?.pinfl).toBe('31505920010012');
+    expect(cit?.workplace_id).toBe('wp-school-12');
+    expect(cit?.work_position).toBe("O'qituvchi");
+  });
+
+  it('never auto-creates fake District rows from unknown district_name / district_data (AGENTS.md 1.A.1)', async () => {
+    const resolved = await service.resolvePrimaryModels(
+      {
+        citizen_data: {
+          full_name: 'Test Fuqaro',
+          district_name: 'Qarshi tumanii (typo)',
+        },
+        district_data: {
+          name: 'Nomalum Tuman',
+        },
+      },
+      undefined,
+      manager,
+    );
+
+    expect(resolved.district_id).toBeNull();
+    expect(store.districts.size).toBe(0);
+  });
+
+  it('rejects partial (< 8 digits) card numbers and blocks fraudster card from being claimed by victim citizen', async () => {
+    await expect(
+      service.resolvePrimaryModels(
+        {
+          card_data: { card_number: '8600 12' },
+        },
+        undefined,
+        manager,
+      ),
+    ).rejects.toThrow(BadRequestException);
+
+    store.cards.set('card-dropper', {
+      id: 'card-dropper',
+      card_number: '9860111122223333',
+      citizen_id: null,
+    });
+    store.fraudCardIds.add('card-dropper');
+
+    const resolved = await service.resolvePrimaryModels(
+      {
+        citizen_id: 'cit-victim',
+        card_data: {
+          card_number: '9860 1111 2222 3333',
+        },
+      },
+      undefined,
+      manager,
+    );
+
+    expect(resolved.card_id).toBe('card-dropper');
+    expect(store.cards.get('card-dropper')?.citizen_id).toBeNull();
+  });
+
+  it('maps Telegram platform transfer destination to canonical telegram_username DigitalIdentifier', async () => {
+    const resolved = await service.resolvePrimaryModels(
+      {
+        transfer_data: {
+          amount: 500000,
+          currency: 'UZS',
+          destination_type: 'PLATFORM',
+          destination_platform: 'Telegram Wallet',
+          destination_value: 'https://t.me/@Scam_Admin?start=1',
+        },
+      },
+      'app-tg',
+      manager,
+    );
+
+    expect(resolved.transfer_id).toBeTruthy();
+    const idents = Array.from(store.identifiers.values());
+    expect(idents).toHaveLength(1);
+    expect(idents[0].type).toBe('telegram_username');
+    expect(idents[0].normalized_value).toBe('scam_admin');
   });
 });

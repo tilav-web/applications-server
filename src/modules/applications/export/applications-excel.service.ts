@@ -24,12 +24,14 @@ import {
   styleExcelTotalRow,
 } from '../../../common/utils/excel-style.util';
 import { Application } from '../application.entity';
+import { shouldIncludeInDamageTotal } from '../application-chain.util';
 import type { Transfer } from '../transfers/transfer.entity';
 
 interface TransferItem {
   id?: string;
   amount?: number | string | null;
   currency?: string | null;
+  is_transit?: boolean;
   transfer_date?: string | Date | null;
   transfer_time?: string | null;
   created_at?: string | Date | null;
@@ -211,8 +213,11 @@ export class ApplicationsExcelService {
       const statusName = app.application_status?.name || app.status || 'Yangi';
       const appNumber = app.application_number || `AR-${app.id.slice(0, 8)}`;
 
+      const includeDamage = shouldIncludeInDamageTotal(app.repeat_type);
       const transfersFormula = `COUNTIF('Pul o''tkazmalari'!$B:$B, B${rowNum})`;
-      const amountFormula = `SUMIFS('Pul o''tkazmalari'!$F:$F, 'Pul o''tkazmalari'!$B:$B, B${rowNum}, 'Pul o''tkazmalari'!$G:$G, "UZS")+SUMIFS('Kartasiz zararlar'!$F:$F, 'Kartasiz zararlar'!$B:$B, B${rowNum}, 'Kartasiz zararlar'!$G:$G, "UZS")`;
+      const amountFormula = includeDamage
+        ? `SUMIFS('Pul o''tkazmalari'!$F:$F, 'Pul o''tkazmalari'!$B:$B, B${rowNum}, 'Pul o''tkazmalari'!$G:$G, "UZS", 'Pul o''tkazmalari'!$O:$O, "Birlamchi zarar")+SUMIFS('Kartasiz zararlar'!$F:$F, 'Kartasiz zararlar'!$B:$B, B${rowNum}, 'Kartasiz zararlar'!$G:$G, "UZS", 'Kartasiz zararlar'!$J:$J, "Asosiy")`
+        : null;
       const suspectsFormula = `COUNTIF('Gumonlanuvchilar'!$B:$B, B${rowNum})`;
 
       const dynamicRowData: Record<string, string> = {};
@@ -302,7 +307,7 @@ export class ApplicationsExcelService {
           workplace: workplaceStr,
           work_position: workPositionStr,
           transfers_count: { formula: transfersFormula },
-          total_amount: { formula: amountFormula },
+          total_amount: amountFormula ? { formula: amountFormula } : 0,
           suspects_count: { formula: suspectsFormula },
           relations: relationsStr,
           department_service: deptServiceStr,
@@ -404,6 +409,7 @@ export class ApplicationsExcelService {
       { header: 'Qabul Qiluvchi Banki', key: 'receiver_bank', width: 24 }, // L
       { header: 'Qabul Qiluvchi F.I.SH / Nomi', key: 'receiver_name', width: 28 }, // M
       { header: 'Holati', key: 'status', width: 16 }, // N
+      { header: "O'tkazma Turi", key: 'transfer_kind', width: 20 }, // O
     ];
 
     styleExcelHeaderRow(ws.getRow(1));
@@ -412,6 +418,7 @@ export class ApplicationsExcelService {
     let transferIndex = 0;
     for (const app of applications) {
       const citizenName = app.citizen?.full_name?.trim() || '—';
+      const isDuplicateApp = !shouldIncludeInDamageTotal(app.repeat_type);
 
       const transfers = this.extractAllTransfers(app, extraTransfersMap);
       const appNumber = app.application_number || `AR-${app.id.slice(0, 8)}`;
@@ -434,6 +441,11 @@ export class ApplicationsExcelService {
           t.receiver_name ||
           t.destination_label ||
           '—';
+        const transferKind = isDuplicateApp
+          ? 'Dublikat ariza'
+          : t.is_transit
+            ? 'Tranzit (oqim)'
+            : 'Birlamchi zarar';
 
         const row = ws.addRow(
           sanitizeExcelRow({
@@ -451,6 +463,7 @@ export class ApplicationsExcelService {
             receiver_bank: receiverBank,
             receiver_name: receiverName,
             status: formatTransferStatus(t.status),
+            transfer_kind: transferKind,
           }),
         );
 
@@ -470,7 +483,9 @@ export class ApplicationsExcelService {
     if (lastDataRow >= 2) {
       const totalRow = ws.addRow({
         sender_bank: 'JAMI ZARAR (UZS):',
-        amount: { formula: `SUMIF(G2:G${lastDataRow}, "UZS", F2:F${lastDataRow})` },
+        amount: {
+          formula: `SUMIFS(F2:F${lastDataRow}, G2:G${lastDataRow}, "UZS", O2:O${lastDataRow}, "Birlamchi zarar")`,
+        },
         currency: 'UZS',
       });
 
@@ -481,7 +496,9 @@ export class ApplicationsExcelService {
 
       const avgRow = ws.addRow({
         sender_bank: "O'RTACHA ZARAR (UZS):",
-        amount: { formula: `IFERROR(AVERAGEIF(G2:G${lastDataRow}, "UZS", F2:F${lastDataRow}), 0)` },
+        amount: {
+          formula: `IFERROR(AVERAGEIFS(F2:F${lastDataRow}, G2:G${lastDataRow}, "UZS", O2:O${lastDataRow}, "Birlamchi zarar"), 0)`,
+        },
         currency: 'UZS',
       });
       styleExcelSubTotalRow(avgRow);
@@ -519,6 +536,7 @@ export class ApplicationsExcelService {
       { header: 'Valyuta', key: 'currency', width: 10 }, // G
       { header: 'Sana', key: 'damage_date', width: 14 }, // H
       { header: 'Tafsilot', key: 'description', width: 40 }, // I
+      { header: 'Hisobga olinishi', key: 'damage_scope', width: 18 }, // J
     ];
 
     styleExcelHeaderRow(ws.getRow(1));
@@ -527,6 +545,7 @@ export class ApplicationsExcelService {
     let rowIdx = 0;
     for (const app of applications) {
       const appNumber = app.application_number || `AR-${app.id.slice(0, 8)}`;
+      const damageScope = shouldIncludeInDamageTotal(app.repeat_type) ? 'Asosiy' : 'Dublikat';
       for (const dmg of app.damages || []) {
         rowIdx++;
         const typeLabel = APPLICATION_DAMAGE_TYPE_LABELS[dmg.damage_type] || dmg.damage_type;
@@ -541,6 +560,7 @@ export class ApplicationsExcelService {
             currency: dmg.currency || 'UZS',
             damage_date: dmg.damage_date || '—',
             description: dmg.description || '—',
+            damage_scope: damageScope,
           }),
         );
         styleExcelDataRow(row, ['description']);
@@ -555,7 +575,9 @@ export class ApplicationsExcelService {
       const lastDataRow = rowIdx + 1;
       const totalRow = ws.addRow({
         contract: 'JAMI (UZS):',
-        amount: { formula: `SUMIF(G2:G${lastDataRow}, "UZS", F2:F${lastDataRow})` },
+        amount: {
+          formula: `SUMIFS(F2:F${lastDataRow}, G2:G${lastDataRow}, "UZS", J2:J${lastDataRow}, "Asosiy")`,
+        },
         currency: 'UZS',
       });
       styleExcelTotalRow(totalRow);
@@ -693,13 +715,13 @@ export class ApplicationsExcelService {
       },
       {
         title: 'Jami yetkazilgan moddiy zarar (UZS)',
-        formula: `SUMIF('Pul o''tkazmalari'!G2:G${maxTransferRow}, "UZS", 'Pul o''tkazmalari'!F2:F${maxTransferRow})+SUMIF('Kartasiz zararlar'!G2:G${maxDamageRow}, "UZS", 'Kartasiz zararlar'!F2:F${maxDamageRow})`,
+        formula: `SUMIFS('Pul o''tkazmalari'!F2:F${maxTransferRow}, 'Pul o''tkazmalari'!G2:G${maxTransferRow}, "UZS", 'Pul o''tkazmalari'!O2:O${maxTransferRow}, "Birlamchi zarar")+SUMIFS('Kartasiz zararlar'!F2:F${maxDamageRow}, 'Kartasiz zararlar'!G2:G${maxDamageRow}, "UZS", 'Kartasiz zararlar'!J2:J${maxDamageRow}, "Asosiy")`,
         unit: "so'm (UZS)",
         format: '#,##0.00',
       },
       {
         title: "O'rtacha bitta o'tkazma zarari (UZS)",
-        formula: `IFERROR(AVERAGEIF('Pul o''tkazmalari'!G2:G${maxTransferRow}, "UZS", 'Pul o''tkazmalari'!F2:F${maxTransferRow}), 0)`,
+        formula: `IFERROR(AVERAGEIFS('Pul o''tkazmalari'!F2:F${maxTransferRow}, 'Pul o''tkazmalari'!G2:G${maxTransferRow}, "UZS", 'Pul o''tkazmalari'!O2:O${maxTransferRow}, "Birlamchi zarar"), 0)`,
         unit: "so'm (UZS)",
         format: '#,##0.00',
       },

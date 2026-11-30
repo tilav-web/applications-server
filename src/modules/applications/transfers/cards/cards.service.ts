@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   ConflictException,
   ForbiddenException,
   Injectable,
@@ -10,6 +11,7 @@ import type { Response } from 'express';
 import { In, Repository } from 'typeorm';
 
 import { assertNoDependencies } from '../../../../common/database/dependency-guard.util';
+import { Role } from '../../../../common/enums/role.enum';
 import type { PaginatedResult } from '../../../../common/interfaces/pagination.interface';
 import type { JwtAccessPayload } from '../../../../common/types/jwt-payload.interface';
 import { getAllowedDistrictIds } from '../../../../common/utils/district-scope.util';
@@ -38,8 +40,31 @@ export class CardsService {
     private readonly intelligenceSync?: IntelligenceSyncService,
   ) {}
 
-  async create(dto: CreateCardDto): Promise<Card> {
+  private async isCardFlaggedAsFraudOrReceiver(cardId: string): Promise<boolean> {
+    if (!this.cardRepo.manager?.query) return false;
+    const rows: Array<{ is_fraud: boolean }> = await this.cardRepo.manager.query(
+      `SELECT (
+         EXISTS (SELECT 1 FROM transfers WHERE receiver_card_id = $1)
+         OR EXISTS (
+           SELECT 1 FROM entity_application_links
+           WHERE card_id = $1 AND role IN ('DROPPER', 'SUSPECT', 'TRANSIT')
+         )
+       ) AS is_fraud`,
+      [cardId],
+    );
+    return Boolean(rows?.[0]?.is_fraud);
+  }
+
+  async create(dto: CreateCardDto, currentUser?: JwtAccessPayload): Promise<Card> {
+    if (currentUser?.role === Role.BOSS || currentUser?.role === Role.USER) {
+      throw new ForbiddenException("Ushbu foydalanuvchi hisobi faqat ko'rish rejimida ishlaydi");
+    }
     const cleanNum = normalizeCardNumber(dto.card_number) || '';
+    if (cleanNum.length > 0 && cleanNum.length < 8) {
+      throw new BadRequestException(
+        "Plastik karta raqami kamida 8 ta raqamdan iborat bo'lishi shart",
+      );
+    }
     const attachIfExisting = async (): Promise<Card | null> => {
       if (cleanNum.length < 8) return null;
       const existing = await this.cardRepo.findOne({
@@ -50,10 +75,13 @@ export class CardsService {
       let changed = false;
       let citizenAttached = false;
       if (dto.citizen_id && !existing.citizen_id) {
-        existing.citizen_id = dto.citizen_id;
-        delete (existing as unknown as Record<string, unknown>).citizen;
-        changed = true;
-        citizenAttached = true;
+        const isFraud = await this.isCardFlaggedAsFraudOrReceiver(existing.id);
+        if (!isFraud) {
+          existing.citizen_id = dto.citizen_id;
+          delete (existing as unknown as Record<string, unknown>).citizen;
+          changed = true;
+          citizenAttached = true;
+        }
       }
       if (dto.bank_id && !existing.bank_id) {
         existing.bank_id = dto.bank_id;
@@ -280,17 +308,33 @@ export class CardsService {
       throw new NotFoundException(`Karta (ID: ${id}) topilmadi`);
     }
 
-    if (allowedDistrictIds !== null) {
-      card.applications = (card.applications || []).filter(
-        (a) => !a.is_deleted && a.district_id && allowedDistrictIds.includes(a.district_id),
-      );
-    }
+    card.applications = (card.applications || []).filter(
+      (a) =>
+        !a.is_deleted &&
+        (allowedDistrictIds === null ||
+          (Boolean(a.district_id) && allowedDistrictIds.includes(a.district_id!))),
+    );
 
     return card;
   }
 
   async update(id: string, dto: UpdateCardDto, currentUser?: JwtAccessPayload): Promise<Card> {
+    if (currentUser?.role === Role.BOSS || currentUser?.role === Role.USER) {
+      throw new ForbiddenException("Ushbu foydalanuvchi hisobi faqat ko'rish rejimida ishlaydi");
+    }
     const card = await this.findOne(id, currentUser);
+    if (
+      dto.citizen_id &&
+      card.citizen_id &&
+      card.citizen_id !== dto.citizen_id &&
+      currentUser &&
+      currentUser.role !== Role.SUPER_ADMIN &&
+      currentUser.role !== Role.ADMIN
+    ) {
+      throw new ConflictException(
+        'Ushbu plastik karta allaqachon boshqa fuqaroga biriktirilgan. Uni qayta biriktirish uchun Admin ruxsati talab etiladi',
+      );
+    }
     const updatedData: Partial<Card> = { ...dto };
     if (dto.full_name !== undefined) {
       updatedData.full_name = dto.full_name ? formatUzbekName(dto.full_name) : null;
@@ -328,17 +372,20 @@ export class CardsService {
     }
     const reloaded = await this.findOne(id);
     const allowedDistrictIds = await getAllowedDistrictIds(this.userRepo, currentUser);
-    if (allowedDistrictIds !== null) {
-      reloaded.applications = (reloaded.applications || []).filter(
-        (a) => !a.is_deleted && a.district_id && allowedDistrictIds.includes(a.district_id),
-      );
-    }
+    reloaded.applications = (reloaded.applications || []).filter(
+      (a) =>
+        !a.is_deleted &&
+        (allowedDistrictIds === null ||
+          (Boolean(a.district_id) && allowedDistrictIds.includes(a.district_id!))),
+    );
     return reloaded;
   }
 
   async remove(id: string): Promise<{ success: boolean; message: string }> {
     const card = await this.findOne(id);
     const cardLabel = card.card_number || card.masked_number || 'Plastik karta';
+    const activeTransferWhere =
+      '(application_id IS NULL OR EXISTS (SELECT 1 FROM applications a WHERE a.id = application_id AND a.is_deleted = false)) AND NOT EXISTS (SELECT 1 FROM applications ad WHERE ad.transfer_id = transfers.id AND ad.is_deleted = true AND application_id IS NULL)';
     await assertNoDependencies(this.cardRepo.manager, `«${cardLabel}» kartasi`, card.id, [
       {
         table: 'applications',
@@ -346,18 +393,37 @@ export class CardsService {
         label: 'ariza',
         extraWhere: 'is_deleted = false',
       },
-      { table: 'transfers', column: 'sender_card_id', label: "yuboruvchi o'tkazma" },
-      { table: 'transfers', column: 'receiver_card_id', label: "qabul qiluvchi o'tkazma" },
-      { table: 'transfers', column: 'card_id', label: "bog'langan o'tkazma" },
+      {
+        table: 'transfers',
+        column: 'sender_card_id',
+        label: "yuboruvchi o'tkazma",
+        extraWhere: activeTransferWhere,
+      },
+      {
+        table: 'transfers',
+        column: 'receiver_card_id',
+        label: "qabul qiluvchi o'tkazma",
+        extraWhere: activeTransferWhere,
+      },
+      {
+        table: 'transfers',
+        column: 'card_id',
+        label: "bog'langan o'tkazma",
+        extraWhere: activeTransferWhere,
+      },
       {
         table: 'application_custom_fields',
         column: 'card_id',
         label: "ariza qo'shimcha maydoni",
+        extraWhere:
+          'application_id IS NULL OR EXISTS (SELECT 1 FROM applications a WHERE a.id = application_id AND a.is_deleted = false)',
       },
       {
         table: 'transfer_custom_fields',
         column: 'card_id',
         label: "o'tkazma qo'shimcha maydoni",
+        extraWhere:
+          'transfer_id IS NULL OR NOT EXISTS (SELECT 1 FROM transfers tr INNER JOIN applications a ON (a.id = tr.application_id OR a.transfer_id = tr.id) WHERE tr.id = transfer_id AND a.is_deleted = true)',
       },
     ]);
     await this.cardRepo.remove(card);
@@ -405,16 +471,15 @@ export class CardsService {
 
     if (ids.length > 0) {
       for (const card of items) {
-        if (allowedDistrictIds !== null) {
-          card.applications = (card.applications || []).filter(
-            (a) => !a.is_deleted && a.district_id && allowedDistrictIds.includes(a.district_id),
-          );
-        }
+        card.applications = (card.applications || []).filter(
+          (a) =>
+            !a.is_deleted &&
+            (allowedDistrictIds === null ||
+              (Boolean(a.district_id) && allowedDistrictIds.includes(a.district_id!))),
+        );
         const appNums = new Set<string>();
-        for (const a of card.applications || []) {
-          if (!a.is_deleted) {
-            appNums.add(a.application_number || `AR-${a.id.slice(0, 8)}`);
-          }
+        for (const a of card.applications) {
+          appNums.add(a.application_number || `AR-${a.id.slice(0, 8)}`);
         }
         cardStatsMap.set(card.id, {
           incomingCount: 0,
@@ -429,6 +494,10 @@ export class CardsService {
         allowedDistrictIds !== null ? ' AND a1.district_id = ANY($2::uuid[])' : '';
       const districtFilterA2 =
         allowedDistrictIds !== null ? ' AND a2.district_id = ANY($2::uuid[])' : '';
+      const activeTransferFilter =
+        allowedDistrictIds !== null
+          ? ' AND (a1.id IS NOT NULL OR a2.id IS NOT NULL)'
+          : ' AND (t.application_id IS NULL OR a1.id IS NOT NULL) AND NOT EXISTS (SELECT 1 FROM applications ad WHERE ad.transfer_id = t.id AND ad.is_deleted = true AND t.application_id IS NULL)';
       const txParams: unknown[] = allowedDistrictIds !== null ? [ids, allowedDistrictIds] : [ids];
 
       const txRows: Array<{
@@ -445,7 +514,7 @@ export class CardsService {
          FROM transfers t
          LEFT JOIN applications a1 ON a1.id = t.application_id AND a1.is_deleted = false${districtFilterA1}
          LEFT JOIN applications a2 ON a2.transfer_id = t.id AND a2.is_deleted = false${districtFilterA2}
-         WHERE t.sender_card_id = ANY($1::uuid[]) OR t.receiver_card_id = ANY($1::uuid[])`,
+         WHERE (t.sender_card_id = ANY($1::uuid[]) OR t.receiver_card_id = ANY($1::uuid[]))${activeTransferFilter}`,
         txParams,
       );
 

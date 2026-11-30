@@ -10,7 +10,12 @@ import { FindOptionsWhere, ILike, Repository } from 'typeorm';
 
 import { assertNoDependencies } from '../../../common/database/dependency-guard.util';
 import type { PaginatedResult } from '../../../common/interfaces/pagination.interface';
-import { isPgUniqueViolation } from '../../../common/utils/normalization.util';
+import {
+  escapeLikePattern,
+  getApostropheVariants,
+  isPgUniqueViolation,
+  normalizeApostrophes,
+} from '../../../common/utils/normalization.util';
 import { DEFAULT_QASHQADARYO_REGION } from '../seeds/qashqadaryo-geo-coords';
 import type { CreateRegionDto } from './dto/create-region.dto';
 import type { UpdateRegionDto } from './dto/update-region.dto';
@@ -77,12 +82,17 @@ export class RegionsService implements OnApplicationBootstrap {
   }
 
   async create(dto: CreateRegionDto): Promise<Region> {
-    const cleanName = dto.name?.trim();
+    const cleanName = dto.name ? normalizeApostrophes(dto.name).trim() : '';
     if (!cleanName) {
       throw new BadRequestException('Viloyat nomi kiritilishi shart');
     }
 
-    const existing = await this.regionRepo.findOne({ where: { name: ILike(cleanName) } });
+    const variants = getApostropheVariants(cleanName);
+    const findExisting = () =>
+      this.regionRepo.findOne({
+        where: variants.map((v) => ({ name: ILike(escapeLikePattern(v)) })),
+      });
+    const existing = await findExisting();
     if (existing) return existing;
 
     const region = this.regionRepo.create({
@@ -96,7 +106,7 @@ export class RegionsService implements OnApplicationBootstrap {
       return await this.regionRepo.save(region);
     } catch (err) {
       if (isPgUniqueViolation(err)) {
-        const raceExisting = await this.regionRepo.findOne({ where: { name: ILike(cleanName) } });
+        const raceExisting = await findExisting();
         if (raceExisting) return raceExisting;
       }
       throw err;
@@ -109,7 +119,7 @@ export class RegionsService implements OnApplicationBootstrap {
 
     let where: FindOptionsWhere<Region> | FindOptionsWhere<Region>[] = {};
     if (search && search.trim()) {
-      const q = `%${search.trim()}%`;
+      const q = `%${escapeLikePattern(normalizeApostrophes(search.trim()))}%`;
       where = [{ name: ILike(q) }, { code: ILike(q) }];
     }
 

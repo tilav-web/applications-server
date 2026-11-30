@@ -1,6 +1,7 @@
 import { Type } from 'class-transformer';
 import {
   IsArray,
+  IsBoolean,
   IsEnum,
   IsNumber,
   IsObject,
@@ -47,6 +48,7 @@ export class CreateTransferCustomFieldDto {
   payment_provider_id?: string;
 
   @IsOptional()
+  @Type(() => Number)
   @IsNumber()
   order?: number;
 }
@@ -57,6 +59,7 @@ export class CreateTransferDto {
   transaction_id?: string;
 
   @IsOptional()
+  @Type(() => Number)
   @IsNumber()
   amount?: number;
 
@@ -119,6 +122,14 @@ export class CreateTransferDto {
   @IsOptional()
   @IsObject()
   destination_details?: Record<string, unknown>;
+
+  @IsOptional()
+  @IsBoolean()
+  is_transit?: boolean;
+
+  @IsOptional()
+  @IsUUID('4')
+  parent_transfer_id?: string | null;
 
   @IsOptional()
   @IsArray()

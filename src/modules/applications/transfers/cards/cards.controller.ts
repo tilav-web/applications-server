@@ -39,8 +39,8 @@ export class CardsController {
 
   @Post()
   @Roles(...WRITE_ROLES)
-  create(@Body() dto: CreateCardDto) {
-    return this.cardsService.create(dto);
+  create(@Body() dto: CreateCardDto, @CurrentUser() currentUser?: JwtAccessPayload) {
+    return this.cardsService.create(dto, currentUser);
   }
 
   @Get()

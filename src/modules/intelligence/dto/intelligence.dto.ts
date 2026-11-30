@@ -224,6 +224,14 @@ export class CreateTransitTransferDto {
   @IsOptional()
   @IsObject()
   destination_details?: Record<string, unknown>;
+
+  @IsOptional()
+  @IsBoolean()
+  is_transit?: boolean;
+
+  @IsOptional()
+  @IsUUID()
+  parent_transfer_id?: string;
 }
 
 export class LinkCitizenRoleDto {

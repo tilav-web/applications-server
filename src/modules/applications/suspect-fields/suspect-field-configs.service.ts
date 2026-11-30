@@ -385,8 +385,10 @@ export class SuspectFieldConfigsService implements OnApplicationBootstrap {
     }
 
     if (dto.label !== undefined) item.label = dto.label.trim();
-    if (dto.category !== undefined) item.category = dto.category ? dto.category.trim() : null;
-    if (dto.icon !== undefined) item.icon = dto.icon;
+    if (dto.category !== undefined) {
+      item.category = dto.category?.trim() || 'Umumiy';
+    }
+    if (dto.icon !== undefined) item.icon = dto.icon?.trim() || 'Hash';
     if (dto.description !== undefined) item.description = dto.description;
     if (dto.sample_value !== undefined) item.sample_value = dto.sample_value;
     if (dto.sort_order !== undefined) item.sort_order = dto.sort_order;

@@ -210,7 +210,15 @@ export class TemplatesController {
    * Shablonni sinab ko'rish (Test generatsiya)
    */
   @Post(':id/test-generate')
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(
+    Role.SUPER_ADMIN,
+    Role.ADMIN,
+    Role.STAFF,
+    Role.INSPECTOR,
+    Role.DISTRICT_OFFICER,
+    Role.OPERATOR,
+  )
   async testGenerate(
     @Param('id') id: string,
     @Body('applicationId') applicationId?: string,

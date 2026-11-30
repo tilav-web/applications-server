@@ -237,6 +237,14 @@ describe('ApplicationsStatisticsService', () => {
           currency: 'USD',
           payment_provider: { name: 'Payme' },
         },
+        {
+          id: 'tr-transit-hop',
+          application_id: 'app-1',
+          amount: 1_000_000,
+          currency: 'UZS',
+          is_transit: true, // transit hop -> must NOT inflate totalLoss or provider stolen amount!
+          payment_provider: { name: 'Click' },
+        },
       ]);
       // Non-card damage: 500_000 UZS on app-1 + 3_000_000 UZS on app-dup (excluded!)
       damageRepo.find.mockResolvedValue([

@@ -14,6 +14,7 @@ import type { JwtAccessPayload } from '../../../common/types/jwt-payload.interfa
 import {
   assertDistrictAccess,
   getAllowedDistrictIds,
+  isDistrictScopedRole,
 } from '../../../common/utils/district-scope.util';
 import { DetectedCrime } from '../../detected-crimes/entities/detected-crime.entity';
 import { MinioService } from '../../minio/minio.service';
@@ -85,7 +86,7 @@ export class DocumentsService {
     targetDistrictId: string | null | undefined,
     user?: DocumentActor | null,
   ): Promise<void> {
-    if (!user?.sub || user.role !== Role.DISTRICT_OFFICER) return;
+    if (!user?.sub || !isDistrictScopedRole(user.role)) return;
     const allowed = await getAllowedDistrictIds(this.usersRepository, user as JwtAccessPayload);
     assertDistrictAccess(
       allowed,
@@ -415,11 +416,11 @@ export class DocumentsService {
       },
     });
 
-    if (!doc) {
+    if (!doc || doc.application?.is_deleted || doc.detected_crime?.is_deleted) {
       throw new NotFoundException(`Hujjat (ID: ${id}) topilmadi`);
     }
 
-    if (user?.role === Role.DISTRICT_OFFICER) {
+    if (isDistrictScopedRole(user?.role)) {
       const targetDistrictId = doc.application?.district_id ?? doc.detected_crime?.district_id;
       await this.assertActorDistrictAccess(targetDistrictId, user);
     }

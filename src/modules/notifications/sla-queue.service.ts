@@ -199,7 +199,21 @@ export class SlaQueueService implements OnModuleInit, OnModuleDestroy {
     return { warnHours, urgentHours, escalateHours };
   }
 
-  async cancelForApplication(applicationId: string, deadlineMs?: number): Promise<void> {
+  private async removeJobsMatchingPrefix(prefix: string): Promise<void> {
+    if (!this.queue || typeof this.queue.getDelayed !== 'function') return;
+    const delayedJobs = await this.queue.getDelayed();
+    for (const j of delayedJobs) {
+      if (typeof j.id === 'string' && j.id.startsWith(prefix)) {
+        await j.remove().catch(() => {});
+      }
+    }
+  }
+
+  async cancelForApplication(
+    applicationId: string,
+    deadlineMs?: number,
+    previousDeadlineMs?: number,
+  ): Promise<void> {
     if (!this.queue || !this.isReady) return;
     try {
       let resolvedDeadlineMs = deadlineMs;
@@ -214,10 +228,17 @@ export class SlaQueueService implements OnModuleInit, OnModuleDestroy {
       }
 
       for (const stage of ALL_STAGES) {
-        const candidateIds = [this.buildJobId(applicationId, stage, 'APPLICATION')];
+        const candidateIds = new Set<string>([
+          this.buildJobId(applicationId, stage, 'APPLICATION'),
+        ]);
         if (resolvedDeadlineMs) {
-          candidateIds.push(
+          candidateIds.add(
             this.buildJobId(applicationId, stage, 'APPLICATION', resolvedDeadlineMs),
+          );
+        }
+        if (previousDeadlineMs) {
+          candidateIds.add(
+            this.buildJobId(applicationId, stage, 'APPLICATION', previousDeadlineMs),
           );
         }
         for (const jobId of candidateIds) {
@@ -227,6 +248,8 @@ export class SlaQueueService implements OnModuleInit, OnModuleDestroy {
           }
         }
       }
+
+      await this.removeJobsMatchingPrefix(`sla__${applicationId}__`);
     } catch (err) {
       this.logger.warn(
         `SLA joblarni bekor qilishda xato [${applicationId}]: ${(err as Error).message}`,
@@ -234,7 +257,11 @@ export class SlaQueueService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  async cancelForDetectedCrime(crimeId: string, deadlineMs?: number): Promise<void> {
+  async cancelForDetectedCrime(
+    crimeId: string,
+    deadlineMs?: number,
+    previousDeadlineMs?: number,
+  ): Promise<void> {
     if (!this.queue || !this.isReady) return;
     try {
       let resolvedDeadlineMs = deadlineMs;
@@ -249,9 +276,12 @@ export class SlaQueueService implements OnModuleInit, OnModuleDestroy {
       }
 
       for (const stage of ALL_STAGES) {
-        const candidateIds = [this.buildJobId(crimeId, stage, 'DETECTED_CRIME')];
+        const candidateIds = new Set<string>([this.buildJobId(crimeId, stage, 'DETECTED_CRIME')]);
         if (resolvedDeadlineMs) {
-          candidateIds.push(this.buildJobId(crimeId, stage, 'DETECTED_CRIME', resolvedDeadlineMs));
+          candidateIds.add(this.buildJobId(crimeId, stage, 'DETECTED_CRIME', resolvedDeadlineMs));
+        }
+        if (previousDeadlineMs) {
+          candidateIds.add(this.buildJobId(crimeId, stage, 'DETECTED_CRIME', previousDeadlineMs));
         }
         for (const jobId of candidateIds) {
           const job = await this.queue.getJob(jobId);
@@ -260,6 +290,8 @@ export class SlaQueueService implements OnModuleInit, OnModuleDestroy {
           }
         }
       }
+
+      await this.removeJobsMatchingPrefix(`sla__dc__${crimeId}__`);
     } catch (err) {
       this.logger.warn(
         `DetectedCrime SLA joblarni bekor qilishda xato [${crimeId}]: ${(err as Error).message}`,
@@ -271,6 +303,7 @@ export class SlaQueueService implements OnModuleInit, OnModuleDestroy {
     crimeId: string,
     preloadedThresholds?: { warnHours: number; urgentHours: number; escalateHours: number },
     preloadedCrime?: DetectedCrime | null,
+    previousDeadlineMs?: number,
   ): Promise<void> {
     if (!this.queue || !this.isReady) return;
     try {
@@ -283,7 +316,7 @@ export class SlaQueueService implements OnModuleInit, OnModuleDestroy {
             });
 
       const deadlineMs = dc?.deadline_at ? new Date(dc.deadline_at).getTime() : undefined;
-      await this.cancelForDetectedCrime(crimeId, deadlineMs);
+      await this.cancelForDetectedCrime(crimeId, deadlineMs, previousDeadlineMs);
 
       if (!dc || dc.is_deleted || dc.closed_at || !dc.deadline_at || !deadlineMs) return;
       if (dc.application_status && !dc.application_status.tracks_sla) return;
@@ -329,6 +362,7 @@ export class SlaQueueService implements OnModuleInit, OnModuleDestroy {
     applicationId: string,
     preloadedThresholds?: { warnHours: number; urgentHours: number; escalateHours: number },
     preloadedApp?: Application | null,
+    previousDeadlineMs?: number,
   ): Promise<void> {
     if (!this.queue || !this.isReady) return;
     try {
@@ -341,7 +375,7 @@ export class SlaQueueService implements OnModuleInit, OnModuleDestroy {
             });
 
       const deadlineMs = app?.deadline_at ? new Date(app.deadline_at).getTime() : undefined;
-      await this.cancelForApplication(applicationId, deadlineMs);
+      await this.cancelForApplication(applicationId, deadlineMs, previousDeadlineMs);
 
       if (!app || app.is_deleted || app.closed_at || !app.deadline_at || !deadlineMs) return;
       if (app.application_status && !app.application_status.tracks_sla) return;

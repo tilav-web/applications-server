@@ -34,6 +34,14 @@ import {
 } from './dto/detected-crimes.dto';
 
 const REF_WRITE_ROLES = [Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.INSPECTOR];
+const CRIME_WRITE_ROLES = [
+  Role.SUPER_ADMIN,
+  Role.ADMIN,
+  Role.STAFF,
+  Role.INSPECTOR,
+  Role.DISTRICT_OFFICER,
+  Role.OPERATOR,
+];
 
 @Controller('detected-crime-statuses')
 @UseGuards(JwtAuthGuard, RolesGuard)
@@ -191,11 +199,13 @@ export class DetectedCrimesController {
   }
 
   @Post()
+  @Roles(...CRIME_WRITE_ROLES)
   create(@Body() body: SaveDetectedCrimeDto, @CurrentUser() currentUser?: JwtAccessPayload) {
     return this.service.create(body, currentUser);
   }
 
   @Patch(':id')
+  @Roles(...CRIME_WRITE_ROLES)
   update(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() body: UpdateDetectedCrimeDto,
@@ -205,6 +215,7 @@ export class DetectedCrimesController {
   }
 
   @Post(':id/extend-deadline')
+  @Roles(...CRIME_WRITE_ROLES)
   extendDeadline(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() body: ExtendDetectedCrimeDeadlineDto,
@@ -214,6 +225,7 @@ export class DetectedCrimesController {
   }
 
   @Delete(':id')
+  @Roles(...CRIME_WRITE_ROLES)
   remove(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() currentUser?: JwtAccessPayload) {
     return this.service.remove(id, currentUser);
   }

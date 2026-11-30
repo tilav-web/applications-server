@@ -112,11 +112,46 @@ describe('ApplicationsExcelService', () => {
     const wsSusp = wb.getWorksheet('Gumonlanuvchilar')!;
     expect(wsSusp.rowCount).toBe(4);
 
-    // Sheet 5: Summary KPI MUST include BOTH Pul o'tkazmalari AND Kartasiz zararlar!
+    // Sheet 5: Summary KPI MUST include BOTH Pul o'tkazmalari AND Kartasiz zararlar via SUMIFS (excluding transit & duplicate)!
     const wsSummary = wb.getWorksheet('Xulosa va Statistika')!;
     const totalLossFormula = (wsSummary.getRow(8).getCell(3).value as { formula: string }).formula;
-    expect(totalLossFormula).toContain("SUMIF('Pul o''tkazmalari'");
-    expect(totalLossFormula).toContain("SUMIF('Kartasiz zararlar'");
+    expect(totalLossFormula).toContain("SUMIFS('Pul o''tkazmalari'");
+    expect(totalLossFormula).toContain('"Birlamchi zarar"');
+    expect(totalLossFormula).toContain("SUMIFS('Kartasiz zararlar'");
+    expect(totalLossFormula).toContain('"Asosiy"');
+  });
+
+  it('marks transit transfers and DUPLICATE applications properly so they do not inflate loss totals', async () => {
+    const apps: Partial<Application>[] = [
+      {
+        id: '22222222-2222-4222-8222-222222222222',
+        application_number: '2026-00002',
+        repeat_type: ApplicationRepeatType.PRIMARY,
+        transfer: { id: 'tr-p', amount: 10_000_000, currency: 'UZS', is_transit: false } as never,
+      },
+      {
+        id: '33333333-3333-4333-8333-333333333333',
+        application_number: '2026-00003',
+        repeat_type: ApplicationRepeatType.DUPLICATE,
+        transfer: { id: 'tr-d', amount: 10_000_000, currency: 'UZS', is_transit: false } as never,
+      },
+    ];
+    const extraMap = new Map<string, Transfer[]>([
+      [
+        '22222222-2222-4222-8222-222222222222',
+        [{ id: 'tr-hop', amount: 9_800_000, currency: 'UZS', is_transit: true } as Transfer],
+      ],
+    ]);
+
+    const wb = await service.generateWorkbook(apps as Application[], extraMap);
+    const wsApps = wb.getWorksheet("Arizalar ro'yxati")!;
+    // Duplicate app row (row 3) gets literal 0 instead of SUMIFS formula
+    expect(wsApps.getRow(3).getCell('total_amount').value).toBe(0);
+
+    const wsTr = wb.getWorksheet("Pul o'tkazmalari")!;
+    expect(wsTr.getRow(2).getCell('transfer_kind').value).toBe('Birlamchi zarar');
+    expect(wsTr.getRow(3).getCell('transfer_kind').value).toBe('Tranzit (oqim)');
+    expect(wsTr.getRow(4).getCell('transfer_kind').value).toBe('Dublikat ariza');
   });
 
   it('handles empty applications array cleanly without broken formulas', async () => {

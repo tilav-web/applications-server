@@ -146,6 +146,41 @@ describe('UsersService', () => {
       expect(allParamValues).toContain('%user\\_1\\%%');
       expect(allParamValues).toContain('%100\\%\\_test\\\\x%');
     });
+
+    it('filters districtId via EXISTS subquery on user_assigned_districts so multi-district officers retain all assigned districts', async () => {
+      authRepo.findOne.mockResolvedValue({
+        id: ROOT_ACTOR.sub,
+        role: Role.SUPER_ADMIN,
+        is_root: true,
+      });
+      const multiDistrictAuth = {
+        id: 'auth-off',
+        username: 'off_multi',
+        role: Role.DISTRICT_OFFICER,
+        is_root: false,
+        created_at: new Date(),
+        updated_at: new Date(),
+        user: {
+          id: 'u-multi',
+          first_name: 'Sardor',
+          last_name: 'Karimov',
+          assigned_districts: [
+            { id: 'd-qarshi', name: 'Qarshi sh.' },
+            { id: 'd-koson', name: 'Koson t.' },
+          ],
+        },
+      };
+      const qb = createMockQb([multiDistrictAuth], 1);
+      authRepo.createQueryBuilder.mockReturnValue(qb);
+
+      const res = await service.findAll(1, 20, undefined, { districtId: 'd-qarshi' }, ROOT_ACTOR);
+
+      expect(qb.andWhere).toHaveBeenCalledWith(
+        'EXISTS (SELECT 1 FROM user_assigned_districts uad WHERE uad.user_id = user.id AND uad.district_id = :uDistrictId)',
+        { uDistrictId: 'd-qarshi' },
+      );
+      expect(res.items[0].assigned_districts).toHaveLength(2);
+    });
   });
 
   describe('create', () => {

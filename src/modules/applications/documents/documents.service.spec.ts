@@ -179,6 +179,22 @@ describe('DocumentsService', () => {
       expect(cfg.document.permissions.download).toBe(true);
       expect(cfg.token).toBeTruthy();
     });
+
+    it('rejects getDocumentById with NotFoundException when parent application or detected crime is soft-deleted', async () => {
+      documentsRepo.findOne.mockResolvedValueOnce({
+        id: 'doc-del-app',
+        application_id: 'app-del',
+        application: { id: 'app-del', district_id: 'dist-1', is_deleted: true },
+      });
+      await expect(service.getDocumentById('doc-del-app')).rejects.toThrow(NotFoundException);
+
+      documentsRepo.findOne.mockResolvedValueOnce({
+        id: 'doc-del-dc',
+        detected_crime_id: 'dc-del',
+        detected_crime: { id: 'dc-del', district_id: 'dist-1', is_deleted: true },
+      });
+      await expect(service.getDocumentById('doc-del-dc')).rejects.toThrow(NotFoundException);
+    });
   });
 
   describe('createFromTemplate (dynamic templates)', () => {

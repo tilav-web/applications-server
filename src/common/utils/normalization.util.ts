@@ -99,6 +99,30 @@ export function normalizeCardNumber(value?: string | null): string | null {
 }
 
 /**
+ * O'zbek lotin yozuvidagi turli tutuq belgisi va apostroflarni (‘, ’, ʻ, ʼ, `, ´)
+ * yagona standart ASCII apostrofga (') keltirish.
+ */
+export function normalizeApostrophes(value: string): string {
+  return value.replace(/[\u2018\u2019\u02BB\u02BC\u0060\u00B4]/g, "'");
+}
+
+/**
+ * Qidiruvda ASCII (') va tipografik (‘) apostrof variantlarini qaytaradi.
+ */
+export function getApostropheVariants(value: string): string[] {
+  const ascii = normalizeApostrophes(value).trim();
+  if (!ascii) return [];
+  if (!ascii.includes("'")) return [ascii];
+  return [
+    ascii,
+    ascii.replace(/'/g, '\u2018'),
+    ascii.replace(/'/g, '\u2019'),
+    ascii.replace(/'/g, '\u02BB'),
+    ascii.replace(/'/g, '\u02BC'),
+  ];
+}
+
+/**
  * PostgreSQL LIKE / ILIKE qidiruvlarida wildcard belgilarni (`%`, `_`, `\`) zararsizlantirish.
  */
 export function escapeLikePattern(value: string): string {

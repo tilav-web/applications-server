@@ -1,6 +1,8 @@
 import {
   escapeLikePattern,
+  getApostropheVariants,
   isPgUniqueViolation,
+  normalizeApostrophes,
   normalizeCardNumber,
   normalizePassport,
   normalizePinfl,
@@ -42,5 +44,16 @@ describe('normalization.util', () => {
     expect(isPgUniqueViolation({ driverError: { code: '23505' } })).toBe(true);
     expect(isPgUniqueViolation({ code: '22P02' })).toBe(false);
     expect(isPgUniqueViolation(null)).toBe(false);
+  });
+
+  it('normalizes Uzbek apostrophe variants (ʻ, ʼ, ‘, ’, `) to canonical ASCII apostrophe and generates lookup variants', () => {
+    expect(normalizeApostrophes('G‘uzor tumani Oʻzbekiston ko`chasi')).toBe(
+      "G'uzor tumani O'zbekiston ko'chasi",
+    );
+    const variants = getApostropheVariants('G‘uzor tumani');
+    expect(variants).toContain("G'uzor tumani");
+    expect(variants).toContain('G‘uzor tumani');
+    expect(variants).toContain('Gʻuzor tumani');
+    expect(getApostropheVariants('Qarshi shahri')).toEqual(['Qarshi shahri']);
   });
 });

@@ -163,6 +163,30 @@ export function normalizeIdentifierValue(type: string, raw?: string | null): str
   return trimmed.toLowerCase().replace(/\s+/g, ' ').slice(0, 255);
 }
 
+export function resolveCanonicalChannelIdentifierType(
+  destinationType: string,
+  platform?: string | null,
+): string {
+  const dt = (destinationType || '').toUpperCase();
+  const plat = (platform || '').trim().toLowerCase();
+  if (dt === 'CRYPTO') {
+    if (plat.includes('uid')) return 'exchange_uid';
+    return 'crypto_wallet';
+  }
+  if (dt === 'BANK_ACCOUNT') {
+    return 'bank_account';
+  }
+  if (dt === 'PLATFORM') {
+    if (!plat) return 'online_platform';
+    if (/\btelegram\b|^t\.me\b/.test(plat)) return 'telegram_username';
+    if (/\binstagram\b|^insta\b/.test(plat)) return 'instagram_username';
+    if (/\btiktok\b/.test(plat)) return 'tiktok_username';
+    if (/\bolx\b/.test(plat)) return 'olx_account';
+    return `platform_${plat.replace(/[^a-z0-9]+/g, '_')}`;
+  }
+  return 'cashout_destination';
+}
+
 export function getIdentifierTypeLabel(type: string, customLabel?: string | null): string {
   if (customLabel && customLabel.trim()) return customLabel.trim();
   const map: Record<string, string> = {

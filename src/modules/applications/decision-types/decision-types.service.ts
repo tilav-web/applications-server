@@ -74,6 +74,12 @@ export class DecisionTypesService implements OnModuleInit {
         label: 'ariza',
         extraWhere: 'is_deleted = false',
       },
+      {
+        table: 'detected_crimes',
+        column: 'decision_type_id',
+        label: 'aniqlangan jinoyat',
+        extraWhere: 'is_deleted = false',
+      },
     ]);
     await this.repo.remove(dt);
     return { success: true, message: "Qaror turi o'chirildi" };

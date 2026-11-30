@@ -150,6 +150,32 @@ describe('SlaQueueService', () => {
       });
       expect(removeFn).toHaveBeenCalledTimes(4);
     });
+
+    it('sweeps stale delayed jobs from previous deadlines when deadline_at is extended', async () => {
+      markQueueReady();
+      const oldDeadlineMs = new Date('2026-12-05T00:00:00.000Z').getTime();
+      const newDeadline = new Date(Date.now() + 20 * 24 * 3600 * 1000);
+      const staleRemove = jest.fn().mockResolvedValue(undefined);
+      const otherAppRemove = jest.fn().mockResolvedValue(undefined);
+
+      (mockQueue as unknown as { getDelayed: jest.Mock }).getDelayed = jest.fn().mockResolvedValue([
+        { id: `sla__app-ext__OVERDUE_0H__${oldDeadlineMs}`, remove: staleRemove },
+        { id: `sla__app-other__OVERDUE_0H__${oldDeadlineMs}`, remove: otherAppRemove },
+      ]);
+      applicationRepo.findOne.mockResolvedValue({
+        id: 'app-ext',
+        is_deleted: false,
+        closed_at: null,
+        deadline_at: newDeadline,
+        application_status: { tracks_sla: true },
+      });
+
+      await service.scheduleForApplication('app-ext');
+
+      expect(staleRemove).toHaveBeenCalledTimes(1);
+      expect(otherAppRemove).not.toHaveBeenCalled();
+      expect(mockQueue.add).toHaveBeenCalledTimes(4);
+    });
   });
 
   describe('reconcileAllOpenApplications (N+1 prevention)', () => {
