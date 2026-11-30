@@ -99,7 +99,7 @@ export class IntelligenceExportService {
   async exportExcel(dossier: FullDossierResponse, res: Response): Promise<void> {
     const meta = this.extractDossierTitle(dossier);
     const wb = new ExcelJS.Workbook();
-    wb.creator = 'Arizalar bazasi';
+    wb.creator = 'E-cyber';
     wb.created = new Date();
 
     const roleLabelMap: Record<string, string> = {

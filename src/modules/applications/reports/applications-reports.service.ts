@@ -1101,7 +1101,7 @@ export class ApplicationsReportsService {
   ): Promise<ExcelJS.Workbook> {
     const data = await this.getOperationalMatrix(dto, currentUser);
     const workbook = new ExcelJS.Workbook();
-    workbook.creator = 'Arizalar bazasi';
+    workbook.creator = 'E-cyber';
     workbook.created = new Date();
 
     const sheet = workbook.addWorksheet('Тезкор_кўрсаткичлар', {
@@ -1400,7 +1400,7 @@ export class ApplicationsReportsService {
   ): Promise<ExcelJS.Workbook> {
     const data = await this.getDepartmentServices(dto, currentUser);
     const workbook = new ExcelJS.Workbook();
-    workbook.creator = 'Arizalar bazasi';
+    workbook.creator = 'E-cyber';
     workbook.created = new Date();
 
     const sheet = workbook.addWorksheet('Соҳавий_хизматлар', {
@@ -1549,7 +1549,7 @@ export class ApplicationsReportsService {
       10000,
     );
     const workbook = new ExcelJS.Workbook();
-    workbook.creator = 'Arizalar bazasi';
+    workbook.creator = 'E-cyber';
     workbook.created = new Date();
 
     const sheet = workbook.addWorksheet('Мурожаатлар_реестри', {

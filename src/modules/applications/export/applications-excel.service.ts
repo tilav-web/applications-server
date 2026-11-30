@@ -72,7 +72,7 @@ export class ApplicationsExcelService {
     extraTransfersMap?: Map<string, Transfer[]>,
   ): Promise<ExcelJS.Workbook> {
     const workbook = new ExcelJS.Workbook();
-    workbook.creator = 'Arizalar bazasi';
+    workbook.creator = 'E-cyber';
     workbook.created = new Date();
     workbook.modified = new Date();
 
@@ -653,7 +653,7 @@ export class ApplicationsExcelService {
 
     ws.mergeCells('B2:E2');
     const titleCell = ws.getCell('B2');
-    titleCell.value = '«ARIZALAR VA MUROJAATLAR» TIZIMI TAHLILIY HISOBOTI';
+    titleCell.value = '«E-CYBER» TIZIMI TAHLILIY HISOBOTI';
     titleCell.font = { name: 'Calibri', size: 13, bold: true, color: { argb: '000000' } };
     titleCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'F1F5F9' } };
     titleCell.alignment = { horizontal: 'center', vertical: 'middle' };

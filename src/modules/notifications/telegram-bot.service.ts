@@ -540,7 +540,7 @@ export class TelegramBotService implements OnModuleInit, OnModuleDestroy {
       if (!token) {
         await this.sendMessage(
           chatId,
-          `👋 <b>Arizalar Bazasi — Bildirishnoma Boti</b>\n\n` +
+          `👋 <b>E-cyber — Bildirishnoma Boti</b>\n\n` +
             `Hisobingizni ulash uchun tizimdagi <b>Mening Profilim</b> sahifasiga kirib, <b>"Telegramni ulash"</b> tugmasini bosing.`,
         );
         return;

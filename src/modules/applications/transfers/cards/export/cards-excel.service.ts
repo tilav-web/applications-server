@@ -25,7 +25,7 @@ export class CardsExcelService {
     statsMap?: Map<string, CardExportStats>,
   ): Promise<ExcelJS.Workbook> {
     const workbook = new ExcelJS.Workbook();
-    workbook.creator = 'Arizalar bazasi';
+    workbook.creator = 'E-cyber';
     workbook.created = new Date();
     workbook.modified = new Date();
 

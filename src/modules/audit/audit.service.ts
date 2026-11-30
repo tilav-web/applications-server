@@ -553,7 +553,7 @@ export class AuditService implements OnModuleInit, OnModuleDestroy {
     const logs = await qb.getMany();
 
     const workbook = new ExcelJS.Workbook();
-    workbook.creator = 'Arizalar bazasi';
+    workbook.creator = 'E-cyber';
     workbook.created = new Date();
     const sheet = workbook.addWorksheet('Audit Jurnali', {
       views: [{ state: 'frozen', ySplit: 1 }],

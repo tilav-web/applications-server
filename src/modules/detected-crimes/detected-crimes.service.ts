@@ -977,7 +977,7 @@ export class DetectedCrimesService {
     const items = await qb.orderBy('dc.detected_at', 'DESC').take(2000).getMany();
 
     const workbook = new ExcelJS.Workbook();
-    workbook.creator = 'Arizalar bazasi';
+    workbook.creator = 'E-cyber';
     workbook.created = new Date();
 
     const styleHeader = (row: ExcelJS.Row) => {
