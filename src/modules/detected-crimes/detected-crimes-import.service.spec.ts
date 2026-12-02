@@ -6,14 +6,23 @@ import type { Repository } from 'typeorm';
 
 import { Role } from '../../common/enums/role.enum';
 import type { JwtAccessPayload } from '../../common/types/jwt-payload.interface';
+import type { Citizen } from '../applications/citizens/citizen.entity';
 import type { Crime } from '../applications/crimes/crime.entity';
+import type { CrimeMethod } from '../applications/crimes/methods/crime-method.entity';
 import type { DecisionType } from '../applications/decision-types/decision-type.entity';
+import type { DepartmentService } from '../applications/department-services/department-service.entity';
 import type { District } from '../applications/districts/district.entity';
 import type { Neighborhood } from '../applications/neighborhoods/neighborhood.entity';
+import type { SuspectFieldConfig } from '../applications/suspect-fields/suspect-field-config.entity';
+import type { Card } from '../applications/transfers/cards/card.entity';
 import type { User } from '../users/user.entity';
 import { DetectedCrimesImportService } from './detected-crimes-import.service';
+import { DC_SHEET_NAMES } from './detected-crimes-import.types';
+import { DetectedCrimesImportTemplateService } from './detected-crimes-import-template.service';
 import type { DetectedCrime } from './entities/detected-crime.entity';
+import type { DetectedCrimeEvidence } from './entities/detected-crime-evidence.entity';
 import type { DetectedCrimeStatus } from './entities/detected-crime-status.entity';
+import type { DetectedCrimeSuspect } from './entities/detected-crime-suspect.entity';
 import type { DetectionSource } from './entities/detection-source.entity';
 import type { InvestigatingOrgan } from './entities/investigating-organ.entity';
 import type { Investigator } from './entities/investigator.entity';
@@ -139,11 +148,16 @@ async function buildStatWorkbookBuffer(
 
 describe('DetectedCrimesImportService (1-Shakl / tahliliy_hisobot & Bulk JI Update)', () => {
   let importService: DetectedCrimesImportService;
+  let templateService: DetectedCrimesImportTemplateService;
   let storedCrimes: DetectedCrime[];
   let storedNeighborhoods: Neighborhood[];
   let storedCrimeArticles: Crime[];
   let storedOrgans: InvestigatingOrgan[];
   let storedInvestigators: Investigator[];
+  let storedCitizens: Citizen[];
+  let storedSuspectLinks: DetectedCrimeSuspect[];
+  let storedEvidences: DetectedCrimeEvidence[];
+  let storedCards: Card[];
   let seqCounter: number;
 
   const qashqadaryoDistricts: District[] = [
@@ -168,6 +182,10 @@ describe('DetectedCrimesImportService (1-Shakl / tahliliy_hisobot & Bulk JI Upda
     storedCrimeArticles = [];
     storedOrgans = [];
     storedInvestigators = [];
+    storedCitizens = [];
+    storedSuspectLinks = [];
+    storedEvidences = [];
+    storedCards = [];
     seqCounter = 0;
 
     const crimeCaseRepo = {
@@ -268,6 +286,7 @@ describe('DetectedCrimesImportService (1-Shakl / tahliliy_hisobot & Bulk JI Upda
     };
 
     const organRepo = {
+      find: jest.fn(() => Promise.resolve(storedOrgans)),
       findOne: jest.fn(({ where }: { where: Array<{ name: { _value?: string } | string }> }) => {
         const targets = Array.isArray(where) ? where : [where];
         return Promise.resolve(
@@ -290,6 +309,7 @@ describe('DetectedCrimesImportService (1-Shakl / tahliliy_hisobot & Bulk JI Upda
     };
 
     const investigatorRepo = {
+      find: jest.fn(() => Promise.resolve(storedInvestigators)),
       findOne: jest.fn(
         ({ where }: { where: Array<{ full_name: { _value?: string } | string }> }) => {
           const targets = Array.isArray(where) ? where : [where];
@@ -315,7 +335,95 @@ describe('DetectedCrimesImportService (1-Shakl / tahliliy_hisobot & Bulk JI Upda
     };
 
     const userRepo = {
+      find: jest.fn(() => Promise.resolve([])),
       findOne: jest.fn().mockResolvedValue({ id: 'u-admin', assigned_districts: [] }),
+    };
+
+    const crimeMethodRepo = {
+      find: jest.fn(() =>
+        Promise.resolve([{ id: 'cm-apk', name: 'Zararli APK ilova yuborish', is_active: true }]),
+      ),
+    };
+
+    const deptServiceRepo = {
+      find: jest.fn(() =>
+        Promise.resolve([{ id: 'ds-cyber', name: 'Kiberxavfsizlik', is_active: true }]),
+      ),
+    };
+
+    const suspectFieldRepo = {
+      find: jest.fn(() =>
+        Promise.resolve([
+          { id: 'sf-card', key: 'card', label: 'Plastik karta', is_active: true },
+          { id: 'sf-tg', key: 'telegram_username', label: 'Telegram username', is_active: true },
+        ]),
+      ),
+    };
+
+    const citizenRepo = {
+      findOne: jest.fn(({ where }: { where: Record<string, string> }) => {
+        const found = storedCitizens.find(
+          (c) =>
+            (where.pinfl && c.pinfl === where.pinfl) ||
+            (where.passport && c.passport === where.passport) ||
+            (where.phone_number && c.phone_number === where.phone_number),
+        );
+        return Promise.resolve(found || null);
+      }),
+      create: jest.fn((d: Partial<Citizen>) => ({ ...d }) as Citizen),
+      save: jest.fn((c: Citizen) => {
+        if (!c.id) {
+          c.id = `cit-${storedCitizens.length + 1}`;
+          storedCitizens.push(c);
+        }
+        return Promise.resolve(c);
+      }),
+    };
+
+    const suspectRepo = {
+      find: jest.fn(({ where }: { where: { detected_crime_id: string } }) =>
+        Promise.resolve(
+          storedSuspectLinks.filter((s) => s.detected_crime_id === where.detected_crime_id),
+        ),
+      ),
+      create: jest.fn((d: Partial<DetectedCrimeSuspect>) => ({ ...d }) as DetectedCrimeSuspect),
+      save: jest.fn((s: DetectedCrimeSuspect) => {
+        if (!s.id) {
+          s.id = `dcs-${storedSuspectLinks.length + 1}`;
+          storedSuspectLinks.push(s);
+        }
+        return Promise.resolve(s);
+      }),
+    };
+
+    const evidenceRepo = {
+      find: jest.fn(({ where }: { where: { detected_crime_id: string } }) =>
+        Promise.resolve(
+          storedEvidences.filter((e) => e.detected_crime_id === where.detected_crime_id),
+        ),
+      ),
+      create: jest.fn((d: Partial<DetectedCrimeEvidence>) => ({ ...d }) as DetectedCrimeEvidence),
+      save: jest.fn((e: DetectedCrimeEvidence) => {
+        if (!e.id) {
+          e.id = `dce-${storedEvidences.length + 1}`;
+          storedEvidences.push(e);
+        }
+        return Promise.resolve(e);
+      }),
+    };
+
+    const cardRepo = {
+      findOne: jest.fn(({ where }: { where: { card_number: string } }) =>
+        Promise.resolve(storedCards.find((c) => c.card_number === where.card_number) || null),
+      ),
+      create: jest.fn((d: Partial<Card>) => ({ ...d }) as Card),
+      save: jest.fn((c: Card) => {
+        if (!c.id) {
+          c.id = `card-${storedCards.length + 1}`;
+          storedCards.push(c);
+        }
+        return Promise.resolve(c);
+      }),
     };
 
     const organsService = new InvestigatingOrgansService(
@@ -323,6 +431,21 @@ describe('DetectedCrimesImportService (1-Shakl / tahliliy_hisobot & Bulk JI Upda
     );
     const investigatorsService = new InvestigatorsService(
       investigatorRepo as unknown as Repository<Investigator>,
+    );
+
+    templateService = new DetectedCrimesImportTemplateService(
+      userRepo as unknown as Repository<User>,
+      districtRepo as unknown as Repository<District>,
+      neighborhoodRepo as unknown as Repository<Neighborhood>,
+      crimeRepo as unknown as Repository<Crime>,
+      crimeMethodRepo as unknown as Repository<CrimeMethod>,
+      detectionSourceRepo as unknown as Repository<DetectionSource>,
+      deptServiceRepo as unknown as Repository<DepartmentService>,
+      crimeStatusRepo as unknown as Repository<DetectedCrimeStatus>,
+      decisionTypeRepo as unknown as Repository<DecisionType>,
+      organRepo as unknown as Repository<InvestigatingOrgan>,
+      investigatorRepo as unknown as Repository<Investigator>,
+      suspectFieldRepo as unknown as Repository<SuspectFieldConfig>,
     );
 
     importService = new DetectedCrimesImportService(
@@ -338,6 +461,13 @@ describe('DetectedCrimesImportService (1-Shakl / tahliliy_hisobot & Bulk JI Upda
       userRepo as unknown as Repository<User>,
       organsService,
       investigatorsService,
+      crimeMethodRepo as unknown as Repository<CrimeMethod>,
+      deptServiceRepo as unknown as Repository<DepartmentService>,
+      suspectFieldRepo as unknown as Repository<SuspectFieldConfig>,
+      citizenRepo as unknown as Repository<Citizen>,
+      suspectRepo as unknown as Repository<DetectedCrimeSuspect>,
+      evidenceRepo as unknown as Repository<DetectedCrimeEvidence>,
+      cardRepo as unknown as Repository<Card>,
     );
   });
 
@@ -505,4 +635,138 @@ describe('DetectedCrimesImportService (1-Shakl / tahliliy_hisobot & Bulk JI Upda
     // 3 xil JK moddasi: 168-modda, 169-modda, 278/8-modda
     expect(storedCrimeArticles).toHaveLength(3);
   });
+
+  it('generates multi-sheet Excel template and imports both continuing columns and extra tabs (with [NAMUNA] skip & deduplication)', async () => {
+    const wb = await templateService.generateTemplateWorkbook(ADMIN_USER);
+    const sheetNames = wb.worksheets.map((w) => w.name);
+    expect(sheetNames).toEqual([
+      DC_SHEET_NAMES.CRIMES,
+      DC_SHEET_NAMES.SUSPECTS,
+      DC_SHEET_NAMES.CLUES,
+      DC_SHEET_NAMES.MEASURES_EVIDENCES,
+      DC_SHEET_NAMES.GUIDE,
+      DC_SHEET_NAMES.LISTS,
+    ]);
+
+    // Faqat bo'sh shablon ([NAMUNA] qatorlari bilan) yuklansa -> 0 ta qator (namuna tashlab ketiladi)
+    const emptyTemplateBuf = Buffer.from(await wb.xlsx.writeBuffer());
+    const emptyPreview = await importService.preview(emptyTemplateBuf, ADMIN_USER);
+    expect(emptyPreview.totalRows).toBe(0);
+    expect(emptyPreview.orphanErrorsCount).toBe(0);
+
+    // 1-sahifaga 3-qator qilib real yozuv + davomidagi qo'shimcha ustunlar + inline gumonlanuvchi va iz kiritamiz
+    const mainWs = wb.getWorksheet(DC_SHEET_NAMES.CRIMES)!;
+    const headerRow = mainWs.getRow(1);
+    const colIdxByHeader = new Map<string, number>();
+    headerRow.eachCell((cell, colNum) => {
+      if (typeof cell.value === 'string') {
+        colIdxByHeader.set(cell.value.trim(), colNum);
+      }
+    });
+
+    const r3 = mainWs.getRow(3);
+    r3.getCell(colIdxByHeader.get("Bog'lash kodi (№)")!).value = '1';
+    r3.getCell(colIdxByHeader.get('id (Stat ID)')!).value = '7770001';
+    r3.getCell(colIdxByHeader.get('JI raqami')!).value = '26102202/2026-00555';
+    r3.getCell(colIdxByHeader.get('JK moddasi *')!).value = '168-modda — Firibgarlik';
+    r3.getCell(colIdxByHeader.get('Qismi')!).value = '3';
+    r3.getCell(colIdxByHeader.get('Bandi')!).value = 'g';
+    r3.getCell(colIdxByHeader.get('Tuman *')!).value = 'Qarshi sh.';
+    r3.getCell(colIdxByHeader.get('Maxalla')!).value = 'Qarshi t. — Xonobod MFY';
+    r3.getCell(colIdxByHeader.get('Jinoyat matni *')!).value =
+      'Telegram orqali zararli APK yuborib, fuqaro kartasidan 12 500 000 so‘m yechib olingan.';
+    // Davomidan qo'shilgan ustunlar:
+    r3.getCell(colIdxByHeader.get('Jinoyat sodir etish usuli')!).value =
+      'Zararli APK ilova yuborish';
+    r3.getCell(colIdxByHeader.get('Platforma / Tarmoq')!).value = 'Telegram';
+    r3.getCell(colIdxByHeader.get('Taxminiy zarar summasi (UZS)')!).value = 12500000;
+    r3.getCell(colIdxByHeader.get('Xodim izohi (Tezkor qaydlar)')!).value =
+      'Kiber-monitoring orqali fosh etildi';
+    r3.getCell(colIdxByHeader.get('Gumonlanuvchi (F.I.SH)')!).value = "Karimov Jasur Anvar o'g'li";
+    r3.getCell(colIdxByHeader.get('Gumonlanuvchi telefoni')!).value = '+998901234567';
+    r3.getCell(colIdxByHeader.get('Gumonlanuvchi JSHSHIR')!).value = '31506981234567';
+    r3.getCell(colIdxByHeader.get('Asosiy firibgar kartasi / Raqamli iz')!).value =
+      '9860111122223333';
+
+    const setRowValues = (ws: ExcelJS.Worksheet, rowNum: number, vals: Array<string | number>) => {
+      const row = ws.getRow(rowNum);
+      vals.forEach((v, i) => {
+        row.getCell(i + 1).value = v === '' ? null : v;
+      });
+      row.commit();
+    };
+
+    // 2-sahifa: Yana ikkinchi gumonlanuvchi (Dropper) Bog'lash kodi = "1" orqali
+    const suspWs = wb.getWorksheet(DC_SHEET_NAMES.SUSPECTS)!;
+    setRowValues(suspWs, 3, [
+      '1',
+      "Toshmatov Sardor Olim o'g'li",
+      '+998917778899',
+      'AD7654321',
+      '32004991234567',
+      '1999-04-20',
+      'Erkak',
+      'Qarshi sh.',
+      '',
+      '',
+      'Karta egasi (Dropper)',
+      'Tilxatda',
+      "Yo'q",
+      'Plastik kartasini bergan',
+    ]);
+
+    // 3-sahifa: Qo'shimcha Telegram akkaunt izi
+    const clueWs = wb.getWorksheet(DC_SHEET_NAMES.CLUES)!;
+    setRowValues(clueWs, 3, ['1', 'Telegram username', '@apk_dropper_uz', 'APK tarqatgan profil']);
+
+    // 4-sahifa: 1 ta chora + 1 ta ashyoviy dalil
+    const measWs = wb.getWorksheet(DC_SHEET_NAMES.MEASURES_EVIDENCES)!;
+    setRowValues(measWs, 3, [
+      '1',
+      "Ko'rilgan chora",
+      'Chora: Karta / bank hisobi bloklandi',
+      '9860111122223333 kartasi vaqtincha bloklandi',
+      'XAT-101',
+      '2026-11-26',
+      '',
+    ]);
+    setRowValues(measWs, 4, [
+      '1',
+      'Ashyoviy dalil',
+      'Dalil: Mobil telefon (IMEI)',
+      'Redmi Note 13 Pro',
+      '864512059998877',
+      '2026-11-26',
+      'Gumonlanuvchidan olindi',
+    ]);
+
+    const filledBuf = Buffer.from(await wb.xlsx.writeBuffer());
+    const preview = await importService.preview(filledBuf, ADMIN_USER);
+    expect(preview.totalRows).toBe(1);
+    expect(preview.newCount).toBe(1);
+    expect(preview.errorCount).toBe(0);
+    expect(preview.orphanErrorsCount).toBe(0);
+    expect(preview.rows[0].suspectsCount).toBe(2); // 1 inline + 1 tab 2
+    expect(preview.rows[0].cluesCount).toBe(2); // 1 inline card + 1 tab 3 telegram
+    expect(preview.rows[0].measuresCount).toBe(1);
+    expect(preview.rows[0].evidencesCount).toBe(1);
+
+    const commit = await importService.commit(filledBuf, ADMIN_USER);
+    expect(commit.createdCount).toBe(1);
+    expect(commit.linkedSuspectsCount).toBe(2);
+    expect(commit.linkedCluesCount).toBe(2);
+    expect(commit.linkedMeasuresCount).toBe(1);
+    expect(commit.linkedEvidencesCount).toBe(1);
+
+    expect(storedCrimes[0].crime_method_id).toBe('cm-apk');
+    expect(storedCrimes[0].platform).toBe('Telegram');
+    expect(storedCrimes[0].estimated_damage).toBe(12500000);
+    expect(storedCrimes[0].suspect_tree).toHaveLength(2);
+    expect(storedCrimes[0].measures).toHaveLength(1);
+    expect(storedCitizens).toHaveLength(2);
+    expect(storedSuspectLinks).toHaveLength(2);
+    expect(storedEvidences).toHaveLength(1);
+    expect(storedCards).toHaveLength(1);
+    expect(storedCards[0].card_number).toBe('9860111122223333');
+  }, 20000);
 });

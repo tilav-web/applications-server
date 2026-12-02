@@ -30,6 +30,7 @@ import { normalizePagination } from '../../common/utils/pagination.util';
 import { DetectedCrimeStatusesService } from './detected-crime-statuses.service';
 import { DetectedCrimesService } from './detected-crimes.service';
 import { DetectedCrimesImportService } from './detected-crimes-import.service';
+import { DetectedCrimesImportTemplateService } from './detected-crimes-import-template.service';
 import { DetectionSourcesService } from './detection-sources.service';
 import {
   CreateDetectedCrimeStatusDto,
@@ -237,6 +238,7 @@ export class DetectedCrimesController {
   constructor(
     private readonly service: DetectedCrimesService,
     private readonly importService: DetectedCrimesImportService,
+    private readonly importTemplateService: DetectedCrimesImportTemplateService,
   ) {}
 
   @Get()
@@ -349,6 +351,25 @@ export class DetectedCrimesController {
       res,
       currentUser,
     );
+  }
+
+  @Get('import/template')
+  @Roles(...CRIME_WRITE_ROLES)
+  async downloadImportTemplate(
+    @Res() res: Response,
+    @CurrentUser() currentUser?: JwtAccessPayload,
+  ) {
+    const workbook = await this.importTemplateService.generateTemplateWorkbook(currentUser);
+    const dateStr = new Date().toISOString().slice(0, 10);
+    const fileName = `Aniqlangan_Jinoyatlar_Import_Shabloni_${dateStr}.xlsx`;
+
+    res.setHeader(
+      'Content-Type',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    );
+    res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
+    await workbook.xlsx.write(res);
+    res.end();
   }
 
   @Post('import/preview')

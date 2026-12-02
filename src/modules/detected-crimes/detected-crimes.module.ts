@@ -3,10 +3,14 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 
 import { Citizen } from '../applications/citizens/citizen.entity';
 import { Crime } from '../applications/crimes/crime.entity';
+import { CrimeMethod } from '../applications/crimes/methods/crime-method.entity';
 import { DecisionType } from '../applications/decision-types/decision-type.entity';
+import { DepartmentService } from '../applications/department-services/department-service.entity';
 import { District } from '../applications/districts/district.entity';
 import { Neighborhood } from '../applications/neighborhoods/neighborhood.entity';
 import { ApplicationStatus } from '../applications/statuses/application-status.entity';
+import { SuspectFieldConfig } from '../applications/suspect-fields/suspect-field-config.entity';
+import { Card } from '../applications/transfers/cards/card.entity';
 import { AuthModule } from '../auth/auth.module';
 import { User } from '../users/user.entity';
 import { DetectedCrimeStatusesService } from './detected-crime-statuses.service';
@@ -19,6 +23,7 @@ import {
 } from './detected-crimes.controller';
 import { DetectedCrimesService } from './detected-crimes.service';
 import { DetectedCrimesImportService } from './detected-crimes-import.service';
+import { DetectedCrimesImportTemplateService } from './detected-crimes-import-template.service';
 import { DetectionSourcesService } from './detection-sources.service';
 import { DetectedCrime } from './entities/detected-crime.entity';
 import { DetectedCrimeEvidence } from './entities/detected-crime-evidence.entity';
@@ -44,8 +49,12 @@ import { InvestigatorsService } from './investigators.service';
       District,
       Neighborhood,
       Crime,
+      CrimeMethod,
       DecisionType,
+      DepartmentService,
+      SuspectFieldConfig,
       Citizen,
+      Card,
       User,
     ]),
     AuthModule,
@@ -63,6 +72,7 @@ import { InvestigatorsService } from './investigators.service';
     InvestigatingOrgansService,
     InvestigatorsService,
     DetectedCrimesService,
+    DetectedCrimesImportTemplateService,
     DetectedCrimesImportService,
   ],
   exports: [
@@ -71,6 +81,7 @@ import { InvestigatorsService } from './investigators.service';
     InvestigatingOrgansService,
     InvestigatorsService,
     DetectedCrimesService,
+    DetectedCrimesImportTemplateService,
     DetectedCrimesImportService,
   ],
 })
