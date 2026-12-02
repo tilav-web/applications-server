@@ -1,4 +1,7 @@
+import * as path from 'node:path';
+
 import {
+  BadRequestException,
   Body,
   Controller,
   Delete,
@@ -9,9 +12,13 @@ import {
   Post,
   Query,
   Res,
+  UploadedFile,
   UseGuards,
+  UseInterceptors,
 } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
 import type { Response } from 'express';
+import { memoryStorage } from 'multer';
 
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { Roles } from '../../common/decorators/roles.decorator';
@@ -22,16 +29,23 @@ import type { JwtAccessPayload } from '../../common/types/jwt-payload.interface'
 import { normalizePagination } from '../../common/utils/pagination.util';
 import { DetectedCrimeStatusesService } from './detected-crime-statuses.service';
 import { DetectedCrimesService } from './detected-crimes.service';
+import { DetectedCrimesImportService } from './detected-crimes-import.service';
 import { DetectionSourcesService } from './detection-sources.service';
 import {
   CreateDetectedCrimeStatusDto,
   CreateDetectionSourceDto,
+  CreateInvestigatingOrganDto,
+  CreateInvestigatorDto,
   ExtendDetectedCrimeDeadlineDto,
   SaveDetectedCrimeDto,
   UpdateDetectedCrimeDto,
   UpdateDetectedCrimeStatusDto,
   UpdateDetectionSourceDto,
+  UpdateInvestigatingOrganDto,
+  UpdateInvestigatorDto,
 } from './dto/detected-crimes.dto';
+import { InvestigatingOrgansService } from './investigating-organs.service';
+import { InvestigatorsService } from './investigators.service';
 
 const REF_WRITE_ROLES = [Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.INSPECTOR];
 const CRIME_WRITE_ROLES = [
@@ -42,6 +56,46 @@ const CRIME_WRITE_ROLES = [
   Role.DISTRICT_OFFICER,
   Role.OPERATOR,
 ];
+
+const EXCEL_UPLOAD_OPTIONS = {
+  storage: memoryStorage(),
+  limits: {
+    fileSize: 15 * 1024 * 1024, // 15 MB
+    files: 1,
+  },
+  fileFilter: (
+    _req: unknown,
+    file: Express.Multer.File,
+    cb: (error: Error | null, acceptFile: boolean) => void,
+  ) => {
+    const ext = path.extname(file.originalname || '').toLowerCase();
+    if (ext !== '.xlsx') {
+      cb(
+        new BadRequestException('Faqat .xlsx (Excel) formatidagi fayllarni yuklash mumkin'),
+        false,
+      );
+      return;
+    }
+    cb(null, true);
+  },
+};
+
+function assertValidXlsxBuffer(file?: Express.Multer.File): Buffer {
+  if (!file || !file.buffer || file.buffer.length < 4) {
+    throw new BadRequestException('Excel fayli yuklanmadi yoki fayl bo‘sh');
+  }
+  const isZipMagic =
+    file.buffer[0] === 0x50 &&
+    file.buffer[1] === 0x4b &&
+    file.buffer[2] === 0x03 &&
+    file.buffer[3] === 0x04;
+  if (!isZipMagic) {
+    throw new BadRequestException(
+      'Fayl tarkibi haqiqiy .xlsx (Excel) formatiga mos kelmadi. Iltimos, faylni qayta saqlab yuklang.',
+    );
+  }
+  return file.buffer;
+}
 
 @Controller('detected-crime-statuses')
 @UseGuards(JwtAuthGuard, RolesGuard)
@@ -101,10 +155,89 @@ export class DetectionSourcesController {
   }
 }
 
+@Controller('investigating-organs')
+@UseGuards(JwtAuthGuard, RolesGuard)
+export class InvestigatingOrgansController {
+  constructor(private readonly service: InvestigatingOrgansService) {}
+
+  @Get()
+  findAll(
+    @Query('search') search?: string,
+    @Query('district_id') district_id?: string,
+    @Query('include_inactive') includeInactive?: string,
+  ) {
+    return this.service.findAll({
+      search,
+      district_id,
+      include_inactive: includeInactive === 'true',
+    });
+  }
+
+  @Post()
+  @Roles(...CRIME_WRITE_ROLES)
+  create(@Body() body: CreateInvestigatingOrganDto) {
+    return this.service.create(body);
+  }
+
+  @Patch(':id')
+  @Roles(...REF_WRITE_ROLES)
+  update(@Param('id', ParseUUIDPipe) id: string, @Body() body: UpdateInvestigatingOrganDto) {
+    return this.service.update(id, body);
+  }
+
+  @Delete(':id')
+  @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  remove(@Param('id', ParseUUIDPipe) id: string) {
+    return this.service.remove(id);
+  }
+}
+
+@Controller('investigators')
+@UseGuards(JwtAuthGuard, RolesGuard)
+export class InvestigatorsController {
+  constructor(private readonly service: InvestigatorsService) {}
+
+  @Get()
+  findAll(
+    @Query('search') search?: string,
+    @Query('district_id') district_id?: string,
+    @Query('investigating_organ_id') investigating_organ_id?: string,
+    @Query('include_inactive') includeInactive?: string,
+  ) {
+    return this.service.findAll({
+      search,
+      district_id,
+      investigating_organ_id,
+      include_inactive: includeInactive === 'true',
+    });
+  }
+
+  @Post()
+  @Roles(...CRIME_WRITE_ROLES)
+  create(@Body() body: CreateInvestigatorDto) {
+    return this.service.create(body);
+  }
+
+  @Patch(':id')
+  @Roles(...REF_WRITE_ROLES)
+  update(@Param('id', ParseUUIDPipe) id: string, @Body() body: UpdateInvestigatorDto) {
+    return this.service.update(id, body);
+  }
+
+  @Delete(':id')
+  @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  remove(@Param('id', ParseUUIDPipe) id: string) {
+    return this.service.remove(id);
+  }
+}
+
 @Controller('detected-crimes')
 @UseGuards(JwtAuthGuard, RolesGuard)
 export class DetectedCrimesController {
-  constructor(private readonly service: DetectedCrimesService) {}
+  constructor(
+    private readonly service: DetectedCrimesService,
+    private readonly importService: DetectedCrimesImportService,
+  ) {}
 
   @Get()
   findAll(
@@ -112,11 +245,16 @@ export class DetectedCrimesController {
     @Query('limit') limit?: string,
     @Query('search') search?: string,
     @Query('district_id') district_id?: string,
+    @Query('neighborhood_id') neighborhood_id?: string,
     @Query('crime_id') crime_id?: string,
     @Query('detection_source_id') detection_source_id?: string,
     @Query('crime_status_id') crime_status_id?: string,
     @Query('status_id') status_id?: string,
     @Query('qualification_type') qualification_type?: string,
+    @Query('is_solved') is_solved?: string,
+    @Query('investigator_id') investigator_id?: string,
+    @Query('investigating_organ_id') investigating_organ_id?: string,
+    @Query('crime_gravity') crime_gravity?: string,
     @CurrentUser() currentUser?: JwtAccessPayload,
   ) {
     const pagination = normalizePagination(page, limit, 15, 200);
@@ -126,10 +264,15 @@ export class DetectedCrimesController {
         limit: pagination.limit,
         search,
         district_id,
+        neighborhood_id,
         crime_id,
         detection_source_id,
         crime_status_id: crime_status_id || status_id,
         qualification_type,
+        is_solved,
+        investigator_id,
+        investigating_organ_id,
+        crime_gravity,
       },
       currentUser,
     );
@@ -138,6 +281,11 @@ export class DetectedCrimesController {
   @Get('stats')
   getStats(@CurrentUser() currentUser?: JwtAccessPayload) {
     return this.service.getStats(currentUser);
+  }
+
+  @Get('officers')
+  getOfficers() {
+    return this.service.getOfficersList();
   }
 
   @Get('map-stats')
@@ -172,25 +320,57 @@ export class DetectedCrimesController {
     @Res() res: Response,
     @Query('search') search?: string,
     @Query('district_id') district_id?: string,
+    @Query('neighborhood_id') neighborhood_id?: string,
     @Query('crime_id') crime_id?: string,
     @Query('detection_source_id') detection_source_id?: string,
     @Query('crime_status_id') crime_status_id?: string,
     @Query('status_id') status_id?: string,
     @Query('qualification_type') qualification_type?: string,
+    @Query('is_solved') is_solved?: string,
+    @Query('investigator_id') investigator_id?: string,
+    @Query('investigating_organ_id') investigating_organ_id?: string,
+    @Query('crime_gravity') crime_gravity?: string,
     @CurrentUser() currentUser?: JwtAccessPayload,
   ) {
     return this.service.exportExcel(
       {
         search,
         district_id,
+        neighborhood_id,
         crime_id,
         detection_source_id,
         crime_status_id: crime_status_id || status_id,
         qualification_type,
+        is_solved,
+        investigator_id,
+        investigating_organ_id,
+        crime_gravity,
       },
       res,
       currentUser,
     );
+  }
+
+  @Post('import/preview')
+  @Roles(...CRIME_WRITE_ROLES)
+  @UseInterceptors(FileInterceptor('file', EXCEL_UPLOAD_OPTIONS))
+  previewImport(
+    @UploadedFile() file: Express.Multer.File,
+    @CurrentUser() currentUser?: JwtAccessPayload,
+  ) {
+    const buffer = assertValidXlsxBuffer(file);
+    return this.importService.preview(buffer, currentUser);
+  }
+
+  @Post('import/commit')
+  @Roles(...CRIME_WRITE_ROLES)
+  @UseInterceptors(FileInterceptor('file', EXCEL_UPLOAD_OPTIONS))
+  commitImport(
+    @UploadedFile() file: Express.Multer.File,
+    @CurrentUser() currentUser?: JwtAccessPayload,
+  ) {
+    const buffer = assertValidXlsxBuffer(file);
+    return this.importService.commit(buffer, currentUser);
   }
 
   @Get(':id')

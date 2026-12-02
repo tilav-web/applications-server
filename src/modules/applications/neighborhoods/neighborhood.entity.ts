@@ -32,6 +32,13 @@ export class Neighborhood extends BaseEntity {
   tracking_id?: string | null;
 
   @Column({
+    name: 'sector',
+    type: 'int',
+    nullable: true,
+  })
+  sector?: number | null;
+
+  @Column({
     name: 'latitude',
     type: 'double precision',
     nullable: true,

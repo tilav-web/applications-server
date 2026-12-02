@@ -154,6 +154,7 @@ export class NeighborhoodsService implements OnApplicationBootstrap {
     const neighborhood = this.neighborhoodRepo.create({
       name: cleanName,
       district_id: dto.district_id,
+      sector: dto.sector ?? null,
       latitude: dto.latitude ?? null,
       longitude: dto.longitude ?? null,
     });
@@ -261,6 +262,9 @@ export class NeighborhoodsService implements OnApplicationBootstrap {
       neighborhood.district_id = nextDistrictId;
       delete (neighborhood as unknown as Record<string, unknown>).district;
     }
+    if (dto.sector !== undefined) {
+      neighborhood.sector = dto.sector;
+    }
     if (dto.latitude !== undefined) {
       neighborhood.latitude = dto.latitude;
     }
@@ -280,6 +284,12 @@ export class NeighborhoodsService implements OnApplicationBootstrap {
       [
         { table: 'citizens', column: 'neighborhood_id', label: 'fuqaro' },
         { table: 'workplaces', column: 'neighborhood_id', label: 'ish joyi / tashkilot' },
+        {
+          table: 'detected_crimes',
+          column: 'neighborhood_id',
+          label: 'aniqlangan jinoyat',
+          extraWhere: 'is_deleted = false',
+        },
       ],
     );
     await this.neighborhoodRepo.remove(neighborhood);

@@ -33,6 +33,7 @@ interface MockQb {
   andWhere: jest.Mock;
   setParameters: jest.Mock;
   orderBy: jest.Mock;
+  addOrderBy: jest.Mock;
   skip: jest.Mock;
   take: jest.Mock;
   getMany: jest.Mock;
@@ -51,6 +52,7 @@ function createMockQb(overrides?: Partial<MockQb>): MockQb {
     andWhere: jest.fn(),
     setParameters: jest.fn(),
     orderBy: jest.fn(),
+    addOrderBy: jest.fn(),
     skip: jest.fn(),
     take: jest.fn(),
     getMany: jest.fn().mockResolvedValue([]),
@@ -68,6 +70,7 @@ function createMockQb(overrides?: Partial<MockQb>): MockQb {
     'andWhere',
     'setParameters',
     'orderBy',
+    'addOrderBy',
     'skip',
     'take',
   ] as const) {
@@ -296,9 +299,12 @@ describe('DetectedCrimesService', () => {
         ADMIN_USER,
       );
 
-      expect(qb.andWhere).toHaveBeenCalledWith(expect.stringContaining('ILIKE :q'), {
-        q: '%AJ\\_2026\\%%',
-      });
+      expect(qb.andWhere).toHaveBeenCalledWith(
+        expect.stringContaining('ILIKE :q'),
+        expect.objectContaining({
+          q: '%AJ\\_2026\\%%',
+        }),
+      );
       expect(qb.andWhere).toHaveBeenCalledWith('dc.crime_status_id = :cstId', { cstId: 'st-1' });
       expect(res.meta.page).toBe(1);
       expect(res.meta.limit).toBe(100);
@@ -479,6 +485,8 @@ describe('DetectedCrimesService', () => {
         finalCount: 4,
         inProgressCount: 6,
         overdueCount: 2,
+        solvedCount: 0,
+        unsolvedCount: 0,
       });
     });
 
@@ -566,9 +574,12 @@ describe('DetectedCrimesService', () => {
 
       await service.exportExcel({ search: '100%_test' }, res, ADMIN_USER);
 
-      expect(qb.andWhere).toHaveBeenCalledWith(expect.stringContaining('ILIKE :q'), {
-        q: '%100\\%\\_test%',
-      });
+      expect(qb.andWhere).toHaveBeenCalledWith(
+        expect.stringContaining('ILIKE :q'),
+        expect.objectContaining({
+          q: '%100\\%\\_test%',
+        }),
+      );
       const wb = new ExcelJS.Workbook();
       await wb.xlsx.load(Buffer.concat(chunks) as unknown as ExcelJS.Buffer);
       expect(wb.worksheets.map((w) => w.name)).toEqual([
@@ -577,8 +588,8 @@ describe('DetectedCrimesService', () => {
         'Ashyoviy dalillar',
       ]);
       const ws1 = wb.getWorksheet('Aniqlangan jinoyatlar')!;
-      expect(ws1.getRow(2).getCell(4).value).toBe("'=CMD|calc");
-      expect(ws1.getRow(3).getCell(14).value).toEqual({ formula: 'SUM(N2:N2)' });
+      expect(ws1.getRow(2).getCell(8).value).toBe("'=CMD|calc");
+      expect(ws1.getRow(3).getCell(23).value).toEqual({ formula: 'SUM(W2:W2)' });
       expect(end).toHaveBeenCalled();
     });
   });

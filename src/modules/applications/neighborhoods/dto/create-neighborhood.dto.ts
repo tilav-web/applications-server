@@ -22,6 +22,13 @@ export class CreateNeighborhoodDto {
 
   @IsOptional()
   @Type(() => Number)
+  @IsNumber({}, { message: 'Sektor raqam bo‘lishi kerak' })
+  @Min(1)
+  @Max(4)
+  sector?: number | null;
+
+  @IsOptional()
+  @Type(() => Number)
   @IsNumber({}, { message: 'Kenglik (latitude) raqam bo‘lishi kerak' })
   @Min(-90)
   @Max(90)

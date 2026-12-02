@@ -1,3 +1,5 @@
+import * as crypto from 'node:crypto';
+
 import {
   BadRequestException,
   ConflictException,
@@ -11,6 +13,7 @@ import * as ExcelJS from 'exceljs';
 import type { Response } from 'express';
 import { type EntityManager, Repository } from 'typeorm';
 
+import { CrimeGravity } from '../../common/enums/crime-gravity.enum';
 import { Role } from '../../common/enums/role.enum';
 import type { PaginatedResult } from '../../common/interfaces/pagination.interface';
 import type { JwtAccessPayload } from '../../common/types/jwt-payload.interface';
@@ -19,7 +22,12 @@ import {
   getAllowedDistrictIds,
 } from '../../common/utils/district-scope.util';
 import { sanitizeExcelRow } from '../../common/utils/excel-style.util';
-import { escapeLikePattern, isPgUniqueViolation } from '../../common/utils/normalization.util';
+import {
+  escapeLikePattern,
+  isPgUniqueViolation,
+  normalizeApostrophes,
+} from '../../common/utils/normalization.util';
+import { cyrillicToLatinNormalized } from '../../common/utils/uzbek-latin.util';
 import type { SuspectTreeNode } from '../applications/application.entity';
 import { Citizen } from '../applications/citizens/citizen.entity';
 import { District } from '../applications/districts/district.entity';
@@ -35,6 +43,8 @@ import {
   DetectedCrime,
   type DetectedCrimeMeasure,
   DetectedCrimeQualification,
+  type DetectedCrimeStatFlags,
+  type PreviousDecisionNumberEntry,
 } from './entities/detected-crime.entity';
 import {
   DetectedCrimeEvidence,
@@ -47,21 +57,78 @@ import {
   type SuspectCrimeRole,
 } from './entities/detected-crime-suspect.entity';
 
+export function computeFabulaHash(raw?: string | null): string | null {
+  if (!raw || !raw.trim()) return null;
+  const normalized = normalizeApostrophes(cyrillicToLatinNormalized(raw))
+    .toLowerCase()
+    .replace(/[^a-z0-9']+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!normalized) return null;
+  return crypto.createHash('sha256').update(normalized).digest('hex');
+}
+
+export function formatCrimeQualificationLabel(dc: {
+  crime?: { article?: string | null } | null;
+  crime_part?: string | null;
+  crime_band?: string | null;
+  is_attempt_jk25?: boolean | null;
+  mjtk_article?: string | null;
+}): string | null {
+  if (dc.crime?.article) {
+    const parts: string[] = [];
+    if (dc.is_attempt_jk25) {
+      parts.push('JK 25-m.,');
+    }
+    parts.push(dc.crime.article);
+    if (dc.crime_part) parts.push(dc.crime_part);
+    if (dc.crime_band) parts.push(`${dc.crime_band}-band`);
+    return parts.join(' ');
+  }
+  return dc.mjtk_article || null;
+}
+
+const GRAVITY_LABELS: Record<string, string> = {
+  [CrimeGravity.UNCHA_OGIR_BOLMAGAN]: "Uncha og'ir bo'lmagan",
+  [CrimeGravity.ORTA_OGIR]: "O'rta og'ir",
+  [CrimeGravity.OGIR]: "Og'ir",
+  [CrimeGravity.JUDA_OGIR]: "O'ta og'ir",
+};
+
 export interface SaveDetectedCrimeInput {
   case_number?: string | null;
+  external_stat_id?: string | null;
+  account_type?: string | null;
   title: string;
   description?: string | null;
   report_number?: string | null;
   report_date?: string | null;
   kusp_number?: string | null;
   detected_at?: string | null;
+  committed_at?: string | null;
+  committed_time_note?: string | null;
+  registered_at?: string | null;
   qualification_type?: DetectedCrimeQualification;
   crime_id?: string | null;
+  crime_part?: string | null;
+  crime_band?: string | null;
+  is_attempt_jk25?: boolean;
+  crime_gravity?: CrimeGravity | null;
+  crime_category_label?: string | null;
   crime_method_id?: string | null;
   mjtk_article?: string | null;
   detection_source_id?: string | null;
   district_id?: string | null;
+  neighborhood_id?: string | null;
+  sector?: number | null;
+  cyber_district_id?: string | null;
   department_service_id?: string | null;
+  investigating_organ_id?: string | null;
+  investigator_id?: string | null;
+  card_approval_status?: string | null;
+  investigation_result?: string | null;
+  is_solved?: boolean | null;
+  stat_flags?: DetectedCrimeStatFlags | null;
   platform?: string | null;
   channel_or_source_url?: string | null;
   suspect_tree?: SuspectTreeNode[] | null;
@@ -74,6 +141,7 @@ export interface SaveDetectedCrimeInput {
   decision_number?: string | null;
   decision_date?: string | null;
   decision_note?: string | null;
+  detected_by_id?: string | null;
   suspects?: Array<{
     citizen_id: string;
     role_in_crime?: SuspectCrimeRole;
@@ -126,6 +194,18 @@ export class DetectedCrimesService {
     });
   }
 
+  async getOfficersList(): Promise<Array<{ id: string; full_name: string }>> {
+    const users = await this.userRepo.find({
+      order: { last_name: 'ASC', first_name: 'ASC' },
+    });
+    return users
+      .map((u) => ({
+        id: u.id,
+        full_name: [u.last_name, u.first_name].filter(Boolean).join(' ').trim(),
+      }))
+      .filter((u) => u.full_name.length > 0);
+  }
+
   private parseOptionalDate(value: string | null | undefined, label: string): Date | null {
     if (!value) return null;
     const parsed = new Date(value);
@@ -149,11 +229,16 @@ export class DetectedCrimesService {
     params: {
       search?: string;
       district_id?: string;
+      neighborhood_id?: string;
       crime_id?: string;
       detection_source_id?: string;
       crime_status_id?: string;
       status_id?: string;
       qualification_type?: string;
+      is_solved?: string;
+      investigator_id?: string;
+      investigating_organ_id?: string;
+      crime_gravity?: string;
     },
     allowedDistrictIds: string[] | null,
   ): void {
@@ -166,14 +251,36 @@ export class DetectedCrimesService {
     }
 
     if (params.search?.trim()) {
-      const q = `%${escapeLikePattern(params.search.trim())}%`;
+      const cleanQ = normalizeApostrophes(cyrillicToLatinNormalized(params.search.trim()));
+      const q = `%${escapeLikePattern(cleanQ)}%`;
+      const rawQ = `%${escapeLikePattern(params.search.trim())}%`;
       qb.andWhere(
-        '(dc.case_number ILIKE :q OR dc.title ILIKE :q OR dc.description ILIKE :q OR dc.report_number ILIKE :q OR dc.kusp_number ILIKE :q OR dc.platform ILIKE :q OR dc.channel_or_source_url ILIKE :q OR dc.mjtk_article ILIKE :q)',
-        { q },
+        `(
+          dc.case_number ILIKE :q OR
+          dc.external_stat_id ILIKE :q OR
+          dc.decision_number ILIKE :q OR
+          CAST(dc.previous_decision_numbers AS TEXT) ILIKE :q OR
+          dc.title ILIKE :q OR
+          dc.title ILIKE :rawQ OR
+          dc.description ILIKE :q OR
+          dc.description ILIKE :rawQ OR
+          dc.report_number ILIKE :q OR
+          dc.kusp_number ILIKE :q OR
+          dc.platform ILIKE :q OR
+          dc.channel_or_source_url ILIKE :q OR
+          dc.mjtk_article ILIKE :q OR
+          investigator.full_name ILIKE :q OR
+          organ.name ILIKE :q OR
+          neighborhood.name ILIKE :q
+        )`,
+        { q, rawQ },
       );
     }
 
     if (params.district_id) qb.andWhere('dc.district_id = :dId', { dId: params.district_id });
+    if (params.neighborhood_id) {
+      qb.andWhere('dc.neighborhood_id = :nId', { nId: params.neighborhood_id });
+    }
     if (params.crime_id) qb.andWhere('dc.crime_id = :cId', { cId: params.crime_id });
     if (params.detection_source_id) {
       qb.andWhere('dc.detection_source_id = :srcId', { srcId: params.detection_source_id });
@@ -184,6 +291,20 @@ export class DetectedCrimesService {
     }
     if (params.qualification_type) {
       qb.andWhere('dc.qualification_type = :qt', { qt: params.qualification_type });
+    }
+    if (params.is_solved === 'true') {
+      qb.andWhere('dc.is_solved = true');
+    } else if (params.is_solved === 'false') {
+      qb.andWhere('dc.is_solved = false');
+    }
+    if (params.investigator_id) {
+      qb.andWhere('dc.investigator_id = :invId', { invId: params.investigator_id });
+    }
+    if (params.investigating_organ_id) {
+      qb.andWhere('dc.investigating_organ_id = :orgId', { orgId: params.investigating_organ_id });
+    }
+    if (params.crime_gravity) {
+      qb.andWhere('dc.crime_gravity = :cg', { cg: params.crime_gravity });
     }
   }
 
@@ -240,7 +361,7 @@ export class DetectedCrimesService {
         case_number: p.detected_crime.case_number,
         title: p.detected_crime.title,
         qualification_type: p.detected_crime.qualification_type,
-        article: p.detected_crime.crime?.article || p.detected_crime.mjtk_article || null,
+        article: formatCrimeQualificationLabel(p.detected_crime),
         detected_at: p.detected_crime.detected_at,
         role_in_crime: p.role_in_crime,
       })),
@@ -275,7 +396,7 @@ export class DetectedCrimesService {
       case_number: r.detected_crime.case_number,
       title: r.detected_crime.title,
       qualification_type: r.detected_crime.qualification_type,
-      crime_article: r.detected_crime.crime?.article || null,
+      crime_article: formatCrimeQualificationLabel(r.detected_crime),
       mjtk_article: r.detected_crime.mjtk_article || null,
       district_name: r.detected_crime.district?.name || null,
       source_name: r.detected_crime.detection_source?.name || null,
@@ -327,10 +448,13 @@ export class DetectedCrimesService {
     const detectedAt = dto.detected_at
       ? (this.parseOptionalDate(dto.detected_at, 'Aniqlangan sana') as Date)
       : new Date();
+    const committedAt = this.parseOptionalDate(dto.committed_at, 'Sodir etilgan sana');
+    const registeredAt = this.parseOptionalDate(dto.registered_at, "Ro'yxatga olingan sana");
     const reportDate = this.parseOptionalDate(dto.report_date, 'Bildirgi sanasi');
     const decisionDate = this.parseOptionalDate(dto.decision_date, 'Qaror sanasi');
     const estimatedDamage = this.parseOptionalDamage(dto.estimated_damage);
     const isFinal = Boolean(crimeStatusObj?.is_final);
+    const cleanDesc = dto.description?.trim() || null;
 
     let savedId: string;
     try {
@@ -340,19 +464,44 @@ export class DetectedCrimesService {
 
         const entity = txRepo.create({
           case_number: caseNumber,
+          external_stat_id: dto.external_stat_id?.trim() || null,
+          account_type: dto.account_type?.trim() || null,
           title,
-          description: dto.description?.trim() || null,
+          description: cleanDesc,
+          fabula_hash: computeFabulaHash(cleanDesc),
           report_number: dto.report_number?.trim() || null,
           report_date: reportDate,
           kusp_number: dto.kusp_number?.trim() || null,
           detected_at: detectedAt,
+          committed_at: committedAt,
+          committed_time_note: dto.committed_time_note?.trim() || null,
+          registered_at: registeredAt,
           qualification_type: dto.qualification_type || DetectedCrimeQualification.CRIMINAL,
           crime_id: dto.crime_id || null,
+          crime_part: dto.crime_part?.trim() || null,
+          crime_band: dto.crime_band?.trim() || null,
+          is_attempt_jk25: Boolean(dto.is_attempt_jk25),
+          crime_gravity: dto.crime_gravity || null,
+          crime_category_label: dto.crime_category_label?.trim() || null,
           crime_method_id: dto.crime_method_id || null,
           mjtk_article: dto.mjtk_article?.trim() || null,
           detection_source_id: dto.detection_source_id || null,
           district_id: dto.district_id || null,
+          neighborhood_id: dto.neighborhood_id || null,
+          sector: dto.sector ?? null,
+          cyber_district_id: dto.cyber_district_id || null,
           department_service_id: dto.department_service_id || null,
+          investigating_organ_id: dto.investigating_organ_id || null,
+          investigator_id: dto.investigator_id || null,
+          card_approval_status: dto.card_approval_status?.trim() || null,
+          investigation_result: dto.investigation_result?.trim() || null,
+          is_solved:
+            dto.is_solved !== undefined && dto.is_solved !== null
+              ? Boolean(dto.is_solved)
+              : Array.isArray(dto.suspects) && dto.suspects.length > 0
+                ? true
+                : null,
+          stat_flags: dto.stat_flags || {},
           platform: dto.platform?.trim() || null,
           channel_or_source_url: dto.channel_or_source_url?.trim() || null,
           suspect_tree: dto.suspect_tree || [],
@@ -362,12 +511,13 @@ export class DetectedCrimesService {
           crime_status_id: crimeStatusId,
           decision_type_id: dto.decision_type_id || null,
           decision_number: dto.decision_number?.trim() || null,
+          previous_decision_numbers: [],
           decision_date: decisionDate,
           decision_note: dto.decision_note?.trim() || null,
           deadline_at: null,
           sla_days: null,
           closed_at: isFinal ? new Date() : null,
-          detected_by_id: user?.id || null,
+          detected_by_id: dto.detected_by_id || user?.id || null,
           created_by_id: user?.id || null,
           is_deleted: false,
         });
@@ -387,7 +537,7 @@ export class DetectedCrimesService {
     } catch (err) {
       if (isPgUniqueViolation(err)) {
         throw new ConflictException(
-          'Ushbu ichki kod (case_number) bilan aniqlangan jinoyat allaqachon mavjud',
+          'Ushbu ichki kod (case_number) yoki tashqi ID bilan aniqlangan jinoyat allaqachon mavjud',
         );
       }
       throw err;
@@ -465,11 +615,16 @@ export class DetectedCrimesService {
       limit?: number;
       search?: string;
       district_id?: string;
+      neighborhood_id?: string;
       crime_id?: string;
       detection_source_id?: string;
       crime_status_id?: string;
       status_id?: string;
       qualification_type?: string;
+      is_solved?: string;
+      investigator_id?: string;
+      investigating_organ_id?: string;
+      crime_gravity?: string;
     },
     currentUser?: JwtAccessPayload,
   ): Promise<PaginatedResult<DetectedCrime>> {
@@ -480,10 +635,13 @@ export class DetectedCrimesService {
     const qb = this.repo
       .createQueryBuilder('dc')
       .leftJoinAndSelect('dc.district', 'district')
+      .leftJoinAndSelect('dc.neighborhood', 'neighborhood')
       .leftJoinAndSelect('dc.crime', 'crime')
       .leftJoinAndSelect('dc.detection_source', 'source')
       .leftJoinAndSelect('dc.crime_status', 'cst')
       .leftJoinAndSelect('dc.application_status', 'st')
+      .leftJoinAndSelect('dc.investigating_organ', 'organ')
+      .leftJoinAndSelect('dc.investigator', 'investigator')
       .leftJoinAndSelect('dc.suspects', 'suspects')
       .leftJoinAndSelect('suspects.citizen', 'suspect_citizen')
       .where('dc.is_deleted = false');
@@ -491,7 +649,7 @@ export class DetectedCrimesService {
     const allowedDistrictIds = await getAllowedDistrictIds(this.userRepo, currentUser);
     this.applyDetectedCrimeFilters(qb, params, allowedDistrictIds);
 
-    qb.orderBy('dc.detected_at', 'DESC').skip(skip).take(limit);
+    qb.orderBy('dc.detected_at', 'DESC').addOrderBy('dc.created_at', 'DESC').skip(skip).take(limit);
 
     const [items, total] = await qb.getManyAndCount();
     const totalPages = Math.ceil(total / limit) || 1;
@@ -513,17 +671,21 @@ export class DetectedCrimesService {
     const item = await this.repo.findOne({
       where: { id, is_deleted: false },
       relations: {
-        district: true,
+        district: { region: true },
+        neighborhood: true,
+        cyber_district: true,
         crime: true,
         crime_method: true,
         detection_source: true,
         department_service: true,
+        investigating_organ: true,
+        investigator: { investigating_organ: true },
         crime_status: true,
         application_status: true,
         decision_type: true,
         detected_by: true,
         created_by: true,
-        suspects: { citizen: { district: true, workplace: true } },
+        suspects: { citizen: { district: true, neighborhood: true, workplace: true } },
         evidences: { seized_from_citizen: true },
       },
     });
@@ -564,13 +726,18 @@ export class DetectedCrimesService {
 
     // Stale relationlarni tozalash
     delete (item as unknown as Record<string, unknown>).district;
+    delete (item as unknown as Record<string, unknown>).neighborhood;
+    delete (item as unknown as Record<string, unknown>).cyber_district;
     delete (item as unknown as Record<string, unknown>).crime;
     delete (item as unknown as Record<string, unknown>).crime_method;
     delete (item as unknown as Record<string, unknown>).detection_source;
     delete (item as unknown as Record<string, unknown>).department_service;
+    delete (item as unknown as Record<string, unknown>).investigating_organ;
+    delete (item as unknown as Record<string, unknown>).investigator;
     delete (item as unknown as Record<string, unknown>).crime_status;
     delete (item as unknown as Record<string, unknown>).application_status;
     delete (item as unknown as Record<string, unknown>).decision_type;
+    delete (item as unknown as Record<string, unknown>).detected_by;
     delete (item as unknown as Record<string, unknown>).suspects;
     delete (item as unknown as Record<string, unknown>).evidences;
 
@@ -582,7 +749,16 @@ export class DetectedCrimesService {
       item.title = nextTitle;
     }
     if (fields.case_number !== undefined) item.case_number = fields.case_number?.trim() || null;
-    if (fields.description !== undefined) item.description = fields.description?.trim() || null;
+    if (fields.external_stat_id !== undefined) {
+      item.external_stat_id = fields.external_stat_id?.trim() || null;
+    }
+    if (fields.account_type !== undefined) {
+      item.account_type = fields.account_type?.trim() || null;
+    }
+    if (fields.description !== undefined) {
+      item.description = fields.description?.trim() || null;
+      item.fabula_hash = computeFabulaHash(item.description);
+    }
     if (fields.report_number !== undefined)
       item.report_number = fields.report_number?.trim() || null;
     if (fields.report_date !== undefined) {
@@ -592,17 +768,59 @@ export class DetectedCrimesService {
     if (fields.detected_at !== undefined && fields.detected_at) {
       item.detected_at = this.parseOptionalDate(fields.detected_at, 'Aniqlangan sana') as Date;
     }
+    if (fields.committed_at !== undefined) {
+      item.committed_at = this.parseOptionalDate(fields.committed_at, 'Sodir etilgan sana');
+    }
+    if (fields.committed_time_note !== undefined) {
+      item.committed_time_note = fields.committed_time_note?.trim() || null;
+    }
+    if (fields.registered_at !== undefined) {
+      item.registered_at = this.parseOptionalDate(fields.registered_at, "Ro'yxatga olingan sana");
+    }
     if (fields.qualification_type !== undefined)
       item.qualification_type = fields.qualification_type;
     if (fields.crime_id !== undefined) item.crime_id = fields.crime_id || null;
+    if (fields.crime_part !== undefined) item.crime_part = fields.crime_part?.trim() || null;
+    if (fields.crime_band !== undefined) item.crime_band = fields.crime_band?.trim() || null;
+    if (fields.is_attempt_jk25 !== undefined)
+      item.is_attempt_jk25 = Boolean(fields.is_attempt_jk25);
+    if (fields.crime_gravity !== undefined) item.crime_gravity = fields.crime_gravity || null;
+    if (fields.crime_category_label !== undefined) {
+      item.crime_category_label = fields.crime_category_label?.trim() || null;
+    }
     if (fields.crime_method_id !== undefined) item.crime_method_id = fields.crime_method_id || null;
     if (fields.mjtk_article !== undefined) item.mjtk_article = fields.mjtk_article?.trim() || null;
     if (fields.detection_source_id !== undefined) {
       item.detection_source_id = fields.detection_source_id || null;
     }
     if (fields.district_id !== undefined) item.district_id = fields.district_id || null;
+    if (fields.neighborhood_id !== undefined) {
+      item.neighborhood_id = fields.neighborhood_id || null;
+    }
+    if (fields.sector !== undefined) item.sector = fields.sector ?? null;
+    if (fields.cyber_district_id !== undefined) {
+      item.cyber_district_id = fields.cyber_district_id || null;
+    }
     if (fields.department_service_id !== undefined) {
       item.department_service_id = fields.department_service_id || null;
+    }
+    if (fields.investigating_organ_id !== undefined) {
+      item.investigating_organ_id = fields.investigating_organ_id || null;
+    }
+    if (fields.investigator_id !== undefined) {
+      item.investigator_id = fields.investigator_id || null;
+    }
+    if (fields.card_approval_status !== undefined) {
+      item.card_approval_status = fields.card_approval_status?.trim() || null;
+    }
+    if (fields.investigation_result !== undefined) {
+      item.investigation_result = fields.investigation_result?.trim() || null;
+    }
+    if (fields.is_solved !== undefined) {
+      item.is_solved = fields.is_solved === null ? null : Boolean(fields.is_solved);
+    }
+    if (fields.stat_flags !== undefined) {
+      item.stat_flags = fields.stat_flags || {};
     }
     if (fields.platform !== undefined) item.platform = fields.platform?.trim() || null;
     if (fields.channel_or_source_url !== undefined) {
@@ -626,13 +844,31 @@ export class DetectedCrimesService {
     if (fields.decision_type_id !== undefined)
       item.decision_type_id = fields.decision_type_id || null;
     if (fields.decision_number !== undefined) {
-      item.decision_number = fields.decision_number?.trim() || null;
+      const nextDecNum = fields.decision_number?.trim() || null;
+      const prevDecNum = item.decision_number?.trim() || null;
+      if (prevDecNum && nextDecNum && prevDecNum.toLowerCase() !== nextDecNum.toLowerCase()) {
+        const history: PreviousDecisionNumberEntry[] = Array.isArray(item.previous_decision_numbers)
+          ? [...item.previous_decision_numbers]
+          : [];
+        if (!history.some((h) => h.number.toLowerCase() === prevDecNum.toLowerCase())) {
+          history.push({
+            number: prevDecNum,
+            replaced_by: nextDecNum,
+            replaced_at: new Date().toISOString(),
+          });
+        }
+        item.previous_decision_numbers = history;
+      }
+      item.decision_number = nextDecNum;
     }
     if (fields.decision_date !== undefined) {
       item.decision_date = this.parseOptionalDate(fields.decision_date, 'Qaror sanasi');
     }
     if (fields.decision_note !== undefined)
       item.decision_note = fields.decision_note?.trim() || null;
+    if (fields.detected_by_id !== undefined) {
+      item.detected_by_id = fields.detected_by_id || null;
+    }
 
     try {
       await this.repo.manager.transaction(async (manager) => {
@@ -648,7 +884,7 @@ export class DetectedCrimesService {
     } catch (err) {
       if (isPgUniqueViolation(err)) {
         throw new ConflictException(
-          'Ushbu ichki kod (case_number) bilan aniqlangan jinoyat allaqachon mavjud',
+          'Ushbu ichki kod (case_number) yoki tashqi ID bilan aniqlangan jinoyat allaqachon mavjud',
         );
       }
       throw err;
@@ -773,6 +1009,8 @@ export class DetectedCrimesService {
         finalCount: 0,
         inProgressCount: 0,
         overdueCount: 0,
+        solvedCount: 0,
+        unsolvedCount: 0,
       };
     }
 
@@ -798,6 +1036,8 @@ export class DetectedCrimesService {
         `COUNT(dc.id) FILTER (WHERE dc.deadline_at IS NOT NULL AND dc.deadline_at < NOW() AND dc.closed_at IS NULL AND COALESCE(cst.is_final, false) = false)::int`,
         'overdueCount',
       )
+      .addSelect(`COUNT(dc.id) FILTER (WHERE dc.is_solved = true)::int`, 'solvedCount')
+      .addSelect(`COUNT(dc.id) FILTER (WHERE dc.is_solved = false)::int`, 'unsolvedCount')
       .setParameters({
         qCrim: DetectedCrimeQualification.CRIMINAL,
         qAdm: DetectedCrimeQualification.ADMINISTRATIVE,
@@ -809,6 +1049,8 @@ export class DetectedCrimesService {
         preInvCount?: string | number;
         finalCount?: string | number;
         overdueCount?: string | number;
+        solvedCount?: string | number;
+        unsolvedCount?: string | number;
       }>();
 
     const total = Number(raw?.total || 0);
@@ -822,6 +1064,8 @@ export class DetectedCrimesService {
       finalCount,
       inProgressCount: Math.max(0, total - finalCount),
       overdueCount: Number(raw?.overdueCount || 0),
+      solvedCount: Number(raw?.solvedCount || 0),
+      unsolvedCount: Number(raw?.unsolvedCount || 0),
     };
   }
 
@@ -832,6 +1076,7 @@ export class DetectedCrimesService {
     const qb = this.repo
       .createQueryBuilder('dc')
       .leftJoinAndSelect('dc.district', 'district')
+      .leftJoinAndSelect('dc.neighborhood', 'crime_neighborhood')
       .leftJoinAndSelect('dc.suspects', 'suspects')
       .leftJoinAndSelect('suspects.citizen', 'citizen')
       .leftJoinAndSelect('citizen.neighborhood', 'neighborhood')
@@ -945,17 +1190,14 @@ export class DetectedCrimesService {
         entry.totalLoss += dmg;
       }
 
-      // Gumonlanuvchilarning yashash mahallasi bo'yicha xarita nuqtalari
-      const countedNeighborhoods = new Set<string>();
-      for (const s of dc.suspects || []) {
-        const n = s.citizen?.neighborhood;
-        if (!n || countedNeighborhoods.has(n.id)) continue;
-        countedNeighborhoods.add(n.id);
+      // 1-ustuvorlik: Jinoyatning o'z mahallasi (neighborhood_id)
+      if (dc.neighborhood) {
+        const n = dc.neighborhood;
         const existing = neighborhoodMap.get(n.id) || {
           id: n.id,
           name: n.name,
-          district_id: n.district_id || s.citizen?.district_id || dc.district_id || '',
-          district_name: s.citizen?.district?.name || dc.district?.name || null,
+          district_id: n.district_id || dc.district_id || '',
+          district_name: dc.district?.name || null,
           latitude: n.latitude ?? null,
           longitude: n.longitude ?? null,
           count: 0,
@@ -964,6 +1206,27 @@ export class DetectedCrimesService {
         existing.count += 1;
         existing.totalLoss += dmg;
         neighborhoodMap.set(n.id, existing);
+      } else {
+        // 2-ustuvorlik (zaxira): Gumonlanuvchilarning yashash mahallasi
+        const countedNeighborhoods = new Set<string>();
+        for (const s of dc.suspects || []) {
+          const n = s.citizen?.neighborhood;
+          if (!n || countedNeighborhoods.has(n.id)) continue;
+          countedNeighborhoods.add(n.id);
+          const existing = neighborhoodMap.get(n.id) || {
+            id: n.id,
+            name: n.name,
+            district_id: n.district_id || s.citizen?.district_id || dc.district_id || '',
+            district_name: s.citizen?.district?.name || dc.district?.name || null,
+            latitude: n.latitude ?? null,
+            longitude: n.longitude ?? null,
+            count: 0,
+            totalLoss: 0,
+          };
+          existing.count += 1;
+          existing.totalLoss += dmg;
+          neighborhoodMap.set(n.id, existing);
+        }
       }
     }
 
@@ -998,9 +1261,13 @@ export class DetectedCrimesService {
     const qb = this.repo
       .createQueryBuilder('dc')
       .leftJoinAndSelect('dc.district', 'district')
+      .leftJoinAndSelect('dc.neighborhood', 'neighborhood')
       .leftJoinAndSelect('dc.crime', 'crime')
+      .leftJoinAndSelect('dc.crime_method', 'crime_method')
       .leftJoinAndSelect('dc.detection_source', 'source')
       .leftJoinAndSelect('dc.department_service', 'dept')
+      .leftJoinAndSelect('dc.investigating_organ', 'organ')
+      .leftJoinAndSelect('dc.investigator', 'investigator')
       .leftJoinAndSelect('dc.crime_status', 'cst')
       .leftJoinAndSelect('dc.application_status', 'st')
       .leftJoinAndSelect('dc.decision_type', 'decision')
@@ -1016,7 +1283,7 @@ export class DetectedCrimesService {
     const allowedDistrictIds = await getAllowedDistrictIds(this.userRepo, currentUser);
     this.applyDetectedCrimeFilters(qb, params, allowedDistrictIds);
 
-    const items = await qb.orderBy('dc.detected_at', 'DESC').take(2000).getMany();
+    const items = await qb.orderBy('dc.detected_at', 'DESC').take(5000).getMany();
 
     const workbook = new ExcelJS.Workbook();
     workbook.creator = 'E-cyber';
@@ -1109,64 +1376,94 @@ export class DetectedCrimesService {
     ws1.columns = [
       { header: '№', key: 'idx', width: 6 },
       { header: 'Ichki kod', key: 'case_number', width: 16 },
-      { header: 'Aniqlangan sana', key: 'detected_at', width: 14 },
+      { header: 'Stat ID', key: 'stat_id', width: 14 },
+      { header: 'JI / Qaror raqami', key: 'ji_number', width: 18 },
+      { header: 'Avvalgi JI raqamlari', key: 'prev_ji', width: 20 },
+      { header: 'Sodir etilgan sana/soat', key: 'committed_at', width: 20 },
+      { header: 'Aniqlangan / Qo‘zg‘atilgan sana', key: 'detected_at', width: 16 },
       { header: 'Sarlavha', key: 'title', width: 34 },
       { header: 'Malaka (JK/MJTK)', key: 'qualification', width: 18 },
-      { header: 'Modda', key: 'article', width: 22 },
-      { header: 'Hudud (Tuman)', key: 'district', width: 18 },
-      { header: 'Aniqlash usuli', key: 'source', width: 26 },
-      { header: 'Sohaviy xizmat', key: 'dept', width: 22 },
-      { header: 'Platforma / Manzil', key: 'platform', width: 28 },
-      { header: 'Bildirgi / KUSP', key: 'report', width: 22 },
+      { header: 'Modda / Qism / Band', key: 'article', width: 24 },
+      { header: "Og'irlik darajasi", key: 'gravity', width: 18 },
+      { header: 'Tuman', key: 'district', width: 18 },
+      { header: 'Mahalla', key: 'neighborhood', width: 22 },
+      { header: 'Sektor', key: 'sector', width: 10 },
+      { header: 'Tergov organi', key: 'organ', width: 30 },
+      { header: 'Tergovchi / Surishtiruvchi', key: 'investigator', width: 28 },
+      { header: 'Fosh etilganmi', key: 'is_solved', width: 15 },
+      { header: 'Kartochka statusi', key: 'card_status', width: 20 },
+      { header: 'Aniqlash usuli', key: 'source', width: 24 },
+      { header: 'Platforma / Manzil', key: 'platform', width: 26 },
       { header: 'Gumonlanuvchilar', key: 'suspects_count', width: 16 },
       { header: 'Ashyoviy dalillar', key: 'evidences_count', width: 16 },
       { header: 'Zarar / Aylanma (UZS)', key: 'damage', width: 22 },
-      { header: 'Holati', key: 'status', width: 26 },
-      { header: "Ko'rilgan choralar", key: 'measures', width: 36 },
-      { header: 'Yakuniy qaror / Raqami', key: 'decision', width: 28 },
-      { header: 'Fabula', key: 'description', width: 45 },
+      { header: 'Holati', key: 'status', width: 24 },
+      { header: "Ko'rilgan choralar", key: 'measures', width: 34 },
+      { header: 'Fabula', key: 'description', width: 48 },
     ];
     styleHeader(ws1.getRow(1));
-    ws1.autoFilter = { from: 'A1', to: 'R1' };
+    ws1.autoFilter = { from: 'A1', to: 'Z1' };
 
     items.forEach((item, idx) => {
       const measuresStr =
         Array.isArray(item.measures) && item.measures.length > 0
           ? item.measures.map((m) => `${m.title}${m.date ? ` (${m.date})` : ''}`).join('; ')
           : '—';
-      const decisionStr = item.decision_type?.name
-        ? `${item.decision_type.name}${item.decision_number ? ` (№ ${item.decision_number})` : ''}`
-        : item.decision_number
-          ? `№ ${item.decision_number}`
+      const prevJiStr =
+        Array.isArray(item.previous_decision_numbers) && item.previous_decision_numbers.length > 0
+          ? item.previous_decision_numbers.map((p) => p.number).join(', ')
           : '—';
+      const committedDateStr = item.committed_at
+        ? new Date(item.committed_at).toISOString().slice(0, 10)
+        : '';
+      const committedStr =
+        [committedDateStr, item.committed_time_note].filter(Boolean).join(' ') || '—';
+      const invStr = item.investigator
+        ? [item.investigator.position, item.investigator.full_name].filter(Boolean).join(' ')
+        : '—';
+      const gravityStr = item.crime_gravity
+        ? GRAVITY_LABELS[item.crime_gravity] || item.crime_gravity
+        : item.crime?.gravity
+          ? GRAVITY_LABELS[item.crime.gravity] || item.crime.gravity
+          : '—';
+      const solvedStr = item.is_solved === true ? 'Ha' : item.is_solved === false ? "Yo'q" : '—';
 
       const row = ws1.addRow(
         sanitizeExcelRow({
           idx: idx + 1,
           case_number: item.case_number || '—',
+          stat_id: item.external_stat_id || '—',
+          ji_number: item.decision_number || '—',
+          prev_ji: prevJiStr,
+          committed_at: committedStr,
           detected_at: item.detected_at
             ? new Date(item.detected_at).toISOString().slice(0, 10)
             : '—',
           title: item.title,
           qualification: qualMap[item.qualification_type] || item.qualification_type,
-          article: item.crime?.article || item.mjtk_article || '—',
+          article: formatCrimeQualificationLabel(item) || '—',
+          gravity: gravityStr,
           district: item.district?.name || '—',
+          neighborhood: item.neighborhood?.name || '—',
+          sector: item.sector ?? item.neighborhood?.sector ?? '—',
+          organ: item.investigating_organ?.name || '—',
+          investigator: invStr,
+          is_solved: solvedStr,
+          card_status: item.card_approval_status || '—',
           source: item.detection_source?.name || '—',
-          dept: item.department_service?.short_name || item.department_service?.name || '—',
           platform: [item.platform, item.channel_or_source_url].filter(Boolean).join(' — ') || '—',
-          report: [item.report_number, item.kusp_number].filter(Boolean).join(' / ') || '—',
           suspects_count: item.suspects?.length || 0,
           evidences_count: item.evidences?.length || 0,
           damage: Number(item.estimated_damage) || 0,
           status: item.crime_status?.name || item.application_status?.name || 'Fosh etildi',
           measures: measuresStr,
-          decision: decisionStr,
           description: item.description || '—',
         }),
       );
       styleData(row);
       row.getCell('case_number').numFmt = '@';
-      row.getCell('report').numFmt = '@';
+      row.getCell('stat_id').numFmt = '@';
+      row.getCell('ji_number').numFmt = '@';
       row.getCell('suspects_count').alignment = { horizontal: 'center', vertical: 'middle' };
       row.getCell('evidences_count').alignment = { horizontal: 'center', vertical: 'middle' };
       row.getCell('damage').numFmt = '#,##0.00';
@@ -1176,13 +1473,13 @@ export class DetectedCrimesService {
     const lastRow1 = ws1.rowCount;
     if (lastRow1 >= 2) {
       const totalRow = ws1.addRow({
-        report: 'JAMI:',
-        suspects_count: { formula: `SUM(L2:L${lastRow1})` },
-        evidences_count: { formula: `SUM(M2:M${lastRow1})` },
-        damage: { formula: `SUM(N2:N${lastRow1})` },
+        platform: 'JAMI:',
+        suspects_count: { formula: `SUM(U2:U${lastRow1})` },
+        evidences_count: { formula: `SUM(V2:V${lastRow1})` },
+        damage: { formula: `SUM(W2:W${lastRow1})` },
       });
       styleTotal(totalRow);
-      totalRow.getCell('report').alignment = { horizontal: 'right', vertical: 'middle' };
+      totalRow.getCell('platform').alignment = { horizontal: 'right', vertical: 'middle' };
       totalRow.getCell('suspects_count').alignment = { horizontal: 'center', vertical: 'middle' };
       totalRow.getCell('evidences_count').alignment = { horizontal: 'center', vertical: 'middle' };
       totalRow.getCell('damage').numFmt = '#,##0.00';
@@ -1196,6 +1493,7 @@ export class DetectedCrimesService {
     ws2.columns = [
       { header: '№', key: 'idx', width: 6 },
       { header: 'Ish kodi', key: 'case_number', width: 16 },
+      { header: 'JI raqami', key: 'ji_number', width: 16 },
       { header: 'F.I.O.', key: 'name', width: 28 },
       { header: 'Pasport', key: 'passport', width: 16 },
       { header: 'Telefon', key: 'phone', width: 18 },
@@ -1208,7 +1506,7 @@ export class DetectedCrimesService {
       { header: 'Izoh', key: 'notes', width: 32 },
     ];
     styleHeader(ws2.getRow(1));
-    ws2.autoFilter = { from: 'A1', to: 'L1' };
+    ws2.autoFilter = { from: 'A1', to: 'M1' };
 
     let sIdx = 0;
     for (const item of items) {
@@ -1222,6 +1520,7 @@ export class DetectedCrimesService {
           sanitizeExcelRow({
             idx: sIdx,
             case_number: item.case_number || '—',
+            ji_number: item.decision_number || '—',
             name: fullName,
             passport: s.citizen?.passport || '—',
             phone: s.citizen?.phone_number || '—',
@@ -1236,6 +1535,7 @@ export class DetectedCrimesService {
         );
         styleData(row);
         row.getCell('case_number').numFmt = '@';
+        row.getCell('ji_number').numFmt = '@';
         row.getCell('passport').numFmt = '@';
         row.getCell('phone').numFmt = '@';
       }
@@ -1248,6 +1548,7 @@ export class DetectedCrimesService {
     ws3.columns = [
       { header: '№', key: 'idx', width: 6 },
       { header: 'Ish kodi', key: 'case_number', width: 16 },
+      { header: 'JI raqami', key: 'ji_number', width: 16 },
       { header: 'Dalil turi', key: 'type', width: 24 },
       { header: 'Nomi', key: 'title', width: 30 },
       { header: 'IMEI / Identifikator', key: 'identifier', width: 26 },
@@ -1255,7 +1556,7 @@ export class DetectedCrimesService {
       { header: 'Izoh', key: 'notes', width: 32 },
     ];
     styleHeader(ws3.getRow(1));
-    ws3.autoFilter = { from: 'A1', to: 'G1' };
+    ws3.autoFilter = { from: 'A1', to: 'H1' };
 
     let eIdx = 0;
     for (const item of items) {
@@ -1265,6 +1566,7 @@ export class DetectedCrimesService {
           sanitizeExcelRow({
             idx: eIdx,
             case_number: item.case_number || '—',
+            ji_number: item.decision_number || '—',
             type: evidenceTypeMap[ev.evidence_type] || ev.evidence_type,
             title: ev.title,
             identifier: ev.identifier_value || '—',
@@ -1274,6 +1576,7 @@ export class DetectedCrimesService {
         );
         styleData(row);
         row.getCell('case_number').numFmt = '@';
+        row.getCell('ji_number').numFmt = '@';
         row.getCell('identifier').numFmt = '@';
       }
     }
