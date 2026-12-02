@@ -1362,12 +1362,16 @@ export class DetectedCrimesImportService {
     for (let r = headerRowNumber + 1; r <= maxRow; r++) {
       const row = ws.getRow(r);
       const linkCodeRaw = getStr(row, 'link_code');
-      if (linkCodeRaw?.toUpperCase() === DC_IMPORT_SAMPLE_ROW_MARKER) {
+      const rawStatId = getStr(row, 'external_stat_id');
+      const jiRaw = getStr(row, 'ji_number');
+      if (
+        linkCodeRaw?.toUpperCase() === DC_IMPORT_SAMPLE_ROW_MARKER ||
+        rawStatId?.toUpperCase() === DC_IMPORT_SAMPLE_ROW_MARKER ||
+        jiRaw?.toUpperCase() === DC_IMPORT_SAMPLE_ROW_MARKER
+      ) {
         continue;
       }
 
-      const rawStatId = getStr(row, 'external_stat_id');
-      const jiRaw = getStr(row, 'ji_number');
       const descRaw = getStr(row, 'description');
       const crimeRaw = getStr(row, 'crime_article');
       const districtRaw = getStr(row, 'district');

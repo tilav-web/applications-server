@@ -666,7 +666,7 @@ describe('DetectedCrimesImportService (1-Shakl / tahliliy_hisobot & Bulk JI Upda
 
     const r3 = mainWs.getRow(3);
     r3.getCell(colIdxByHeader.get("Bog'lash kodi (№)")!).value = '1';
-    r3.getCell(colIdxByHeader.get('id (Stat ID)')!).value = '7770001';
+    r3.getCell(colIdxByHeader.get('id')!).value = '7770001';
     r3.getCell(colIdxByHeader.get('JI raqami')!).value = '26102202/2026-00555';
     r3.getCell(colIdxByHeader.get('JK moddasi *')!).value = '168-modda — Firibgarlik';
     r3.getCell(colIdxByHeader.get('Qismi')!).value = '3';
@@ -768,5 +768,66 @@ describe('DetectedCrimesImportService (1-Shakl / tahliliy_hisobot & Bulk JI Upda
     expect(storedEvidences).toHaveLength(1);
     expect(storedCards).toHaveLength(1);
     expect(storedCards[0].card_number).toBe('9860111122223333');
+  }, 20000);
+
+  it('supports direct 1:1 Ctrl+C -> Ctrl+V of A6:AJ25 from real tahliliy_hisobot (11).xlsx into A3 of template + AK.. continuing columns', async () => {
+    const samplePath = path.resolve(__dirname, '../../../../tahliliy_hisobot (11).xlsx');
+    if (!fs.existsSync(samplePath)) return;
+
+    const srcWb = new ExcelJS.Workbook();
+    await srcWb.xlsx.readFile(samplePath);
+    const srcWs = srcWb.worksheets[0];
+
+    const tplWb = await templateService.generateTemplateWorkbook(ADMIN_USER);
+    const tplMainWs = tplWb.getWorksheet(DC_SHEET_NAMES.CRIMES)!;
+
+    // A6:AJ25 (20 ta qator, 1..36 ustun) ni aynan katak-ma-katak A3:AJ22 ga ko'chiramiz (Ctrl+C -> Ctrl+V)
+    for (let srcRowNum = 6; srcRowNum <= 25; srcRowNum++) {
+      const targetRowNum = srcRowNum - 3; // 6 -> 3, 25 -> 22
+      const srcRow = srcWs.getRow(srcRowNum);
+      const dstRow = tplMainWs.getRow(targetRowNum);
+      for (let col = 1; col <= 36; col++) {
+        dstRow.getCell(col).value = srcRow.getCell(col).value;
+      }
+      dstRow.commit();
+    }
+
+    // 1-ko'chirilgan qatorning davomiga (AL=38, AN=40, AR=44, AZ=52) qo'shimcha ma'lumot yozamiz
+    const firstPastedRow = tplMainWs.getRow(3);
+    const rawIdVal = firstPastedRow.getCell(1).value;
+    const firstStatId =
+      typeof rawIdVal === 'number' || typeof rawIdVal === 'string' ? String(rawIdVal).trim() : '';
+    firstPastedRow.getCell(38).value = 'Zararli APK ilova yuborish'; // AL: Jinoyat usuli
+    firstPastedRow.getCell(40).value = 7980000; // AN: Taxminiy zarar
+    firstPastedRow.getCell(44).value = "Eshmatov Dilshod Rustam o'g'li"; // AR: Gumonlanuvchi FISH
+    firstPastedRow.getCell(52).value = '8600999988887777'; // AZ: Firibgar kartasi
+    firstPastedRow.commit();
+
+    // 3-sahifada ham A ustundagi Stat ID orqali qo'shimcha iz bog'laymiz
+    const clueWs = tplWb.getWorksheet(DC_SHEET_NAMES.CLUES)!;
+    const clueRow = clueWs.getRow(3);
+    clueRow.getCell(1).value = firstStatId;
+    clueRow.getCell(2).value = 'Telegram username';
+    clueRow.getCell(3).value = '@copy_paste_test';
+    clueRow.commit();
+
+    const pastedBuf = Buffer.from(await tplWb.xlsx.writeBuffer());
+    const preview = await importService.preview(pastedBuf, ADMIN_USER);
+    expect(preview.totalRows).toBe(20);
+    expect(preview.newCount).toBe(20);
+    expect(preview.errorCount).toBe(0);
+    expect(preview.orphanErrorsCount).toBe(0);
+    expect(preview.rows[0].externalStatId).toBe(firstStatId);
+    expect(preview.rows[0].suspectsCount).toBe(1);
+    expect(preview.rows[0].cluesCount).toBe(2);
+
+    const commit = await importService.commit(pastedBuf, ADMIN_USER);
+    expect(commit.createdCount).toBe(20);
+    expect(commit.failedCount).toBe(0);
+    expect(commit.linkedSuspectsCount).toBe(1);
+    expect(commit.linkedCluesCount).toBe(2);
+    expect(storedCrimes[0].crime_method_id).toBe('cm-apk');
+    expect(storedCrimes[0].estimated_damage).toBe(7980000);
+    expect(storedCards[0].card_number).toBe('8600999988887777');
   }, 20000);
 });

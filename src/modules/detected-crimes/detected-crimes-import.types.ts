@@ -132,124 +132,111 @@ export const DC_EVIDENCE_TYPE_LABELS: Record<EvidenceType, string> = {
 };
 
 /**
- * 1-sahifa: Aniqlangan jinoyatlar (1-Shakl ustunlari + Davomidan qo'shiladigan tezkor ustunlar)
+ * 1-sahifa: Aniqlangan jinoyatlar
+ * MUHIM: A dan AJ gacha (1..36-ustunlar) rasmiy 1-Shakl (tahliliy_hisobot.xlsx) bilan
+ * 100% ustun-ma-ustun bir xil tartibda joylashtirilgan! Xodim tahliliy_hisobot.xlsx dagi
+ * A6:AJ... qatorlarni shunchaki Ctrl+C qilib shablonning A3 katagiga Ctrl+V qilishi mumkin!
+ * AK (37-ustun) dan boshlab esa davomidan qo'shiladigan tezkor va kiber ustunlar boshlanadi.
  */
 export const DC_MAIN_IMPORT_COLUMNS: DcImportColumnDef[] = [
   // =========================================================================
-  // 1-BLOK: Bog'lash va 1-Shakl identifikatorlari
+  // A..AJ (1..36-USTUNLAR): 1-Shakl (tahliliy_hisobot.xlsx) bilan 1:1 mos ketma-ketlik
   // =========================================================================
   {
-    key: 'link_code',
-    header: "Bog'lash kodi (№)",
-    width: 16,
+    key: 'external_stat_id', // 1 [A]
+    header: 'id',
+    width: 14,
     group: 'stat_core',
     isTextFormat: true,
     sampleValue: DC_IMPORT_SAMPLE_ROW_MARKER,
   },
   {
-    key: 'external_stat_id',
-    header: 'id (Stat ID)',
-    width: 16,
-    group: 'stat_core',
-    isTextFormat: true,
-    sampleValue: '5877663',
-  },
-  {
-    key: 'account_type',
+    key: 'account_type', // 2 [B]
     header: 'Hisob',
-    width: 14,
+    width: 12,
     group: 'stat_core',
     sampleValue: 'Asosiy',
   },
   {
-    key: 'ji_number',
+    key: 'ji_number', // 3 [C]
     header: 'JI raqami',
-    width: 24,
+    width: 22,
     group: 'stat_core',
     isTextFormat: true,
     sampleValue: '26102202/2026-00001',
   },
-
-  // =========================================================================
-  // 2-BLOK: Malakalash va Sanalar (1-Shakl mos ustunlari)
-  // =========================================================================
   {
-    key: 'jk25',
+    key: 'jk25', // 4 [D]
     header: 'JK 25 m.',
-    width: 13,
+    width: 11,
     group: 'qualification',
     dropdownKey: 'yes_no',
-    sampleValue: DC_YES_NO_LABELS.no,
+    sampleValue: '',
   },
   {
-    key: 'crime_article',
+    key: 'crime_article', // 5 [E]
     header: 'JK moddasi *',
-    width: 26,
+    width: 24,
     group: 'qualification',
     required: true,
     dropdownKey: 'crimes',
   },
   {
-    key: 'crime_part',
+    key: 'crime_part', // 6 [F]
     header: 'Qismi',
-    width: 12,
+    width: 11,
     group: 'qualification',
     isTextFormat: true,
-    sampleValue: '3',
+    sampleValue: '3-qismi',
   },
   {
-    key: 'crime_band',
+    key: 'crime_band', // 7 [G]
     header: 'Bandi',
-    width: 12,
+    width: 11,
     group: 'qualification',
     isTextFormat: true,
     sampleValue: 'g',
   },
   {
-    key: 'committed_at',
+    key: 'committed_at', // 8 [H]
     header: 'Sodir etilgan vaqti',
-    width: 19,
-    group: 'stat_core',
-    isTextFormat: true,
-    sampleValue: '2026-11-20',
-  },
-  {
-    key: 'committed_time_note',
-    header: 'Sodir etilgan soati',
     width: 18,
     group: 'stat_core',
     isTextFormat: true,
-    sampleValue: '14:30',
+    sampleValue: '20.11.2026',
   },
   {
-    key: 'decision_type',
+    key: 'decision_type', // 9 [I]
     header: "Qo'zg'atish yoki rad etish (b/v)",
     width: 28,
     group: 'qualification',
     dropdownKey: 'decision_types',
   },
   {
-    key: 'decision_date',
+    key: 'decision_date', // 10 [J]
     header: "Qo'zg'atilgan vaqti",
-    width: 18,
+    width: 17,
     group: 'stat_core',
     isTextFormat: true,
-    sampleValue: '2026-11-25',
+    sampleValue: '25.11.2026',
   },
   {
-    key: 'registered_at',
+    key: 'registered_at', // 11 [K]
     header: "Ro'yxatga olingan sana",
-    width: 21,
+    width: 20,
     group: 'stat_core',
     isTextFormat: true,
-    sampleValue: '2026-11-25 18:10:00',
+    sampleValue: '25.11.2026 18:10:00',
   },
-
-  // =========================================================================
-  // 3-BLOK: Hudud, Organ va Tergovchi (1-Shakl mos ustunlari)
-  // =========================================================================
   {
-    key: 'district',
+    key: 'region', // 12 [L]
+    header: 'Viloyat',
+    width: 20,
+    group: 'location_organ',
+    sampleValue: 'Qashqadaryo viloyati',
+  },
+  {
+    key: 'district', // 13 [M]
     header: 'Tuman *',
     width: 22,
     group: 'location_organ',
@@ -257,74 +244,58 @@ export const DC_MAIN_IMPORT_COLUMNS: DcImportColumnDef[] = [
     dropdownKey: 'districts',
   },
   {
-    key: 'neighborhood',
+    key: 'neighborhood', // 14 [N]
     header: 'Maxalla',
-    width: 30,
+    width: 28,
     group: 'location_organ',
     dropdownKey: 'neighborhoods',
   },
   {
-    key: 'sector',
-    header: 'Sektor',
-    width: 11,
-    group: 'location_organ',
-    dropdownKey: 'sectors',
-    sampleValue: '1',
-  },
-  {
-    key: 'card_approval_status',
+    key: 'card_approval_status', // 15 [O]
     header: 'Kartochka statusi',
-    width: 19,
+    width: 18,
     group: 'stat_core',
     dropdownKey: 'card_statuses',
     sampleValue: 'Tasdiqlangan',
   },
   {
-    key: 'investigation_result',
+    key: 'investigation_result', // 16 [P]
     header: 'Tergov natijasi',
-    width: 24,
+    width: 22,
     group: 'stat_core',
     sampleValue: '',
   },
   {
-    key: 'crime_gravity',
+    key: 'crime_gravity', // 17 [Q]
     header: 'Tavsifi',
-    width: 24,
+    width: 22,
     group: 'qualification',
     dropdownKey: 'crime_gravities',
     sampleValue: DC_GRAVITY_LABELS[CrimeGravity.OGIR],
   },
   {
-    key: 'crime_category_label',
+    key: 'crime_category_label', // 18 [R]
     header: 'Tasnifi',
     width: 22,
     group: 'qualification',
     sampleValue: 'Axborot texnologiyalari',
   },
   {
-    key: 'investigating_organ',
+    key: 'investigating_organ', // 19 [S]
     header: 'Organ',
     width: 30,
     group: 'location_organ',
     dropdownKey: 'investigating_organs',
   },
   {
-    key: 'investigator',
+    key: 'investigator', // 20 [T]
     header: 'Kimning ish yurituvida FISH',
     width: 32,
     group: 'location_organ',
     dropdownKey: 'investigators',
   },
   {
-    key: 'is_solved',
-    header: 'Jinoyat fosh etilganmi',
-    width: 18,
-    group: 'stat_core',
-    dropdownKey: 'yes_no',
-    sampleValue: DC_YES_NO_LABELS.yes,
-  },
-  {
-    key: 'description',
+    key: 'description', // 21 [U]
     header: 'Jinoyat matni *',
     width: 48,
     group: 'notes',
@@ -333,116 +304,155 @@ export const DC_MAIN_IMPORT_COLUMNS: DcImportColumnDef[] = [
       "Noma'lum shaxs Telegram orqali zararli APK fayl yuborib, fuqaro plastik kartasidan pul mablag'larini yechib olgan.",
   },
   {
-    key: 'cyber_district',
+    key: 'sector', // 22 [V]
+    header: 'Sektor',
+    width: 10,
+    group: 'location_organ',
+    dropdownKey: 'sectors',
+    sampleValue: '1',
+  },
+  {
+    key: 'in_mahalla', // 23 [W]
+    header: 'Mahalla hududida',
+    width: 14,
+    group: 'stat_core',
+    sampleValue: '',
+  },
+  {
+    key: 'public_place', // 24 [X]
+    header: 'Jamoat joyi',
+    width: 13,
+    group: 'stat_core',
+    sampleValue: '',
+  },
+  {
+    key: 'special', // 25 [Y]
+    header: 'Maxsus',
+    width: 11,
+    group: 'stat_core',
+    sampleValue: '',
+  },
+  {
+    key: 'nat_guard_type', // 26 [Z]
+    header: 'Milliy gvardiya hudud turi',
+    width: 18,
+    group: 'stat_core',
+    sampleValue: '',
+  },
+  {
+    key: 'nat_guard_name', // 27 [AA]
+    header: 'Milliy gvardiya hudud nomi',
+    width: 18,
+    group: 'stat_core',
+    sampleValue: '',
+  },
+  {
+    key: 'special_object_jiem', // 28 [AB]
+    header: 'Maxsus obyekt yoki JIEM hududida',
+    width: 20,
+    group: 'stat_core',
+    sampleValue: '',
+  },
+  {
+    key: 'iib_flag', // 29 [AC]
+    header: 'IIB',
+    width: 10,
+    group: 'stat_core',
+    sampleValue: '1',
+  },
+  {
+    key: 'is_cyber', // 30 [AD]
+    header: 'Kiber',
+    width: 10,
+    group: 'stat_core',
+    sampleValue: '1',
+  },
+  {
+    key: 'market_area', // 31 [AE]
+    header: 'Bozor hududi',
+    width: 14,
+    group: 'stat_core',
+    sampleValue: '',
+  },
+  {
+    key: 'cyber_district', // 32 [AF]
     header: 'Kiber jinoyat tumani',
-    width: 22,
+    width: 20,
     group: 'location_organ',
     dropdownKey: 'districts',
   },
+  {
+    key: 'iio_flag', // 33 [AG]
+    header: 'IIO',
+    width: 10,
+    group: 'stat_core',
+    sampleValue: '1',
+  },
+  {
+    key: 'rejected_organ', // 34 [AH]
+    header: "Qo'zg'atishni rad qilgan organ",
+    width: 20,
+    group: 'stat_core',
+    sampleValue: '',
+  },
+  {
+    key: 'committed_time_note', // 35 [AI]
+    header: 'Sodir etilgan soati',
+    width: 16,
+    group: 'stat_core',
+    isTextFormat: true,
+    sampleValue: '14:30',
+  },
+  {
+    key: 'is_solved', // 36 [AJ]
+    header: 'Jinoyat fosh etilganmi',
+    width: 18,
+    group: 'stat_core',
+    dropdownKey: 'yes_no',
+    sampleValue: DC_YES_NO_LABELS.yes,
+  },
 
   // =========================================================================
-  // 4-BLOK (DAVOMIDAN QO'SHILADIGAN USTUNLAR): Tezkor, Kiber va Ichki rekvizitlar
-  // Xodim ushbu ustunlarni 1-sahifa davomida yoki tahliliy_hisobot.xlsx oxiriga qo'shib to'ldirishi mumkin
+  // AK..BM (37-USTUNDAN BOSHLAB): DAVOMIDAN QO'SHILADIGAN TEZKOR VA KIBER USTUNLAR
   // =========================================================================
   {
-    key: 'title',
-    header: 'Qisqacha mazmuni (Sarlavha)',
-    width: 30,
-    group: 'operational',
-    sampleValue: '',
-  },
-  {
-    key: 'case_number',
-    header: 'Ichki ish raqami (AJ-...)',
-    width: 20,
-    group: 'operational',
-    isTextFormat: true,
-    sampleValue: '',
-  },
-  {
-    key: 'detected_at',
-    header: 'Aniqlangan sana',
+    key: 'link_code', // 37 [AK]
+    header: "Bog'lash kodi (№)",
     width: 16,
     group: 'operational',
     isTextFormat: true,
-    sampleValue: '2026-11-25',
+    sampleValue: DC_IMPORT_SAMPLE_ROW_MARKER,
   },
   {
-    key: 'qualification_type',
-    header: 'Malakalash turi (Enum)',
-    width: 22,
-    group: 'operational',
-    dropdownKey: 'qualification_types',
-    sampleValue: DC_QUALIFICATION_LABELS[DetectedCrimeQualification.CRIMINAL],
-  },
-  {
-    key: 'mjtk_article',
-    header: 'MJTK moddasi',
-    width: 18,
-    group: 'operational',
-    sampleValue: '',
-  },
-  {
-    key: 'crime_method',
+    key: 'crime_method', // 38 [AL]
     header: 'Jinoyat sodir etish usuli',
     width: 34,
     group: 'operational',
     dropdownKey: 'crime_methods',
   },
   {
-    key: 'detection_source',
+    key: 'detection_source', // 39 [AM]
     header: 'Aniqlash manbasi',
     width: 26,
     group: 'operational',
     dropdownKey: 'detection_sources',
   },
   {
-    key: 'department_service',
-    header: 'Sohaviy xizmat',
-    width: 24,
+    key: 'estimated_damage', // 40 [AN]
+    header: 'Taxminiy zarar summasi (UZS)',
+    width: 22,
     group: 'operational',
-    dropdownKey: 'department_services',
+    sampleValue: 8500000,
   },
   {
-    key: 'crime_status',
-    header: 'Holat statusi',
-    width: 24,
-    group: 'operational',
-    dropdownKey: 'crime_statuses',
-  },
-  {
-    key: 'report_number',
-    header: 'Bildirgi (Raport) №',
-    width: 20,
-    group: 'operational',
-    isTextFormat: true,
-    sampleValue: '',
-  },
-  {
-    key: 'report_date',
-    header: 'Bildirgi sanasi',
-    width: 16,
-    group: 'operational',
-    isTextFormat: true,
-    sampleValue: '',
-  },
-  {
-    key: 'kusp_number',
-    header: 'Shakl-1 / KUSP №',
-    width: 20,
-    group: 'operational',
-    isTextFormat: true,
-    sampleValue: '',
-  },
-  {
-    key: 'platform',
+    key: 'platform', // 41 [AO]
     header: 'Platforma / Tarmoq',
     width: 20,
     group: 'operational',
     sampleValue: 'Telegram',
   },
   {
-    key: 'channel_or_source_url',
+    key: 'channel_or_source_url', // 42 [AP]
     header: 'Kanal / Bot / Havola (URL)',
     width: 30,
     group: 'operational',
@@ -450,54 +460,21 @@ export const DC_MAIN_IMPORT_COLUMNS: DcImportColumnDef[] = [
     sampleValue: 'https://t.me/example_bot',
   },
   {
-    key: 'estimated_damage',
-    header: 'Taxminiy zarar summasi (UZS)',
-    width: 22,
-    group: 'operational',
-    sampleValue: 8500000,
-  },
-  {
-    key: 'sla_days',
-    header: 'Nazorat muddati (SLA kun)',
-    width: 20,
-    group: 'operational',
-    sampleValue: 10,
-  },
-  {
-    key: 'detected_by',
-    header: 'Aniqlagan xodim (F.I.SH)',
-    width: 28,
-    group: 'operational',
-    dropdownKey: 'officers',
-  },
-  {
-    key: 'officer_notes',
+    key: 'officer_notes', // 43 [AQ]
     header: 'Xodim izohi (Tezkor qaydlar)',
     width: 34,
     group: 'notes',
     sampleValue: '',
   },
   {
-    key: 'decision_note',
-    header: "Qaror bo'yicha izoh",
-    width: 28,
-    group: 'notes',
-    sampleValue: '',
-  },
-
-  // =========================================================================
-  // 5-BLOK (DAVOMIDAN QO'SHILADIGAN): Asosiy gumonlanuvchi va firibgar izi (1-sahifa ichida)
-  // Bir nechta bo'lsa 2- va 3-sahifalarga yoziladi
-  // =========================================================================
-  {
-    key: 'suspect_full_name',
+    key: 'suspect_full_name', // 44 [AR]
     header: 'Gumonlanuvchi (F.I.SH)',
     width: 30,
     group: 'suspect',
     sampleValue: "Karimov Jasur Anvar o'g'li",
   },
   {
-    key: 'suspect_phone',
+    key: 'suspect_phone', // 45 [AS]
     header: 'Gumonlanuvchi telefoni',
     width: 20,
     group: 'suspect',
@@ -505,7 +482,7 @@ export const DC_MAIN_IMPORT_COLUMNS: DcImportColumnDef[] = [
     sampleValue: '+998901234567',
   },
   {
-    key: 'suspect_passport',
+    key: 'suspect_passport', // 46 [AT]
     header: 'Gumonlanuvchi pasporti',
     width: 19,
     group: 'suspect',
@@ -513,7 +490,7 @@ export const DC_MAIN_IMPORT_COLUMNS: DcImportColumnDef[] = [
     sampleValue: 'AD1234567',
   },
   {
-    key: 'suspect_pinfl',
+    key: 'suspect_pinfl', // 47 [AU]
     header: 'Gumonlanuvchi JSHSHIR',
     width: 19,
     group: 'suspect',
@@ -521,7 +498,7 @@ export const DC_MAIN_IMPORT_COLUMNS: DcImportColumnDef[] = [
     sampleValue: '31506981234567',
   },
   {
-    key: 'suspect_birth_date',
+    key: 'suspect_birth_date', // 48 [AV]
     header: "Gumonlanuvchi tug'ilgan sanasi",
     width: 18,
     group: 'suspect',
@@ -529,7 +506,7 @@ export const DC_MAIN_IMPORT_COLUMNS: DcImportColumnDef[] = [
     sampleValue: '1998-06-15',
   },
   {
-    key: 'suspect_gender',
+    key: 'suspect_gender', // 49 [AW]
     header: 'Gumonlanuvchi jinsi',
     width: 16,
     group: 'suspect',
@@ -537,7 +514,7 @@ export const DC_MAIN_IMPORT_COLUMNS: DcImportColumnDef[] = [
     sampleValue: DC_GENDER_LABELS.male,
   },
   {
-    key: 'suspect_role',
+    key: 'suspect_role', // 50 [AX]
     header: 'Jinoyatdagi roli',
     width: 22,
     group: 'suspect',
@@ -545,7 +522,7 @@ export const DC_MAIN_IMPORT_COLUMNS: DcImportColumnDef[] = [
     sampleValue: DC_SUSPECT_ROLE_LABELS.IJROCHI,
   },
   {
-    key: 'suspect_detention',
+    key: 'suspect_detention', // 51 [AY]
     header: 'Ehtiyot chorasi / Holati',
     width: 24,
     group: 'suspect',
@@ -553,12 +530,109 @@ export const DC_MAIN_IMPORT_COLUMNS: DcImportColumnDef[] = [
     sampleValue: DC_DETENTION_STATUS_LABELS.USHLANGAN,
   },
   {
-    key: 'suspect_clue_value',
+    key: 'suspect_clue_value', // 52 [AZ]
     header: 'Asosiy firibgar kartasi / Raqamli iz',
     width: 28,
     group: 'suspect',
     isTextFormat: true,
     sampleValue: '9860123456789012',
+  },
+  {
+    key: 'crime_status', // 53 [BA]
+    header: 'Holat statusi',
+    width: 24,
+    group: 'operational',
+    dropdownKey: 'crime_statuses',
+  },
+  {
+    key: 'department_service', // 54 [BB]
+    header: 'Sohaviy xizmat',
+    width: 24,
+    group: 'operational',
+    dropdownKey: 'department_services',
+  },
+  {
+    key: 'detected_by', // 55 [BC]
+    header: 'Aniqlagan xodim (F.I.SH)',
+    width: 28,
+    group: 'operational',
+    dropdownKey: 'officers',
+  },
+  {
+    key: 'sla_days', // 56 [BD]
+    header: 'Nazorat muddati (SLA kun)',
+    width: 20,
+    group: 'operational',
+    sampleValue: 10,
+  },
+  {
+    key: 'report_number', // 57 [BE]
+    header: 'Bildirgi (Raport) №',
+    width: 20,
+    group: 'operational',
+    isTextFormat: true,
+    sampleValue: '',
+  },
+  {
+    key: 'report_date', // 58 [BF]
+    header: 'Bildirgi sanasi',
+    width: 16,
+    group: 'operational',
+    isTextFormat: true,
+    sampleValue: '',
+  },
+  {
+    key: 'kusp_number', // 59 [BG]
+    header: 'Shakl-1 / KUSP №',
+    width: 20,
+    group: 'operational',
+    isTextFormat: true,
+    sampleValue: '',
+  },
+  {
+    key: 'title', // 60 [BH]
+    header: 'Qisqacha mazmuni (Sarlavha)',
+    width: 30,
+    group: 'operational',
+    sampleValue: '',
+  },
+  {
+    key: 'case_number', // 61 [BI]
+    header: 'Ichki ish raqami (AJ-...)',
+    width: 20,
+    group: 'operational',
+    isTextFormat: true,
+    sampleValue: '',
+  },
+  {
+    key: 'detected_at', // 62 [BJ]
+    header: 'Aniqlangan sana',
+    width: 16,
+    group: 'operational',
+    isTextFormat: true,
+    sampleValue: '2026-11-25',
+  },
+  {
+    key: 'qualification_type', // 63 [BK]
+    header: 'Malakalash turi (Enum)',
+    width: 22,
+    group: 'operational',
+    dropdownKey: 'qualification_types',
+    sampleValue: DC_QUALIFICATION_LABELS[DetectedCrimeQualification.CRIMINAL],
+  },
+  {
+    key: 'mjtk_article', // 64 [BL]
+    header: 'MJTK moddasi',
+    width: 18,
+    group: 'operational',
+    sampleValue: '',
+  },
+  {
+    key: 'decision_note', // 65 [BM]
+    header: "Qaror bo'yicha izoh",
+    width: 28,
+    group: 'notes',
+    sampleValue: '',
   },
 ];
 

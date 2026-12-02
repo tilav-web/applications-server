@@ -328,9 +328,10 @@ export class DetectedCrimesImportTemplateService {
     columns: DcImportColumnDef[],
     dropdownRanges: Map<DcImportDropdownKey, string>,
     sampleDefaults: Partial<Record<string, string>>,
+    frozenCols = 2,
   ): ExcelJS.Worksheet {
     const ws = workbook.addWorksheet(sheetName, {
-      views: [{ state: 'frozen', ySplit: 1, xSplit: 2 }],
+      views: [{ state: 'frozen', ySplit: 1, xSplit: frozenCols }],
     });
 
     ws.columns = columns.map((c) => ({
@@ -465,30 +466,30 @@ export class DetectedCrimesImportTemplateService {
       });
     };
 
-    addSectionHeader('1. UCH XIL MOSLASHUVCHAN ISHLASH REJIMI');
+    addSectionHeader('1. TO‘RT XIL MOSLASHUVCHAN ISHLASH VA NUSXA KO‘CHIRISH REJIMI');
     addRuleRow(
-      '1-rejim: Rasmiy 1-Shakl hisoboti',
-      'tahliliy_hisobot.xlsx (o‘zgartirmasdan)',
-      '1-SHAKL AUTO',
-      "Statistika tizimidan yuklab olingan tahliliy_hisobot.xlsx faylini hech qanday o'zgartirishsiz to'g'ridan-to'g'ri yuklashingiz mumkin (sarlavha 5-qatorda bo'lsa ham avtomatik taniladi).",
+      '1-rejim: 1:1 Nusxa ko‘chirish (Ctrl+C → Ctrl+V)',
+      'tahliliy_hisobot.xlsx A6:AJ... → Shablon A3',
+      'COPY-PASTE 1:1',
+      "Shablonning 1-sahifasidagi A dan AJ gacha (1..36) ustunlari rasmiy tahliliy_hisobot.xlsx bilan ustun-ma-ustun 100% bir xil tartibda joylashtirilgan! Hisobotdagi A6:AJ... qatorlarini shunchaki Ctrl+C qilib shablonning A3 katagiga Ctrl+V qiling va AK ustunidan boshlab qo'shimcha ma'lumotlarni yozib keting!",
     );
     addRuleRow(
-      '2-rejim: «ЖИ рақами»ni ommaviy yangilash',
+      '2-rejim: Rasmiy 1-Shakl faylini to‘g‘ridan-to‘g‘ri yuklash',
+      'tahliliy_hisobot.xlsx (o‘zgartirmasdan)',
+      '1-SHAKL AUTO',
+      "Statistika tizimidan yuklab olingan tahliliy_hisobot.xlsx faylini shablonga ko'chirmasdan ham to'g'ridan-to'g'ri yuklashingiz mumkin (sarlavha 5-qatorda bo'lsa ham avtomatik taniladi).",
+    );
+    addRuleRow(
+      '3-rejim: «ЖИ рақами»ni ommaviy yangilash',
       'Yangi ЖИ рақами bilan kelgan Excel',
       'BULK JI SYNC',
       "Bir necha kundan so'ng vaqtinchalik ID (masalan: ID998740) o'rniga doimiy «ЖИ рақами» bilan kelgan Excel yuklanganda, tizim Stat ID (id) hamda Ro'yxatga olingan sana + Tuman + Fabula orqali yozuvni topib, dublikat yaratmasdan JI raqamini yangilaydi (eski raqam tarixda saqlanadi).",
     );
     addRuleRow(
-      '3-rejim: Davomidan ustun qo‘shish',
-      '1-sahifaning Z..BA ustunlari (yoki tahliliy_hisobot oxiri)',
-      'INLINE EXTRA',
-      "Qo'shimcha ma'lumotlarni (Jinoyat usuli, Aniqlash manbasi, Zarar summasi, Platforma, Kanal URL, Xodim izohi, Asosiy gumonlanuvchi va firibgar kartasi) aynan 1-sahifa davomida yozishingiz YOKI tahliliy_hisobot.xlsx jadvalining o'ng tomoniga shu ustun nomlarini qo'shib to'ldirishingiz mumkin.",
-    );
-    addRuleRow(
-      '4-rejim: Qo‘shimcha tablar (2, 3, 4-sahifalar)',
-      'Bir nechta gumonlanuvchi, iz va choralar',
-      'MULTI-TAB',
-      "1-sahifadagi «Bog'lash kodi (№)» (masalan: 1, 2, 3), «JI raqami» yoki «id (Stat ID)» ni 2-, 3- va 4-sahifalarning 1-ustuniga yozsangiz, barcha gumonlanuvchilar, kartalar/raqamli izlar hamda choralar/dalillar o'sha jinoyat ishiga avtomatik biriktiriladi (hatto jinoyat bazada avvaldan mavjud bo'lsa ham!).",
+      '4-rejim: Davomidan ustun (AK..BM) va Qo‘shimcha tablar (2, 3, 4-sahifa)',
+      'AK..BM ustunlari hamda 2, 3, 4-sahifalar',
+      'EXTRA + TABS',
+      "AK ustunidan boshlab Jinoyat usuli, Aniqlash manbasi, Zarar summasi, Platforma, Asosiy gumonlanuvchi va kartani kiritish mumkin. Bir nechta gumonlanuvchi, iz va choralar bo'lsa 2-, 3-, 4-sahifalarning 1-ustuniga o'sha jinoyatning «id» (A ustun), «JI raqami» (C ustun) yoki «Bog'lash kodi» (AK ustun) ni yozing.",
     );
     addRuleRow(
       'Namuna qatori ([NAMUNA])',
@@ -560,13 +561,14 @@ export class DetectedCrimesImportTemplateService {
 
     const dropdownRanges = this.computeDropdownRanges(dataset.lists);
 
-    // 1-sahifa: Aniqlangan jinoyatlar (1-Shakl + Davomidan qo'shiladigan ustunlar)
+    // 1-sahifa: Aniqlangan jinoyatlar (A..AJ 1-Shakl 1:1 + AK..BM davomidagi ustunlar; A..C muzlatilgan)
     this.setupDataSheet(
       workbook,
       DC_SHEET_NAMES.CRIMES,
       DC_MAIN_IMPORT_COLUMNS,
       dropdownRanges,
       dataset.sampleDefaults,
+      3,
     );
 
     // 2-sahifa: Gumonlanuvchilar
