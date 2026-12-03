@@ -32,7 +32,7 @@ export interface TemplateOfficerUser {
   } | null;
 }
 
-interface RawSuspectItem {
+export interface RawSuspectItem {
   id?: string;
   field_key?: string;
   key?: string;
@@ -44,7 +44,16 @@ interface RawSuspectItem {
   children?: RawSuspectItem[];
 }
 
+export interface ParsedSuspectTreeContext {
+  suspect: Record<string, unknown>;
+  suspect_list: Array<Record<string, unknown>>;
+  suspect_tree: Array<Record<string, unknown>>;
+  suspect_details: string;
+  suspect_summary: string;
+}
+
 export interface TemplateDataContext {
+  record: Record<string, unknown>;
   citizen: Record<string, unknown>;
   application: Record<string, unknown>;
   crime: Record<string, unknown>;
@@ -56,6 +65,7 @@ export interface TemplateDataContext {
   suspect_tree: Array<Record<string, unknown>>;
   transfer: Record<string, unknown>;
   transfers: Array<Record<string, unknown>>;
+  damages: Array<Record<string, unknown>>;
   custom: Record<string, unknown>;
   custom_fields: Record<string, unknown>;
   officer: Record<string, unknown>;
@@ -64,78 +74,168 @@ export interface TemplateDataContext {
   total_stolen_amount_words: string;
   total_amount: string;
   total_amount_words: string;
+  total_amount_number: number;
   current_date: string;
   current_date_text: string;
   current_year: string;
-  // Aliases for backwards compatibility
   [key: string]: unknown;
 }
 
-export function buildTemplateContext(
+export function maskCardNumber(num?: string | null): string {
+  if (!num) return '';
+  const clean = num.replace(/\D/g, '');
+  if (clean.length === 16) {
+    return `${clean.slice(0, 4)} **** **** ${clean.slice(12)}`;
+  }
+  return num;
+}
+
+export function formatCardSpaced(num?: string | null): string {
+  if (!num) return '';
+  const clean = num.replace(/\D/g, '');
+  if (clean.length === 16) {
+    return `${clean.slice(0, 4)} ${clean.slice(4, 8)} ${clean.slice(8, 12)} ${clean.slice(12)}`;
+  }
+  return num;
+}
+
+export function formatShortDateDots(dateInput?: Date | string | null): string {
+  if (!dateInput) return '';
+  const d = dateInput instanceof Date ? dateInput : new Date(dateInput);
+  if (Number.isNaN(d.getTime())) return String(dateInput);
+  return `${String(d.getDate()).padStart(2, '0')}.${String(d.getMonth() + 1).padStart(2, '0')}.${d.getFullYear()}`;
+}
+
+export function parseSuspectTreeData(
+  rawSuspectInput: unknown,
+  script: 'lotin' | 'krill',
+): ParsedSuspectTreeContext {
+  const adapt = (val?: string | null) => (val ? adaptToScript(val, script) : '');
+  const rawSuspectData: RawSuspectItem[] = Array.isArray(rawSuspectInput)
+    ? (rawSuspectInput as RawSuspectItem[])
+    : [];
+
+  const suspectKeyValues: Record<string, string> = {};
+  const suspectList: Array<Record<string, unknown>> = [];
+  const suspectDetailsLines: string[] = [];
+  const branchPaths: string[] = [];
+  const leafValues: string[] = [];
+  const detectedUsernames: string[] = [];
+  const detectedPhones: string[] = [];
+  const detectedCards: string[] = [];
+
+  const cleanCardRegex = /\b(?:8600|9860|5614|6262|4\d{3}|5\d{3})[\d\s-]{12,18}\b/;
+  const phoneRegex = /(?:\+?998[\s-]?)?[0-9]{2}[\s-]?[0-9]{3}[\s-]?[0-9]{2}[\s-]?[0-9]{2}/;
+
+  for (let i = 0; i < rawSuspectData.length; i++) {
+    const item = rawSuspectData[i];
+    if (!item) continue;
+
+    if (item.field_key !== undefined || (item.value !== undefined && !item.children)) {
+      const key = (item.field_key || item.key || `field_${i + 1}`).trim();
+      const val = (item.value || '').trim();
+      const note = (item.note || item.description || '').trim();
+      const label = (item.field_label || item.label || key).trim();
+
+      if (val) {
+        const isHandle = val.startsWith('@') || /^https?:\/\//i.test(val);
+        suspectKeyValues[key] = isHandle ? val : adapt(val);
+        if (note) {
+          suspectKeyValues[`${key}_note`] = adapt(note);
+        }
+
+        if (cleanCardRegex.test(val)) detectedCards.push(val);
+        if (phoneRegex.test(val)) detectedPhones.push(val);
+        if (val.startsWith('@') || /user|nik|tg/i.test(key)) detectedUsernames.push(val);
+        leafValues.push(val);
+
+        const adaptedLabel = adapt(label);
+        const adaptedVal = isHandle ? val : adapt(val);
+        const adaptedNote = note ? adapt(note) : '';
+        const line = `${adaptedLabel}: ${adaptedVal}${adaptedNote ? ` (${adaptedNote})` : ''}`;
+        suspectDetailsLines.push(line);
+
+        suspectList.push({
+          index: String(suspectList.length + 1),
+          key,
+          label: adaptedLabel,
+          value: adaptedVal,
+          note: adaptedNote,
+          text: line,
+          path: line,
+        });
+      }
+    } else {
+      const walk = (nodes: RawSuspectItem[], currentPath: string[] = []) => {
+        for (const node of nodes) {
+          if (!node) continue;
+          const text = (node.label || node.value || '').trim();
+          if (!text) continue;
+          const adaptedNodeText =
+            text.startsWith('@') || /^https?:\/\//i.test(text) ? text : adapt(text);
+          const newPath = [...currentPath, adaptedNodeText];
+          if (cleanCardRegex.test(text)) detectedCards.push(text);
+          if (phoneRegex.test(text)) detectedPhones.push(text);
+          if (text.startsWith('@')) detectedUsernames.push(text);
+          if (node.children && Array.isArray(node.children) && node.children.length > 0) {
+            walk(node.children, newPath);
+          } else {
+            branchPaths.push(newPath.join(' ➔ '));
+            leafValues.push(adaptedNodeText);
+          }
+        }
+      };
+      walk([item]);
+    }
+  }
+
+  const allDetails = [...suspectDetailsLines, ...branchPaths];
+  const suspectDetailsStr = allDetails.join('; ');
+  const suspectUsernamesStr = Array.from(new Set(detectedUsernames)).join(', ');
+  const suspectPhonesStr = Array.from(new Set(detectedPhones)).join(', ');
+  const suspectCardsStr = Array.from(new Set(detectedCards)).join(', ');
+  const suspectSummaryStr = Array.from(new Set(leafValues)).join(', ');
+
+  const formattedSuspectTree = branchPaths.map((p, idx) => {
+    const parts = p.split(' ➔ ');
+    return {
+      index: String(idx + 1),
+      path: p,
+      text: p,
+      root: parts[0] || '',
+      leaf: parts[parts.length - 1] || '',
+    };
+  });
+
+  const finalSuspectList = suspectList.length > 0 ? suspectList : formattedSuspectTree;
+
+  return {
+    suspect: {
+      details: suspectDetailsStr,
+      summary: suspectDetailsStr,
+      usernames: suspectUsernamesStr,
+      phones: suspectPhonesStr,
+      cards: suspectCardsStr,
+      raw_summary: suspectSummaryStr,
+      count: finalSuspectList.length,
+      ...suspectKeyValues,
+    },
+    suspect_list: finalSuspectList,
+    suspect_tree: finalSuspectList,
+    suspect_details: suspectDetailsStr,
+    suspect_summary: suspectSummaryStr,
+  };
+}
+
+export function computeApplicationTotalLossAmount(
   application: Application,
   transfers: Transfer[] = [],
-  officerUser: TemplateOfficerUser | null = null,
-  script: 'lotin' | 'krill' = 'lotin',
-  customData: Record<string, string> = {},
-): TemplateDataContext {
-  const citizen = application.citizen;
-  const crime = application.crime;
-  const district = application.district;
-  const appStatus = application.application_status;
-
-  // 1. Script adaptation helper
-  const adapt = (val?: string | null) => {
-    if (!val) return '';
-    return script === 'krill' ? adaptToScript(val, 'krill') : val;
-  };
-
-  // 2. Citizen data
-  const cFullNameRaw = formatUzbekName(citizen?.full_name);
-  const cParts = splitFullNameParts(cFullNameRaw);
-  const cFirst = cParts.first_name;
-  const cLast = cParts.last_name;
-  const cMiddle = cParts.middle_name;
-  const cFullName = cFullNameRaw || (citizen?.passport ? `Fuqaro (${citizen.passport})` : 'Fuqaro');
-  const cShortName = cLast ? `${cFirst ? cFirst[0] + '.' : ''}${cLast}` : cFullName;
-
-  const citizenDistrictName = citizen?.district?.name || district?.name || '';
-  const citizenNeighborhoodName = citizen?.neighborhood?.name || '';
-  const citizenFullAddress = citizen?.address
-    ? citizen.address
-    : [citizenDistrictName, citizenNeighborhoodName].filter(Boolean).join(', ');
-
-  const citizenBirthDateRaw = citizen?.birth_date || '';
-  const citizenBirthDateText = formatDateUzbek(citizenBirthDateRaw, script);
-
-  // 3. Cards and Transfers
-  const victimCard = application.card;
-  const primaryTransfer: Transfer | null =
-    application.transfer || (transfers.length > 0 ? transfers[0] : null);
-  const fraudCard = primaryTransfer?.receiver_card || null;
-
-  // Masked card number helper
-  const maskCard = (num?: string | null) => {
-    if (!num) return '';
-    const clean = num.replace(/\D/g, '');
-    if (clean.length === 16) {
-      return `${clean.slice(0, 4)} **** **** ${clean.slice(12)}`;
-    }
-    return num;
-  };
-
-  // Format card number with spaces (8600 1234 5678 9012)
-  const formatCardSpaced = (num?: string | null) => {
-    if (!num) return '';
-    const clean = num.replace(/\D/g, '');
-    if (clean.length === 16) {
-      return `${clean.slice(0, 4)} ${clean.slice(4, 8)} ${clean.slice(8, 12)} ${clean.slice(12)}`;
-    }
-    return num;
-  };
-
-  // Total stolen amount (barcha dublikatsiz birlamchi UZS o'tkazmalar + kartasiz UZS zararlar)
+): number {
   let totalStolenAmountNumber = 0;
   const seenTemplateTransferIds = new Set<string>();
+  const primaryTransfer: Transfer | null =
+    application.transfer || (transfers.length > 0 ? transfers[0] : null);
+
   const addStolenTransfer = (t?: Transfer | null) => {
     if (!t || t.is_transit) return;
     if (t.id) {
@@ -146,6 +246,7 @@ export function buildTemplateContext(
       totalStolenAmountNumber += Number(t.amount) || 0;
     }
   };
+
   addStolenTransfer(application.transfer);
   for (const t of transfers) {
     addStolenTransfer(t);
@@ -166,25 +267,128 @@ export function buildTemplateContext(
     totalStolenAmountNumber = Number(primaryTransfer.amount) || 0;
   }
 
-  // 4. Officer / Investigator info
+  return totalStolenAmountNumber;
+}
+
+export function buildOfficerAndHeadContext(
+  officerUser: TemplateOfficerUser | null | undefined,
+  script: 'lotin' | 'krill',
+  customData: Record<string, string> = {},
+) {
+  const adapt = (val?: string | null) => (val ? adaptToScript(val, script) : '');
   const officerFirstName = officerUser?.first_name || '';
   const officerLastName = officerUser?.last_name || '';
-  const officerFullName =
-    [officerLastName, officerFirstName].filter(Boolean).join(' ') || 'Tergovchi';
-  const officerPosition =
+  const rawOfficerName =
+    customData.officerName ||
+    [officerLastName, officerFirstName].filter(Boolean).join(' ') ||
+    officerUser?.username ||
+    'Tergovchi';
+  const rawOfficerPosition =
     customData.officerPosition || 'Qashqadaryo viloyati IIB TXTB TB KTV katta tergovchisi';
 
   const defaultHeadTitleLotin = 'Qashqadaryo viloyati IIB boshlig‘i polkovnik A.S.Ismoilovga';
   const defaultHeadTitleKrill = 'Қашқадарё вилояти ИИБ бошлиғи полковник А.С.Исмоиловга';
-  const headTitle =
-    customData.headTitle || (script === 'krill' ? defaultHeadTitleKrill : defaultHeadTitleLotin);
+  const headTitle = customData.headTitle
+    ? adapt(customData.headTitle)
+    : script === 'krill'
+      ? defaultHeadTitleKrill
+      : defaultHeadTitleLotin;
 
-  // 5. Dates
+  return {
+    officer: {
+      id: officerUser?.id || '',
+      first_name: adapt(officerFirstName),
+      last_name: adapt(officerLastName),
+      phone_number: officerUser?.phone_number || '',
+      position: adapt(rawOfficerPosition),
+      username: officerUser?.auth?.username || officerUser?.username || '',
+      role: officerUser?.auth?.role || '',
+      full_name: adapt(rawOfficerName),
+      phone: officerUser?.phone_number || '',
+    },
+    head: {
+      title: headTitle,
+      position_and_name: headTitle,
+    },
+  };
+}
+
+export function buildTemplateContext(
+  application: Application,
+  transfers: Transfer[] = [],
+  officerUser: TemplateOfficerUser | null = null,
+  script: 'lotin' | 'krill' = 'lotin',
+  customData: Record<string, string> = {},
+): TemplateDataContext {
+  const citizen = application.citizen;
+  const crime = application.crime;
+  const district = application.district;
+  const appStatus = application.application_status;
+
+  const adapt = (val?: string | null) => (val ? adaptToScript(val, script) : '');
+
+  // 1. Citizen data
+  const cFullNameRaw =
+    customData.citizenFullName?.trim() || formatUzbekName(citizen?.full_name) || '';
+  const cParts = splitFullNameParts(cFullNameRaw);
+  const cFirst = cParts.first_name;
+  const cLast = cParts.last_name;
+  const cMiddle = cParts.middle_name;
+  const cFullName = cFullNameRaw || (citizen?.passport ? `Fuqaro (${citizen.passport})` : 'Fuqaro');
+  const cShortName =
+    customData.citizenShortName?.trim() ||
+    (cLast ? `${cFirst ? cFirst[0] + '.' : ''}${cLast}` : cFullName);
+
+  const citizenDistrictName = citizen?.district?.name || district?.name || '';
+  const citizenNeighborhoodName = citizen?.neighborhood?.name || '';
+  const citizenFullAddress =
+    customData.citizenAddress?.trim() ||
+    (citizen?.address
+      ? [citizenDistrictName, citizenNeighborhoodName, citizen.address]
+          .filter(Boolean)
+          .filter((part, idx, arr) => arr.indexOf(part) === idx)
+          .join(', ')
+      : [citizenDistrictName, citizenNeighborhoodName].filter(Boolean).join(', '));
+
+  const citizenBirthDateRaw = citizen?.birth_date || '';
+  const citizenBirthDateText =
+    customData.citizenBirthDate?.trim() ||
+    (citizenBirthDateRaw ? formatDateUzbek(citizenBirthDateRaw, script) : '');
+
+  // Occupation & Workplace (from real DB relations first, then customData/fallback)
+  const dbOccupationName = citizen?.occupation?.name || '';
+  const dbOccupationCategoryName = citizen?.occupation_category?.name || '';
+  const dbWorkplaceName = application.workplace?.name || citizen?.workplace?.name || '';
+  const dbWorkPosition = application.work_position || citizen?.work_position || '';
+  const combinedWorkplace = [dbWorkplaceName, dbWorkPosition || dbOccupationName]
+    .filter(Boolean)
+    .join(', ');
+  const resolvedWorkplace = customData.workplace?.trim() || combinedWorkplace || 'Vaqtincha ishsiz';
+  const resolvedOccupation =
+    customData.occupation?.trim() || dbOccupationName || dbWorkPosition || 'Vaqtincha ishsiz';
+
+  // 2. Cards & Transfers
+  const primaryTransfer: Transfer | null =
+    application.transfer || (transfers.length > 0 ? transfers[0] : null);
+  const victimCard = application.card || primaryTransfer?.sender_card || null;
+  const fraudCard = primaryTransfer?.receiver_card || null;
+
+  const totalStolenAmountNumber = computeApplicationTotalLossAmount(application, transfers);
+  const formattedTotalStolen =
+    customData.stolenAmount?.trim() || formatAmountNumber(totalStolenAmountNumber);
+  const totalStolenWords = numberToWordsUz(totalStolenAmountNumber, script);
+
+  // 3. Officer & Head
+  const { officer, head } = buildOfficerAndHeadContext(officerUser, script, customData);
+
+  // 4. Dates
   const now = new Date();
-  const currentDateFormatted = `${String(now.getDate()).padStart(2, '0')}.${String(now.getMonth() + 1).padStart(2, '0')}.${now.getFullYear()}`;
-  const currentDateText = formatDateUzbek(now, script);
+  const currentDateFormatted = formatShortDateDots(now);
+  const currentDateText = customData.dateText?.trim() || formatDateUzbek(now, script);
+  const appDateText = formatDateUzbek(application.date || application.created_at, script);
+  const appDateShort = formatShortDateDots(application.date || application.created_at);
 
-  // 6. Build transfers list (Loop block: {{#transfers}}...{{/transfers}})
+  // 5. Transfers loop
   const formattedTransfers = transfers.map((t, idx) => ({
     index: String(idx + 1),
     id: t.id || '',
@@ -195,11 +399,12 @@ export function buildTemplateContext(
     transfer_date: t.transfer_date || '',
     transfer_time: t.transfer_time || '',
     status: adapt(t.status || ''),
+    is_transit: Boolean(t.is_transit),
     from_card: formatCardSpaced(t.sender_card?.card_number || victimCard?.card_number),
     to_card: formatCardSpaced(t.receiver_card?.card_number),
     sender_card: {
       card_number: formatCardSpaced(t.sender_card?.card_number),
-      masked_number: maskCard(t.sender_card?.card_number),
+      masked_number: maskCardNumber(t.sender_card?.card_number),
       full_name: adapt(formatUzbekName(t.sender_card?.full_name || '')),
       bank: {
         name: adapt(t.sender_card?.bank?.name || ''),
@@ -209,7 +414,7 @@ export function buildTemplateContext(
     },
     receiver_card: {
       card_number: formatCardSpaced(t.receiver_card?.card_number),
-      masked_number: maskCard(t.receiver_card?.card_number),
+      masked_number: maskCardNumber(t.receiver_card?.card_number),
       full_name: adapt(formatUzbekName(t.receiver_card?.full_name || '')),
       bank: {
         name: adapt(t.receiver_card?.bank?.name || ''),
@@ -224,103 +429,25 @@ export function buildTemplateContext(
     provider_name: adapt(t.payment_provider?.name || ''),
   }));
 
-  // 6b. Suspect Fields / Tree parser (Firibgar / Gumonlanuvchi ma'lumotlari)
-  const rawSuspectData: RawSuspectItem[] = Array.isArray(application.suspect_tree)
-    ? application.suspect_tree
+  // 5b. Non-card damages loop
+  const formattedDamages = Array.isArray(application.damages)
+    ? application.damages.map((d, idx) => ({
+        index: String(idx + 1),
+        damage_type: adapt(String(d.damage_type || '')),
+        amount: formatAmountNumber(d.amount),
+        amount_words: numberToWordsUz(d.amount, script),
+        currency: d.currency || 'UZS',
+        organization_name: adapt(
+          (d as unknown as { organization_name?: string }).organization_name || '',
+        ),
+        description: adapt((d as unknown as { description?: string }).description || ''),
+      }))
     : [];
 
-  const suspectKeyValues: Record<string, string> = {};
-  const suspectList: Array<Record<string, unknown>> = [];
-  const suspectDetailsLines: string[] = [];
+  // 6. Suspect tree
+  const suspectParsed = parseSuspectTreeData(application.suspect_tree, script);
 
-  const branchPaths: string[] = [];
-  const leafValues: string[] = [];
-  const detectedUsernames: string[] = [];
-  const detectedPhones: string[] = [];
-  const detectedCards: string[] = [];
-
-  const cleanCardRegex = /\b(?:8600|9860|5614|6262|4\d{3}|5\d{3})[\d\s-]{12,18}\b/;
-  const phoneRegex = /(?:\+?998[\s-]?)?[0-9]{2}[\s-]?[0-9]{3}[\s-]?[0-9]{2}[\s-]?[0-9]{2}/;
-
-  for (let i = 0; i < rawSuspectData.length; i++) {
-    const item = rawSuspectData[i];
-    if (!item) continue;
-
-    // Check if item is 3-column format: { field_key, value, note }
-    if (item.field_key !== undefined || (item.value !== undefined && !item.children)) {
-      const key = (item.field_key || item.key || `field_${i + 1}`).trim();
-      const val = (item.value || '').trim();
-      const note = (item.note || item.description || '').trim();
-      const label = (item.field_label || item.label || key).trim();
-
-      if (val) {
-        suspectKeyValues[key] = adapt(val);
-        if (note) {
-          suspectKeyValues[`${key}_note`] = adapt(note);
-        }
-
-        if (cleanCardRegex.test(val)) detectedCards.push(val);
-        if (phoneRegex.test(val)) detectedPhones.push(val);
-        if (val.startsWith('@') || /user|nik|tg/i.test(key)) detectedUsernames.push(val);
-        leafValues.push(val);
-
-        const line = `${label}: ${val}${note ? ` (${note})` : ''}`;
-        suspectDetailsLines.push(line);
-
-        suspectList.push({
-          index: String(suspectList.length + 1),
-          key: adapt(key),
-          label: adapt(label),
-          value: adapt(val),
-          note: adapt(note),
-          text: adapt(line),
-          path: adapt(line),
-        });
-      }
-    } else {
-      // Tree format: recursive walk
-      const walk = (nodes: RawSuspectItem[], currentPath: string[] = []) => {
-        for (const node of nodes) {
-          if (!node) continue;
-          const text = (node.label || node.value || '').trim();
-          if (!text) continue;
-          const newPath = [...currentPath, text];
-          if (cleanCardRegex.test(text)) detectedCards.push(text);
-          if (phoneRegex.test(text)) detectedPhones.push(text);
-          if (text.startsWith('@')) detectedUsernames.push(text);
-          if (node.children && Array.isArray(node.children) && node.children.length > 0) {
-            walk(node.children, newPath);
-          } else {
-            branchPaths.push(newPath.join(' ➔ '));
-            leafValues.push(text);
-          }
-        }
-      };
-      walk([item]);
-    }
-  }
-
-  const allDetails = [...suspectDetailsLines, ...branchPaths];
-  const suspectDetailsStr = allDetails.join('; ');
-  const suspectUsernamesStr = Array.from(new Set(detectedUsernames)).join(', ');
-  const suspectPhonesStr = Array.from(new Set(detectedPhones)).join(', ');
-  const suspectCardsStr = Array.from(new Set(detectedCards)).join(', ');
-  const suspectSummaryStr = Array.from(new Set(leafValues)).join(', ');
-
-  const formattedSuspectTree = branchPaths.map((p, idx) => {
-    const parts = p.split(' ➔ ');
-    return {
-      index: String(idx + 1),
-      path: adapt(p),
-      text: adapt(p),
-      root: adapt(parts[0] || ''),
-      leaf: adapt(parts[parts.length - 1] || ''),
-    };
-  });
-
-  const finalSuspectList = suspectList.length > 0 ? suspectList : formattedSuspectTree;
-
-  // 7. Dynamic Custom Fields parser
+  // 7. Dynamic custom fields
   const customFieldsContext: Record<string, unknown> = {};
   if (application.custom_fields && Array.isArray(application.custom_fields)) {
     for (const cf of application.custom_fields) {
@@ -343,7 +470,7 @@ export function buildTemplateContext(
       } else if (cf.card) {
         customFieldsContext[cf.key] = {
           card_number: formatCardSpaced(cf.card.card_number),
-          masked_number: cf.card.masked_number || maskCard(cf.card.card_number),
+          masked_number: cf.card.masked_number || maskCardNumber(cf.card.card_number),
           expire_date: cf.card.expire_date || '',
           full_name: adapt(cf.card.full_name || ''),
           bank: {
@@ -368,7 +495,7 @@ export function buildTemplateContext(
     }
   }
 
-  // 8. Primary Transfer object (for single-transfer shortcuts)
+  // 8. Primary Transfer
   const primaryTransferContext = primaryTransfer
     ? {
         id: primaryTransfer.id || '',
@@ -387,14 +514,14 @@ export function buildTemplateContext(
           card_number: formatCardSpaced(
             primaryTransfer.sender_card?.card_number || victimCard?.card_number,
           ),
-          masked_number: maskCard(
+          masked_number: maskCardNumber(
             primaryTransfer.sender_card?.card_number || victimCard?.card_number,
           ),
           full_name: adapt(primaryTransfer.sender_card?.full_name || victimCard?.full_name || ''),
         },
         receiver_card: {
           card_number: formatCardSpaced(primaryTransfer.receiver_card?.card_number),
-          masked_number: maskCard(primaryTransfer.receiver_card?.card_number),
+          masked_number: maskCardNumber(primaryTransfer.receiver_card?.card_number),
           full_name: adapt(primaryTransfer.receiver_card?.full_name || ''),
         },
       }
@@ -412,17 +539,71 @@ export function buildTemplateContext(
         receiver_card: { card_number: '', masked_number: '', full_name: '' },
       };
 
-  // 9. Full Context structured cleanly according to real Entity Models
+  const crimeArticle = adapt(formatTitleCase(crime?.article || crime?.title || 'Firibgarlik'));
+  const crimeTitle = adapt(formatTitleCase(crime?.title || crime?.article || 'Firibgarlik'));
+  const crimeMethodName = adapt(application.crime_method?.name || '');
+  const statusName = adapt(appStatus?.name || application.status || '');
+  const districtNameAdapted = adapt(
+    customData.districtName?.trim() || district?.name || citizenDistrictName || '',
+  );
+
+  // User editable customData values adapted cleanly
+  const adaptedCustomInputs: Record<string, string> = {};
+  for (const [k, v] of Object.entries(customData)) {
+    if (typeof v === 'string') {
+      adaptedCustomInputs[k] = adapt(v);
+    }
+  }
+
+  const isOwnCard =
+    !victimCard?.full_name ||
+    !cFullNameRaw ||
+    victimCard.full_name.trim().toLowerCase() === cFullNameRaw.trim().toLowerCase();
+  const cardOwnerRelation = adapt(
+    customData.cardOwnerRelation?.trim() ||
+      (isOwnCard
+        ? 'o‘zimga tegishli bo‘lgan'
+        : victimCard?.full_name
+          ? `${formatUzbekName(victimCard.full_name)}ga tegishli bo‘lgan`
+          : 'o‘zimga tegishli bo‘lgan'),
+  );
+
   const context: TemplateDataContext = {
-    // ------------------------------------------------------------------------
-    // Model 1: Citizen (Arizachi fuqaro)
-    // ------------------------------------------------------------------------
+    // 0. Universal Record Block (UNIVERSAL_SINGLE shablonlar uchun umumiy model)
+    record: {
+      entity_type: 'application',
+      id: application.id || '',
+      number: application.application_number || 'YANGI',
+      date: appDateText,
+      date_short: appDateShort,
+      title: adapt(`${application.application_number || 'YANGI'} — ${cFullName} (${crimeTitle})`),
+      person_name: adapt(cFullName),
+      person_phone: citizen?.phone_number || '',
+      person_address: adapt(citizenFullAddress),
+      district_name: districtNameAdapted,
+      neighborhood_name: adapt(citizenNeighborhoodName),
+      crime_article: crimeArticle,
+      crime_title: crimeTitle,
+      crime_method: crimeMethodName,
+      description: adapt(application.description || ''),
+      notes: adapt(application.officer_notes || ''),
+      status: statusName,
+      damage_amount: formattedTotalStolen,
+      damage_amount_words: totalStolenWords,
+      investigator_name: String(officer.full_name || ''),
+      source_name: adapt(application.source?.name || ''),
+      department_service: adapt(application.department_service?.name || ''),
+      decision_type: adapt(application.decision_type?.name || ''),
+      decision_number: application.decision_number || '',
+    },
+
+    // 1. Citizen
     citizen: {
       id: citizen?.id || '',
       first_name: adapt(cFirst),
       last_name: adapt(cLast),
       middle_name: adapt(cMiddle),
-      phone_number: citizen?.phone_number || '',
+      phone_number: customData.citizenPhone?.trim() || citizen?.phone_number || '',
       passport: citizen?.passport || '',
       pinfl: citizen?.pinfl || '',
       birth_date: citizenBirthDateRaw,
@@ -438,41 +619,43 @@ export function buildTemplateContext(
         name: adapt(citizenNeighborhoodName),
         tracking_id: citizen?.neighborhood?.tracking_id || '',
       },
-      // Eski .docx shablonlar (`{{citizen.mahalla.name}}`) bilan moslik uchun alias
       mahalla: {
         id: citizen?.neighborhood?.id || '',
         name: adapt(citizenNeighborhoodName),
         tracking_id: citizen?.neighborhood?.tracking_id || '',
       },
-      // Backwards-compatible aliases
       full_name: adapt(cFullName),
       short_name: adapt(cShortName),
-      phone: citizen?.phone_number || '',
-      workplace: adapt(customData.workplace || 'Vaqtincha ishsiz'),
+      phone: customData.citizenPhone?.trim() || citizen?.phone_number || '',
+      occupation: adapt(resolvedOccupation),
+      occupation_category: adapt(dbOccupationCategoryName),
+      work_position: adapt(dbWorkPosition),
+      workplace: adapt(resolvedWorkplace),
       marital_status: adapt(customData.maritalStatus || 'Oilaliman'),
       education: adapt(customData.education || 'Oliy'),
       criminal_record: adapt(customData.criminalRecord || 'Sudlanmaganman'),
     },
 
-    // ------------------------------------------------------------------------
-    // Model 2: Application (Ariza)
-    // ------------------------------------------------------------------------
+    // 2. Application
     application: {
       id: application.id || '',
       application_number: application.application_number || 'YANGI',
-      date: formatDateUzbek(application.date || application.created_at, script),
+      date: appDateText,
+      date_short: appDateShort,
       description: adapt(application.description || ''),
       officer_notes: adapt(application.officer_notes || ''),
-      status: adapt(appStatus?.name || application.status || ''),
+      status: statusName,
       status_id: application.status_id || '',
       application_status: {
-        name: adapt(appStatus?.name || application.status || ''),
+        name: statusName,
         code: appStatus?.code || '',
         description: adapt(appStatus?.description || ''),
         color: appStatus?.color || '',
       },
       created_at: formatDateUzbek(application.created_at, script),
       updated_at: formatDateUzbek(application.updated_at, script),
+      deadline_at: application.deadline_at ? formatDateUzbek(application.deadline_at, script) : '',
+      deadline_short: formatShortDateDots(application.deadline_at),
       appeal_type: adapt(
         APPEAL_TYPE_LABELS[application.appeal_type || AppealType.APPEAL] || 'Ariza',
       ),
@@ -492,168 +675,145 @@ export function buildTemplateContext(
       root_number: application.root_application?.application_number || '',
       awareness_status: adapt(application.awareness_status?.name || ''),
       awareness_note: adapt(application.awareness_note || ''),
-      suspect_details: adapt(suspectDetailsStr),
-      suspect_tree_summary: adapt(suspectSummaryStr),
+      source: adapt(application.source?.name || ''),
+      department_service: adapt(application.department_service?.name || ''),
+      decision_type: adapt(application.decision_type?.name || ''),
+      decision_number: application.decision_number || '',
+      decision_date: application.decision_date
+        ? formatDateUzbek(application.decision_date, script)
+        : '',
+      rejection_reason: adapt(application.rejection_reason?.name || ''),
+      workplace: adapt(dbWorkplaceName),
+      work_position: adapt(dbWorkPosition),
+      suspect_details: suspectParsed.suspect_details,
+      suspect_tree_summary: suspectParsed.suspect_summary,
     },
 
-    // ------------------------------------------------------------------------
-    // Model 3: Crime (Jinoyat turi)
-    // ------------------------------------------------------------------------
+    // 3. Crime
     crime: {
       id: crime?.id || '',
-      article: adapt(formatTitleCase(crime?.article || crime?.title || 'Firibgarlik')),
-      title: adapt(formatTitleCase(crime?.title || crime?.article || 'Firibgarlik')),
+      article: crimeArticle,
+      full_article: crimeArticle,
+      title: crimeTitle,
       category: adapt(crime?.category || ''),
       gravity: adapt(crime?.gravity || ''),
       description: adapt(crime?.description || crime?.title || ''),
-      method: adapt(application.crime_method?.name || ''),
+      method: crimeMethodName,
       method_group: adapt(application.crime_method?.group_name || ''),
     },
 
-    // ------------------------------------------------------------------------
-    // Model 4: District (Tuman / Bo'lim)
-    // ------------------------------------------------------------------------
+    // 4. District
     district: {
       id: district?.id || citizen?.district?.id || '',
-      name: adapt(district?.name || citizenDistrictName || ''),
+      name: districtNameAdapted,
     },
 
-    // ------------------------------------------------------------------------
-    // Model 5: Victim Card (Jabrlanuvchi kartasi)
-    // ------------------------------------------------------------------------
+    // 5. Victim Card
     victim_card: {
       id: victimCard?.id || '',
-      card_number: formatCardSpaced(victimCard?.card_number),
-      masked_number: maskCard(victimCard?.card_number),
+      card_number: formatCardSpaced(customData.cardNumber || victimCard?.card_number),
+      masked_number: maskCardNumber(customData.cardNumber || victimCard?.card_number),
       expire_date: victimCard?.expire_date || '',
-      full_name: adapt(formatUzbekName(victimCard?.full_name) || cFullName),
+      full_name: adapt(
+        customData.cardHolder || formatUzbekName(victimCard?.full_name) || cFullName,
+      ),
+      owner_relation: cardOwnerRelation,
       bank: {
         id: victimCard?.bank?.id || '',
-        name: adapt(victimCard?.bank?.name || ''),
+        name: adapt(customData.cardBank || victimCard?.bank?.name || ''),
         code: victimCard?.bank?.code || '',
         mfo: victimCard?.bank?.mfo || '',
       },
-      // Aliases
-      number: formatCardSpaced(victimCard?.card_number),
-      holder: adapt(formatUzbekName(victimCard?.full_name) || cFullName),
+      number: formatCardSpaced(customData.cardNumber || victimCard?.card_number),
+      holder: adapt(customData.cardHolder || formatUzbekName(victimCard?.full_name) || cFullName),
     },
 
-    // ------------------------------------------------------------------------
-    // Model 6: Fraud Card (Firibgar / Tranzit karta)
-    // ------------------------------------------------------------------------
+    // 6. Fraud Card
     fraud_card: {
       id: fraudCard?.id || '',
-      card_number: formatCardSpaced(fraudCard?.card_number),
-      masked_number: maskCard(fraudCard?.card_number),
+      card_number: formatCardSpaced(customData.fraudCardNumber || fraudCard?.card_number),
+      masked_number: maskCardNumber(customData.fraudCardNumber || fraudCard?.card_number),
       expire_date: fraudCard?.expire_date || '',
-      full_name: adapt(formatUzbekName(fraudCard?.full_name || '')),
+      full_name: adapt(customData.fraudCardHolder || formatUzbekName(fraudCard?.full_name || '')),
       bank: {
         id: fraudCard?.bank?.id || '',
-        name: adapt(fraudCard?.bank?.name || ''),
+        name: adapt(customData.fraudCardBank || fraudCard?.bank?.name || ''),
         code: fraudCard?.bank?.code || '',
         mfo: fraudCard?.bank?.mfo || '',
       },
-      // Aliases
-      number: formatCardSpaced(fraudCard?.card_number),
-      holder: adapt(formatUzbekName(fraudCard?.full_name || '')),
+      number: formatCardSpaced(customData.fraudCardNumber || fraudCard?.card_number),
+      holder: adapt(customData.fraudCardHolder || formatUzbekName(fraudCard?.full_name || '')),
     },
 
-    // ------------------------------------------------------------------------
-    // Model 6b: Suspect / Gumonlanuvchi ma'lumotlari
-    // ------------------------------------------------------------------------
-    suspect: {
-      details: adapt(suspectDetailsStr),
-      summary: adapt(suspectDetailsStr),
-      usernames: adapt(suspectUsernamesStr),
-      phones: adapt(suspectPhonesStr),
-      cards: adapt(suspectCardsStr),
-      raw_summary: adapt(suspectSummaryStr),
-      count: finalSuspectList.length,
-      ...suspectKeyValues,
-    },
-    suspect_list: finalSuspectList,
-    suspect_tree: finalSuspectList,
-    suspect_details: adapt(suspectDetailsStr),
+    // 6b. Suspect
+    suspect: suspectParsed.suspect,
+    suspect_list: suspectParsed.suspect_list,
+    suspect_tree: suspectParsed.suspect_tree,
+    suspect_details: suspectParsed.suspect_details,
 
-    // ------------------------------------------------------------------------
-    // Model 7: Transfer (Asosiy / Birlamchi to'lov o'tkazmasi)
-    // ------------------------------------------------------------------------
+    // 7. Transfer & Lists
     transfer: primaryTransferContext,
-
-    // ------------------------------------------------------------------------
-    // Model 8: Transfers List (Barcha o'tkazmalar jadvali/loop)
-    // ------------------------------------------------------------------------
     transfers: formattedTransfers,
+    damages: formattedDamages,
 
-    // ------------------------------------------------------------------------
-    // Model 9: Dynamic Custom Fields (Arizaning maxsus maydonlari)
-    // ------------------------------------------------------------------------
-    custom: customFieldsContext,
+    // 8. Custom fields & editable inputs
+    custom: { ...customFieldsContext, ...adaptedCustomInputs },
     custom_fields: customFieldsContext,
+    custom_input: adaptedCustomInputs,
 
-    // ------------------------------------------------------------------------
-    // Model 10: Officer (Mas'ul xodim / Tergovchi)
-    // ------------------------------------------------------------------------
-    officer: {
-      id: officerUser?.id || '',
-      first_name: adapt(officerFirstName),
-      last_name: adapt(officerLastName),
-      phone_number: officerUser?.phone_number || '',
-      position: adapt(officerPosition),
-      username: officerUser?.auth?.username || '',
-      role: officerUser?.auth?.role || '',
-      // Aliases
-      full_name: adapt(officerFullName),
-      phone: officerUser?.phone_number || '',
-    },
+    // 9. Officer & Head
+    officer,
+    head,
 
-    // ------------------------------------------------------------------------
-    // Model 11: Head of Department (Boshqarma boshlig'i)
-    // ------------------------------------------------------------------------
-    head: {
-      title: headTitle,
-      position_and_name: headTitle,
-    },
-
-    // ------------------------------------------------------------------------
-    // Aggregates & System Dates
-    // ------------------------------------------------------------------------
-    total_stolen_amount: formatAmountNumber(totalStolenAmountNumber),
-    total_stolen_amount_words: numberToWordsUz(totalStolenAmountNumber, script),
-    total_amount: formatAmountNumber(totalStolenAmountNumber),
-    total_amount_words: numberToWordsUz(totalStolenAmountNumber, script),
+    // 10. Aggregates & System Dates
+    total_stolen_amount: formattedTotalStolen,
+    total_stolen_amount_words: totalStolenWords,
+    total_amount: formattedTotalStolen,
+    total_amount_words: totalStolenWords,
+    total_amount_number: totalStolenAmountNumber,
     current_date: currentDateFormatted,
     current_date_text: currentDateText,
     current_year: String(now.getFullYear()),
 
-    // Backwards compatibility alias for app.*
+    // Legacy & Form Field Aliases
     app: {
       number: application.application_number || 'YANGI',
-      created_date: formatDateUzbek(application.date || application.created_at, script),
-      crime_article:
-        crime?.article || crime?.title ? `${crime.article || crime.title}`.trim() : 'Firibgarlik',
-      district: adapt(district?.name || ''),
-      stolen_amount: formatAmountNumber(totalStolenAmountNumber),
-      stolen_amount_words: numberToWordsUz(totalStolenAmountNumber, script),
+      created_date: appDateText,
+      crime_article: crimeArticle,
+      district: districtNameAdapted,
+      stolen_amount: formattedTotalStolen,
+      stolen_amount_words: totalStolenWords,
       description: adapt(application.description || ''),
-      status: adapt(appStatus?.name || application.status || ''),
+      status: statusName,
     },
-
-    // Flat legacy aliases
-    crime_method: adapt(application.crime_method?.name || ''),
+    crime_method: crimeMethodName,
     crime_method_group: adapt(application.crime_method?.group_name || ''),
+    occupation: adapt(resolvedOccupation),
+    workplace: adapt(resolvedWorkplace),
+    awareness_status: adapt(application.awareness_status?.name || ''),
+    officer_notes: adapt(application.officer_notes || ''),
     citizenFullName: adapt(cFullName),
     citizenShortName: adapt(cShortName),
     citizenAddress: adapt(citizenFullAddress),
-    citizenPhone: citizen?.phone_number || '',
+    citizenPhone: customData.citizenPhone?.trim() || citizen?.phone_number || '',
     citizenBirthDate: adapt(citizenBirthDateText),
-    cardNumber: formatCardSpaced(victimCard?.card_number),
-    fraudCardNumber: formatCardSpaced(fraudCard?.card_number),
-    stolenAmount: formatAmountNumber(totalStolenAmountNumber),
-    stolenAmountWords: numberToWordsUz(totalStolenAmountNumber, script),
-    officerName: adapt(officerFullName),
-    officerPosition: adapt(officerPosition),
+    cardNumber: formatCardSpaced(customData.cardNumber || victimCard?.card_number),
+    cardHolder: adapt(customData.cardHolder || formatUzbekName(victimCard?.full_name) || cFullName),
+    cardBank: adapt(customData.cardBank || victimCard?.bank?.name || ''),
+    cardOwnerRelation,
+    fraudCardNumber: formatCardSpaced(customData.fraudCardNumber || fraudCard?.card_number),
+    fraudCardHolder: adapt(
+      customData.fraudCardHolder || formatUzbekName(fraudCard?.full_name || ''),
+    ),
+    fraudCardBank: adapt(customData.fraudCardBank || fraudCard?.bank?.name || ''),
+    stolenAmount: formattedTotalStolen,
+    stolenAmountWords: totalStolenWords,
+    officerName: String(officer.full_name || ''),
+    officerPosition: String(officer.position || ''),
+    headTitle: String(head.title || ''),
+    districtName: districtNameAdapted,
     dateText: currentDateText,
+    ...adaptedCustomInputs,
   };
 
   return context;

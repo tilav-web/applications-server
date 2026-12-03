@@ -4,6 +4,7 @@ import {
   Logger,
   NotFoundException,
   OnApplicationBootstrap,
+  Optional,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -12,16 +13,18 @@ import { Document, Packer, Paragraph } from 'docx';
 import type { Request } from 'express';
 import * as fs from 'fs';
 import * as path from 'path';
-import PizZip from 'pizzip';
-import { Repository } from 'typeorm';
+import { IsNull, Repository } from 'typeorm';
 
 import { Role } from '../../../../common/enums/role.enum';
+import { TemplateScope } from '../../../../common/enums/template-scope.enum';
 import type { JwtAccessPayload } from '../../../../common/types/jwt-payload.interface';
 import {
   assertDistrictAccess,
   getAllowedDistrictIds,
+  isDistrictScopedRole,
 } from '../../../../common/utils/district-scope.util';
 import { escapeLikePattern } from '../../../../common/utils/normalization.util';
+import { DetectedCrime } from '../../../detected-crimes/entities/detected-crime.entity';
 import { MinioService } from '../../../minio/minio.service';
 import { User } from '../../../users/user.entity';
 import { Application } from '../../application.entity';
@@ -35,18 +38,34 @@ import {
   verifyOnlyOfficeCallbackRequest,
   verifySignedFileAccessQuery,
 } from '../utils/onlyoffice-security.util';
+import {
+  buildApplicationsBulkTemplateContext,
+  buildDetectedCrimesBulkTemplateContext,
+} from './bulk-template-data.builder';
+import { buildDetectedCrimeTemplateContext } from './detected-crime-template-data.builder';
 import { DocumentTemplate } from './document-template.entity';
 import { DocxEngineService } from './docx-engine.service';
 import { CreateTemplateDto, UpdateTemplateDto } from './dto/template.dto';
 import { buildTemplateContext, TemplateOfficerUser } from './template-data.builder';
 import {
-  TEMPLATE_VARIABLES_DICTIONARY,
+  getVariablesDictionaryForScope,
   TemplateCategoryConfig,
   TemplateVariableItem,
 } from './template-variables.dictionary';
+import { buildOfficialSeedTemplates } from './templates-seed.builder';
 
 export type TemplateActor = Partial<JwtAccessPayload> & TemplateOfficerUser;
 export type DocumentTemplateWithDisplayTitle = DocumentTemplate & { displayTitle?: string };
+
+const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+
+const LEGACY_BROKEN_SEED_TITLES = new Set([
+  'Tushuntirish xati (Telegram orqali firibgarlik)',
+  'Tushuntirish xati (Zararli APK ilova)',
+  'Murojaat bayonnomasi (1-betlik)',
+  'Sanksiya iltimosnomasi (O‘g‘rilik)',
+  'Sanksiya iltimosnomasi (Firibgarlik)',
+]);
 
 @Injectable()
 export class TemplatesManagementService implements OnApplicationBootstrap {
@@ -70,17 +89,33 @@ export class TemplatesManagementService implements OnApplicationBootstrap {
     private readonly minioService: MinioService,
     private readonly configService: ConfigService,
     private readonly docxEngine: DocxEngineService,
+    @Optional()
+    @InjectRepository(DetectedCrime)
+    private readonly detectedCrimeRepo?: Repository<DetectedCrime>,
   ) {}
 
+  private async streamToBuffer(stream: AsyncIterable<Uint8Array | Buffer>): Promise<Buffer> {
+    const chunks: Buffer[] = [];
+    for await (const chunk of stream) {
+      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    }
+    return Buffer.concat(chunks);
+  }
+
   /**
-   * Barcha shablonlar ro'yxatini olish
+   * Barcha shablonlar ro'yxatini olish (script, scope, category, search bo'yicha)
    */
   async getAllTemplates(
     script: 'lotin' | 'krill' = 'lotin',
     category?: string,
     search?: string,
+    scope?: TemplateScope | 'all',
   ): Promise<DocumentTemplateWithDisplayTitle[]> {
     const qb = this.templateRepo.createQueryBuilder('t');
+
+    if (scope && scope !== 'all') {
+      qb.andWhere('t.template_scope = :scope', { scope });
+    }
 
     if (category && category !== 'all') {
       qb.andWhere('t.category = :category', { category });
@@ -88,7 +123,7 @@ export class TemplatesManagementService implements OnApplicationBootstrap {
 
     if (search && search.trim()) {
       qb.andWhere(
-        '(LOWER(t.title) LIKE :search OR LOWER(t.description) LIKE :search OR LOWER(t.category) LIKE :search)',
+        "(LOWER(t.title) LIKE :search OR LOWER(COALESCE(t.title_krill, '')) LIKE :search OR LOWER(COALESCE(t.description, '')) LIKE :search OR LOWER(COALESCE(t.category, '')) LIKE :search)",
         { search: `%${escapeLikePattern(search.toLowerCase().trim())}%` },
       );
     }
@@ -96,7 +131,6 @@ export class TemplatesManagementService implements OnApplicationBootstrap {
     qb.orderBy('t.created_at', 'ASC');
     const templates = await qb.getMany();
 
-    // Agar Krill so'ralsa va title_krill mavjud bo'lsa, uni sarlavha sifatida ko'rsatish
     return templates.map((tpl) => {
       const withTitle: DocumentTemplateWithDisplayTitle = tpl;
       withTitle.displayTitle = script === 'krill' && tpl.title_krill ? tpl.title_krill : tpl.title;
@@ -116,9 +150,11 @@ export class TemplatesManagementService implements OnApplicationBootstrap {
   }
 
   /**
-   * O'zgaruvchilar lug'atini olish (Frontend Drawer uchun)
+   * Shablon doirasiga (TemplateScope) mos o'zgaruvchilar lug'atini olish
    */
-  async getVariablesDictionary(): Promise<TemplateCategoryConfig[]> {
+  async getVariablesDictionary(
+    scope?: TemplateScope | string | null,
+  ): Promise<TemplateCategoryConfig[]> {
     let customSuspectItems: TemplateVariableItem[] = [];
     try {
       const activeConfigs = await this.suspectFieldConfigRepo.find({
@@ -171,19 +207,7 @@ export class TemplatesManagementService implements OnApplicationBootstrap {
       this.logger.warn(`getVariablesDictionary suspect_field_configs olishda xatolik: ${msg}`);
     }
 
-    if (customSuspectItems.length > 0) {
-      return TEMPLATE_VARIABLES_DICTIONARY.map((cat) => {
-        if (cat.id === 'suspect') {
-          return {
-            ...cat,
-            items: customSuspectItems,
-          };
-        }
-        return cat;
-      });
-    }
-
-    return TEMPLATE_VARIABLES_DICTIONARY;
+    return getVariablesDictionaryForScope(scope, customSuspectItems);
   }
 
   /**
@@ -203,42 +227,33 @@ export class TemplatesManagementService implements OnApplicationBootstrap {
         {
           properties: {
             page: {
-              margin: {
-                top: 1440,
-                bottom: 1440,
-                left: 1440,
-                right: 1440,
-              },
+              margin: { top: 1440, bottom: 1440, left: 1440, right: 1440 },
             },
           },
-          children: [
-            new Paragraph({
-              children: [],
-            }),
-          ],
+          children: [new Paragraph({ children: [] })],
         },
       ],
     });
 
     const buffer = await Packer.toBuffer(doc);
     const cleanFileName = `shablon_${Date.now()}.docx`;
-    const folder = 'templates';
-    const fileKey = `${folder}/${cleanFileName}`;
+    const fileKey = `templates/${cleanFileName}`;
 
     const uploaded = await this.minioService.uploadBuffer(
       buffer,
       fileKey,
-      'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      DOCX_MIME,
       cleanFileName,
     );
 
     const docKey = `tpl_${randomUUID().slice(0, 8)}_${Date.now()}`;
 
     const newTemplate = this.templateRepo.create({
-      title: dto.title.trim(),
+      title: cleanTitle,
       title_krill: dto.title_krill?.trim() || null,
       description: dto.description?.trim() || null,
       category: dto.category?.trim() || null,
+      template_scope: dto.template_scope || TemplateScope.APPLICATION_SINGLE,
       file_key: uploaded.key,
       file_name: cleanFileName,
       file_size: buffer.length,
@@ -246,6 +261,8 @@ export class TemplatesManagementService implements OnApplicationBootstrap {
       doc_key: docKey,
       is_active: true,
       available_tags: [],
+      available_tags_krill: [],
+      editable_fields: [],
       created_by_id: user?.sub || user?.id || null,
     });
 
@@ -253,12 +270,13 @@ export class TemplatesManagementService implements OnApplicationBootstrap {
   }
 
   /**
-   * Kompyuterdan .docx shablon faylini yuklash
+   * Kompyuterdan .docx shablon faylini (va ixtiyoriy Kirill faylini) yuklash
    */
   async uploadTemplateFile(
     file: Express.Multer.File,
     dto: CreateTemplateDto,
     user?: TemplateActor | null,
+    krillFile?: Express.Multer.File | null,
   ): Promise<DocumentTemplate> {
     if (!file) {
       throw new BadRequestException('Fayl tanlanmadi');
@@ -269,7 +287,6 @@ export class TemplatesManagementService implements OnApplicationBootstrap {
       throw new BadRequestException('Faqat .docx formatidagi fayllar qabul qilinadi');
     }
 
-    // Shablonni xatoliklarga tekshirish va teglarni ajratib olish
     const validation = this.docxEngine.validateTemplate(file.buffer);
     if (!validation.valid) {
       this.logger.warn(`Yuklangan shablonda ogohlantirishlar: ${validation.errors.join('; ')}`);
@@ -281,9 +298,34 @@ export class TemplatesManagementService implements OnApplicationBootstrap {
     const uploaded = await this.minioService.uploadBuffer(
       file.buffer,
       fileKey,
-      'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      DOCX_MIME,
       cleanFileName,
     );
+
+    let krillUploadedKey: string | null = null;
+    let krillFileName: string | null = null;
+    let krillFileSize = 0;
+    let krillDocKey: string | null = null;
+    let krillTags: string[] = [];
+
+    if (krillFile) {
+      const kExt = krillFile.originalname.split('.').pop()?.toLowerCase();
+      if (kExt !== 'docx') {
+        throw new BadRequestException('Kirill shabloni ham .docx formatida bo‘lishi shart');
+      }
+      const kVal = this.docxEngine.validateTemplate(krillFile.buffer);
+      krillTags = kVal.tags;
+      krillFileName = `tpl_krill_${Date.now()}_${krillFile.originalname.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
+      const kUploaded = await this.minioService.uploadBuffer(
+        krillFile.buffer,
+        `templates/${krillFileName}`,
+        DOCX_MIME,
+        krillFileName,
+      );
+      krillUploadedKey = kUploaded.key;
+      krillFileSize = krillFile.size;
+      krillDocKey = `tplk_${randomUUID().slice(0, 8)}_${Date.now()}`;
+    }
 
     const docKey = `tpl_${randomUUID().slice(0, 8)}_${Date.now()}`;
 
@@ -292,17 +334,76 @@ export class TemplatesManagementService implements OnApplicationBootstrap {
       title_krill: dto.title_krill?.trim() || null,
       description: dto.description?.trim() || null,
       category: dto.category?.trim() || null,
+      template_scope: dto.template_scope || TemplateScope.APPLICATION_SINGLE,
       file_key: uploaded.key,
       file_name: cleanFileName,
       file_size: file.size,
+      file_key_krill: krillUploadedKey,
+      file_name_krill: krillFileName,
+      file_size_krill: krillFileSize,
       version: 1,
       doc_key: docKey,
+      doc_key_krill: krillDocKey,
       is_active: true,
       available_tags: validation.tags,
+      available_tags_krill: krillTags,
+      editable_fields: [],
       created_by_id: user?.sub || user?.id || null,
     });
 
     return this.templateRepo.save(newTemplate);
+  }
+
+  /**
+   * Mavjud shablonning Lotin yoki Kirill .docx fayl variantini yangilash / yuklash
+   */
+  async uploadTemplateVariant(
+    id: string,
+    variant: 'lotin' | 'krill',
+    file: Express.Multer.File,
+  ): Promise<DocumentTemplate> {
+    if (!file) {
+      throw new BadRequestException('Word (.docx) fayli tanlanmadi');
+    }
+    const ext = file.originalname.split('.').pop()?.toLowerCase();
+    if (ext !== 'docx') {
+      throw new BadRequestException('Faqat .docx formatidagi fayllar qabul qilinadi');
+    }
+
+    const tpl = await this.getTemplateById(id);
+    const validation = this.docxEngine.validateTemplate(file.buffer);
+    const cleanFileName = `tpl_${variant}_${Date.now()}_${file.originalname.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
+    const fileKey = `templates/${cleanFileName}`;
+
+    const uploaded = await this.minioService.uploadBuffer(
+      file.buffer,
+      fileKey,
+      DOCX_MIME,
+      cleanFileName,
+    );
+
+    if (variant === 'krill') {
+      if (tpl.file_key_krill && tpl.file_key_krill !== uploaded.key) {
+        await this.minioService.deleteFile(tpl.file_key_krill).catch(() => undefined);
+      }
+      tpl.file_key_krill = uploaded.key;
+      tpl.file_name_krill = cleanFileName;
+      tpl.file_size_krill = file.size;
+      tpl.available_tags_krill = validation.tags;
+      tpl.doc_key_krill = `tplk_${randomUUID().slice(0, 8)}_${Date.now()}`;
+    } else {
+      if (tpl.file_key && tpl.file_key !== uploaded.key) {
+        await this.minioService.deleteFile(tpl.file_key).catch(() => undefined);
+      }
+      tpl.file_key = uploaded.key;
+      tpl.file_name = cleanFileName;
+      tpl.file_size = file.size;
+      tpl.available_tags = validation.tags;
+      tpl.doc_key = `tpl_${randomUUID().slice(0, 8)}_${Date.now()}`;
+    }
+
+    tpl.version += 1;
+    return this.templateRepo.save(tpl);
   }
 
   /**
@@ -321,6 +422,7 @@ export class TemplatesManagementService implements OnApplicationBootstrap {
     if (dto.title_krill !== undefined) tpl.title_krill = dto.title_krill?.trim() || null;
     if (dto.description !== undefined) tpl.description = dto.description?.trim() || null;
     if (dto.category !== undefined) tpl.category = dto.category?.trim() || null;
+    if (dto.template_scope !== undefined) tpl.template_scope = dto.template_scope;
     if (dto.is_active !== undefined) tpl.is_active = dto.is_active;
 
     return this.templateRepo.save(tpl);
@@ -345,18 +447,58 @@ export class TemplatesManagementService implements OnApplicationBootstrap {
   }
 
   /**
-   * ONLYOFFICE uchun shablonni tahrirlash konfiguratsiyasi
+   * Agar foydalanuvchi Kirill variantini ONLYOFFICE da tahrirlamoqchi bo'lsa-yu,
+   * u hali alohida yaratilmagan bo'lsa, Lotin faylidan boshlang'ich nusxa hosil qiladi.
    */
-  async getTemplateEditorConfig(id: string, user?: TemplateActor | null) {
-    const tpl = await this.getTemplateById(id);
+  private async ensureKrillVariantInitialized(tpl: DocumentTemplate): Promise<DocumentTemplate> {
+    if (tpl.file_key_krill) return tpl;
+
+    const lotinStream = await this.minioService.getFileStream(tpl.file_key);
+    const lotinBuf = await this.streamToBuffer(lotinStream);
+
+    const krillName = `krill_${Date.now()}_${tpl.file_name}`;
+    const krillKey = `templates/${krillName}`;
+    const uploaded = await this.minioService.uploadBuffer(lotinBuf, krillKey, DOCX_MIME, krillName);
+
+    tpl.file_key_krill = uploaded.key;
+    tpl.file_name_krill = krillName;
+    tpl.file_size_krill = lotinBuf.length;
+    tpl.doc_key_krill = `tplk_${randomUUID().slice(0, 8)}_${Date.now()}`;
+    tpl.available_tags_krill = tpl.available_tags || [];
+    return this.templateRepo.save(tpl);
+  }
+
+  /**
+   * ONLYOFFICE uchun shablonni tahrirlash konfiguratsiyasi (lotin yoki krill varianti)
+   */
+  async getTemplateEditorConfig(
+    id: string,
+    user?: TemplateActor | null,
+    variant: 'lotin' | 'krill' = 'lotin',
+  ) {
+    let tpl = await this.getTemplateById(id);
+
+    const canEditTemplate = Boolean(
+      user?.role && [Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.INSPECTOR].includes(user.role),
+    );
+
+    if (variant === 'krill' && !tpl.file_key_krill && canEditTemplate) {
+      tpl = await this.ensureKrillVariantInitialized(tpl);
+    }
+
+    const useKrill = variant === 'krill' && Boolean(tpl.file_key_krill);
+    const resourceType = useKrill ? 'tpl_krill' : 'tpl';
 
     const internalServerHost =
       this.configService.get<string>('ONLYOFFICE_SERVER_INTERNAL_HOST') || 'uvd_app_server:3000';
     const onlyOfficeSecret = getOnlyOfficeJwtSecret(this.configService);
-    const signedQuery = createSignedFileAccessQuery('tpl', tpl.id, onlyOfficeSecret, 3600);
+    const signedQuery = createSignedFileAccessQuery(resourceType, tpl.id, onlyOfficeSecret, 3600);
 
-    const fileUrl = `http://${internalServerHost}/templates/${tpl.id}/file?${signedQuery}`;
-    const callbackUrl = `http://${internalServerHost}/templates/${tpl.id}/callback`;
+    const variantParam = useKrill ? 'variant=krill&' : '';
+    const fileUrl = `http://${internalServerHost}/templates/${tpl.id}/file?${variantParam}${signedQuery}`;
+    const callbackUrl = useKrill
+      ? `http://${internalServerHost}/templates/${tpl.id}/callback?variant=krill`
+      : `http://${internalServerHost}/templates/${tpl.id}/callback`;
 
     const actorUser = user?.sub
       ? await this.userRepo.findOne({ where: { auth_id: user.sub } })
@@ -370,18 +512,18 @@ export class TemplatesManagementService implements OnApplicationBootstrap {
         ? `${user.first_name || ''} ${user.last_name || ''}`.trim() || user.username || 'Admin'
         : 'Admin';
 
-    const canEditTemplate = Boolean(
-      user?.role && [Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF, Role.INSPECTOR].includes(user.role),
-    );
+    const docKey = useKrill
+      ? tpl.doc_key_krill || `tplk_${tpl.id}_${new Date(tpl.updated_at).getTime()}`
+      : tpl.doc_key || `tpl_${tpl.id}_${new Date(tpl.updated_at).getTime()}`;
 
-    const docKey = tpl.doc_key || `tpl_${tpl.id}_${new Date(tpl.updated_at).getTime()}`;
+    const displayTitle = useKrill && tpl.title_krill ? tpl.title_krill : tpl.title;
 
     const editorPayload = {
       documentType: 'word',
       document: {
         fileType: 'docx',
         key: docKey,
-        title: `${tpl.title}.docx`,
+        title: `${displayTitle}.docx`,
         url: fileUrl,
         permissions: {
           comment: canEditTemplate,
@@ -397,7 +539,7 @@ export class TemplatesManagementService implements OnApplicationBootstrap {
       },
       editorConfig: {
         mode: canEditTemplate ? 'edit' : 'view',
-        lang: 'uz-UZ',
+        lang: 'ru', // ONLYOFFICE da 'uz' mavjud emasligi sababli 404 oldini olish
         user: {
           id: String(actorUser?.id || user?.sub || 'viewer'),
           name: userName,
@@ -405,6 +547,7 @@ export class TemplatesManagementService implements OnApplicationBootstrap {
         ...(canEditTemplate ? { callbackUrl } : {}),
         customization: {
           autosave: canEditTemplate,
+          forcesave: canEditTemplate,
           chat: false,
           comments: canEditTemplate,
           compactHeader: false,
@@ -420,24 +563,36 @@ export class TemplatesManagementService implements OnApplicationBootstrap {
       ...editorPayload,
       token,
       templateId: tpl.id,
-      title: tpl.title,
+      templateScope: tpl.template_scope || TemplateScope.APPLICATION_SINGLE,
+      variant: useKrill ? 'krill' : 'lotin',
+      hasKrillVariant: Boolean(tpl.file_key_krill),
+      title: displayTitle,
     };
   }
 
-  verifySignedTemplateFileAccess(id: string, exp?: string, sig?: string): boolean {
+  verifySignedTemplateFileAccess(
+    id: string,
+    exp?: string,
+    sig?: string,
+    variant: 'lotin' | 'krill' = 'lotin',
+  ): boolean {
     const onlyOfficeSecret = getOnlyOfficeJwtSecret(this.configService);
-    return verifySignedFileAccessQuery('tpl', id, exp, sig, onlyOfficeSecret);
+    const resourceType = variant === 'krill' ? 'tpl_krill' : 'tpl';
+    return verifySignedFileAccessQuery(resourceType, id, exp, sig, onlyOfficeSecret);
   }
 
   /**
    * Shablon fayli oqimi (OnlyOffice yoki yuklab olish uchun)
    */
-  async getTemplateFileStream(id: string) {
+  async getTemplateFileStream(id: string, variant: 'lotin' | 'krill' = 'lotin') {
     const tpl = await this.getTemplateById(id);
-    const stream = await this.minioService.getFileStream(tpl.file_key);
+    const useKrill = variant === 'krill' && Boolean(tpl.file_key_krill);
+    const targetKey = useKrill && tpl.file_key_krill ? tpl.file_key_krill : tpl.file_key;
+    const stream = await this.minioService.getFileStream(targetKey);
     return {
       stream,
       template: tpl,
+      fileName: useKrill && tpl.file_name_krill ? tpl.file_name_krill : tpl.file_name,
     };
   }
 
@@ -448,19 +603,18 @@ export class TemplatesManagementService implements OnApplicationBootstrap {
     id: string,
     body: Record<string, unknown>,
     req?: Request,
+    variant: 'lotin' | 'krill' = 'lotin',
   ): Promise<{ error: number }> {
     const onlyOfficeSecret = getOnlyOfficeJwtSecret(this.configService);
-    // Xavfsizlik: faqat imzolangan JWT payload qiymatlariga ishonamiz (imzolanmagan body fallback yo'q!)
     const verifiedPayload = req
       ? verifyOnlyOfficeCallbackRequest(req, body, onlyOfficeSecret)
       : body;
 
     const status = verifiedPayload?.status;
     this.logger.log(
-      `ONLYOFFICE template callback keldi (Template ID: ${id}, Status: ${String(status)})`,
+      `ONLYOFFICE template callback keldi (Template ID: ${id}, Variant: ${variant}, Status: ${String(status)})`,
     );
 
-    // 2 = Document is ready for saving, 6 = Force-saved
     if (status === 2 || status === 6) {
       const downloadUrl = typeof verifiedPayload?.url === 'string' ? verifiedPayload.url : '';
       const callbackKey = typeof verifiedPayload?.key === 'string' ? verifiedPayload.key : '';
@@ -470,35 +624,39 @@ export class TemplatesManagementService implements OnApplicationBootstrap {
 
       try {
         const tpl = await this.getTemplateById(id);
-        if (tpl.doc_key && callbackKey && callbackKey !== tpl.doc_key) {
+        const isKrill = variant === 'krill' && Boolean(tpl.file_key_krill);
+        const expectedKey = isKrill ? tpl.doc_key_krill : tpl.doc_key;
+
+        if (expectedKey && callbackKey && callbackKey !== expectedKey) {
           this.logger.warn(`ONLYOFFICE template callback key mos kelmadi (Template ID: ${id})`);
           return { error: 1 };
         }
 
-        // SSRF va o'lcham himoyasi: faqat ichki ishonchli ONLYOFFICE konteyneridan yuklab olamiz
         const internalBaseUrl =
           this.configService.get<string>('ONLYOFFICE_INTERNAL_URL') || 'http://uvd_app_onlyoffice';
         const buffer = await fetchSafeOnlyOfficeFile(downloadUrl, internalBaseUrl);
 
-        // MinIO ga yozish
-        await this.minioService.uploadBuffer(
-          buffer,
-          tpl.file_key,
-          'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-          tpl.file_name,
-        );
+        const targetFileKey = isKrill && tpl.file_key_krill ? tpl.file_key_krill : tpl.file_key;
+        const targetFileName = isKrill && tpl.file_name_krill ? tpl.file_name_krill : tpl.file_name;
 
-        // Yangi teglarni qayta hisoblash
+        await this.minioService.uploadBuffer(buffer, targetFileKey, DOCX_MIME, targetFileName);
+
         const tags = this.docxEngine.extractTags(buffer);
 
         tpl.version += 1;
-        tpl.file_size = buffer.length;
-        tpl.available_tags = tags;
-        tpl.doc_key = `tpl_${randomUUID().slice(0, 8)}_${Date.now()}`;
+        if (isKrill) {
+          tpl.file_size_krill = buffer.length;
+          tpl.available_tags_krill = tags;
+          tpl.doc_key_krill = `tplk_${randomUUID().slice(0, 8)}_${Date.now()}`;
+        } else {
+          tpl.file_size = buffer.length;
+          tpl.available_tags = tags;
+          tpl.doc_key = `tpl_${randomUUID().slice(0, 8)}_${Date.now()}`;
+        }
         await this.templateRepo.save(tpl);
 
         this.logger.log(
-          `Shablon (ID: ${id}) saqlandi (v${tpl.version}, teglar soni: ${tags.length})`,
+          `Shablon (ID: ${id}, ${isKrill ? 'krill' : 'lotin'}) saqlandi (v${tpl.version}, teglar: ${tags.length})`,
         );
       } catch (err) {
         this.logger.error(`ONLYOFFICE shablonini saqlashda xatolik:`, err);
@@ -509,27 +667,227 @@ export class TemplatesManagementService implements OnApplicationBootstrap {
     return { error: 0 };
   }
 
+  private buildSampleApplication(idx = 1): Application {
+    return {
+      id: `sample-app-${idx}`,
+      application_number: `2026-TEST-00${idx}`,
+      description:
+        idx % 2 === 1
+          ? 'Fuqaro Telegram messenjeri orqali pul ko‘paytirish kanaliga 2 500 000 so‘m o‘tkazib berib aldanganligini bildirgan.'
+          : 'Fuqaro Instagram tarmog‘ida onlayn do‘kondan kiyim-kechak buyurtma qilib 1 200 000 so‘m o‘tkazgan va mahsulot kelmagan.',
+      officer_notes: 'Telegram-bot orqali qurilma tekshirildi, APK qo‘riqchi o‘rnatildi.',
+      date: new Date(),
+      citizen: {
+        full_name:
+          idx % 2 === 1 ? 'Ergashev Sanjar To‘g‘aymurodovich' : 'Karimova Malika Rustam qizi',
+        passport: `AA 123456${idx}`,
+        pinfl: `3090678123001${idx}`,
+        phone_number: `+99890123456${idx}`,
+        birth_date: '1988-06-15',
+        gender: idx % 2 === 1 ? 'male' : 'female',
+        address: 'Mustaqillik ko‘chasi, 12-uy',
+        district: { name: idx <= 2 ? 'Qarshi shahri' : 'Koson tumani' },
+        neighborhood: { name: 'Mustaqillik MFY' },
+        occupation: { name: idx % 2 === 1 ? 'O‘qituvchi' : 'Talaba (OTM)' },
+        workplace: {
+          name: idx % 2 === 1 ? '3-son umumta’lim maktabi' : 'Qarshi davlat universiteti',
+        },
+      },
+      crime: {
+        article: idx % 3 === 0 ? '169-modda' : '168-modda',
+        title: idx % 3 === 0 ? 'O‘g‘rilik' : 'Firibgarlik',
+        category: 'Mulkka qarshi jinoyatlar',
+      },
+      crime_method: {
+        name: idx % 2 === 1 ? 'Pul ko‘paytirish' : 'Onlayn savdo',
+        group_name: 'Ijtimoiy muhandislik',
+      },
+      awareness_status: {
+        name: 'IIB targ‘ibot qilgan, bilmasdan bosgan yoki tashlab bergan',
+      },
+      application_status: {
+        name: 'Jarayonda',
+        code: 'PROCESSING',
+      },
+      district_id: idx <= 2 ? 'dist-qarshi-sh' : 'dist-koson',
+      district: { name: idx <= 2 ? 'Qarshi shahri' : 'Koson tumani' },
+      card: {
+        card_number: '8600123456789012',
+        full_name: 'SANJAR ERGASHEV',
+        bank: { name: 'O‘zmilliybank' },
+      },
+      transfer: {
+        id: `tr-sample-${idx}`,
+        amount: idx % 2 === 1 ? 2500000 : 1200000,
+        currency: 'UZS',
+        is_transit: false,
+        receiver_card: {
+          card_number: '9860998877665544',
+          full_name: 'ALIEV VALI',
+          bank: { name: 'Anorbank' },
+        },
+        payment_provider: { name: 'Payme' },
+      },
+      custom_fields: [],
+      damages: [],
+    } as unknown as Application;
+  }
+
+  private buildSampleDetectedCrime(idx = 1): DetectedCrime {
+    const isTheft = idx === 1;
+    return {
+      id: `sample-dc-${idx}`,
+      case_number: `2026-JK-00${idx}`,
+      kusp_number: `KUSP-10${idx}`,
+      title: isTheft
+        ? 'Zararli APK orqali bank kartasidan o‘g‘rilik'
+        : 'Telegram orqali onlayn savdo firibgarligi',
+      description: isTheft
+        ? 'Qarshi shahri “Mustaqillik” MFYda yashovchi fuqaro R.Omonovning 9860 0825 **** 0348 raqamli plastik kartasidan zararli APK ilova orqali 1 699 000 so‘m yashirin ravishda yechib olingan.'
+        : 'Koson tumani “Gulobod” MFYda yashovchi fuqaro H.Yarashova Instagram orqali kiyim-kechak buyurtma qilib 9860 1266 **** 0258 raqamli kartaga 850 000 so‘m o‘tkazib aldangan.',
+      detected_at: new Date(),
+      qualification_type: 'CRIMINAL',
+      crime: {
+        article: isTheft ? '169-modda' : '168-modda',
+        title: isTheft ? 'O‘g‘rilik' : 'Firibgarlik',
+      },
+      crime_part: '3-qismi',
+      crime_band: isTheft ? 'b' : 'v',
+      crime_method: {
+        name: isTheft ? 'Krospay' : 'Onlayn savdo',
+      },
+      district_id: isTheft ? 'dist-1' : 'dist-2',
+      district: { name: isTheft ? 'Qarshi shahri' : 'Koson tumani' },
+      neighborhood: { name: isTheft ? 'Mustaqillik MFY' : 'Gulobod MFY' },
+      detection_source: { name: 'Tezkor monitoring' },
+      investigating_organ: { name: 'Qarshi shahar IIO FMB TB', short_name: 'TB' },
+      investigator: { full_name: 'S.Po‘latov', position: 'Katta tergovchi', rank: 'mayor' },
+      platform: isTheft ? 'Telegram APK' : 'Instagram',
+      estimated_damage: isTheft ? 1699000 : 850000,
+      is_solved: !isTheft,
+      suspects: isTheft
+        ? []
+        : [
+            {
+              role_in_crime: 'KARTA_EGASI',
+              detention_status: 'TILXATDA',
+              is_repeat_offender: false,
+              citizen: {
+                full_name: 'Tolipov Ziyodbek Akram o‘g‘li',
+                birth_date: '2003-04-17',
+                district: { name: 'Qamashi tumani' },
+                neighborhood: { name: 'Navoiy MFY' },
+              },
+            },
+          ],
+      evidences: [
+        {
+          evidence_type: 'BANK_CARD',
+          title: 'Humo plastik kartasi ko‘chirmasi',
+          identifier_value: '9860 1266 **** 0258',
+        },
+      ],
+      measures: [],
+    } as unknown as DetectedCrime;
+  }
+
   /**
-   * Shablonni sinab ko'rish (Test generatsiya)
+   * Shablonni sinab ko'rish (Test generatsiya — barcha 5 ta TemplateScope uchun)
    */
   async testGenerateTemplate(
     templateId: string,
     applicationId?: string,
     script: 'lotin' | 'krill' = 'lotin',
     user?: TemplateActor | null,
+    detectedCrimeId?: string,
   ): Promise<Buffer> {
     const tpl = await this.getTemplateById(templateId);
+    const scope = tpl.template_scope || TemplateScope.APPLICATION_SINGLE;
 
-    // MinIO dan tegishli alifbo (Krill/Lotin) shablon buferini yuklab olamiz
+    const hasDedicatedKrill = Boolean(tpl.file_key_krill);
     const targetFileKey =
       script === 'krill' && tpl.file_key_krill ? tpl.file_key_krill : tpl.file_key;
-    const stream = await this.minioService.getFileStream(targetFileKey);
-    const chunks: Buffer[] = [];
-    for await (const chunk of stream) {
-      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as Uint8Array));
-    }
-    const templateBuffer = Buffer.concat(chunks);
+    const sourceScript: 'lotin' | 'krill' =
+      script === 'krill' && hasDedicatedKrill ? 'krill' : 'lotin';
 
+    const stream = await this.minioService.getFileStream(targetFileKey);
+    const templateBuffer = await this.streamToBuffer(stream);
+
+    // 1. APPLICATION_BULK
+    if (scope === TemplateScope.APPLICATION_BULK) {
+      const sampleApps = [1, 2, 3, 4].map((n) => this.buildSampleApplication(n));
+      const trMap = new Map<string, Transfer[]>();
+      for (const a of sampleApps) {
+        if (a.transfer) trMap.set(a.id, [a.transfer]);
+      }
+      const bulkCtx = buildApplicationsBulkTemplateContext(sampleApps, trMap, user, script);
+      return this.docxEngine.renderTemplate(templateBuffer, bulkCtx, {
+        sourceScript,
+        targetScript: script,
+      });
+    }
+
+    // 2. DETECTED_CRIME_BULK
+    if (scope === TemplateScope.DETECTED_CRIME_BULK) {
+      const sampleCrimes = [1, 2, 3].map((n) => this.buildSampleDetectedCrime(n));
+      const bulkCtx = buildDetectedCrimesBulkTemplateContext(sampleCrimes, user, script);
+      return this.docxEngine.renderTemplate(templateBuffer, bulkCtx, {
+        sourceScript,
+        targetScript: script,
+      });
+    }
+
+    // 3. DETECTED_CRIME_SINGLE (yoki UNIVERSAL_SINGLE ga detectedCrimeId uzatilgan bo'lsa)
+    if (
+      scope === TemplateScope.DETECTED_CRIME_SINGLE ||
+      (scope === TemplateScope.UNIVERSAL_SINGLE && detectedCrimeId)
+    ) {
+      let crimeEntity: DetectedCrime | null = null;
+      if (detectedCrimeId && this.detectedCrimeRepo) {
+        crimeEntity = await this.detectedCrimeRepo.findOne({
+          where: { id: detectedCrimeId, is_deleted: false },
+          relations: {
+            crime: true,
+            crime_method: true,
+            district: true,
+            cyber_district: true,
+            neighborhood: true,
+            detection_source: true,
+            department_service: true,
+            crime_status: true,
+            decision_type: true,
+            investigating_organ: true,
+            investigator: true,
+            suspects: { citizen: { district: true, neighborhood: true } },
+            evidences: { seized_from_citizen: true },
+          },
+        });
+
+        if (crimeEntity && isDistrictScopedRole(user?.role) && user?.sub) {
+          const allowedDistrictIds = await getAllowedDistrictIds(
+            this.userRepo,
+            user as JwtAccessPayload,
+          );
+          assertDistrictAccess(
+            allowedDistrictIds,
+            crimeEntity.district_id,
+            "Siz faqat o'zingizga biriktirilgan tuman jinoyatidan shablon sinay olasiz",
+          );
+        }
+      }
+
+      if (!crimeEntity) {
+        crimeEntity = this.buildSampleDetectedCrime(1);
+      }
+
+      const crimeCtx = buildDetectedCrimeTemplateContext(crimeEntity, user, script, {});
+      return this.docxEngine.renderTemplate(templateBuffer, crimeCtx, {
+        sourceScript,
+        targetScript: script,
+      });
+    }
+
+    // 4. APPLICATION_SINGLE va UNIVERSAL_SINGLE (default)
     let application: Application | null = null;
     let transfers: Transfer[] = [];
 
@@ -540,20 +898,29 @@ export class TemplatesManagementService implements OnApplicationBootstrap {
           citizen: {
             district: true,
             neighborhood: true,
+            occupation: true,
+            occupation_category: true,
+            workplace: true,
           },
           crime: true,
+          crime_method: true,
           district: true,
-          card: {
-            bank: true,
-          },
+          card: { bank: true },
           transfer: {
-            sender_card: true,
-            receiver_card: {
-              bank: true,
-            },
+            sender_card: { bank: true },
+            receiver_card: { bank: true },
             payment_provider: true,
           },
           application_status: true,
+          awareness_status: true,
+          source: true,
+          department_service: true,
+          decision_type: true,
+          rejection_reason: true,
+          workplace: true,
+          parent_application: true,
+          root_application: true,
+          damages: true,
           custom_fields: {
             citizen: { district: true, neighborhood: true },
             card: { bank: true },
@@ -564,7 +931,7 @@ export class TemplatesManagementService implements OnApplicationBootstrap {
         },
       });
 
-      if (application && user?.role === Role.DISTRICT_OFFICER && user.sub) {
+      if (application && isDistrictScopedRole(user?.role) && user?.sub) {
         const allowedDistrictIds = await getAllowedDistrictIds(
           this.userRepo,
           user as JwtAccessPayload,
@@ -579,117 +946,37 @@ export class TemplatesManagementService implements OnApplicationBootstrap {
       transfers = await this.transferRepo.find({
         where: { application_id: applicationId },
         relations: {
-          sender_card: true,
-          receiver_card: {
-            bank: true,
-          },
+          sender_card: { bank: true },
+          receiver_card: { bank: true },
           payment_provider: true,
         },
       });
     }
 
-    // Agar berilgan ariza topilmasa yoki ko'rsatilmagan bo'lsa, namunaviy mockup ma'lumotlar tuzamiz
     if (!application) {
-      application = {
-        application_number: '2026-TEST-001',
-        description:
-          'Namunaviy sinov arizasi matni. Telegram messenjeri orqali firibgarlik holati.',
-        date: new Date(),
-        citizen: {
-          full_name: 'Ergashev Sanjar To‘g‘aymurodovich',
-          passport: 'AA 1234567',
-          pinfl: '30906781230012',
-          phone_number: '+998901234567',
-          birth_date: '1985-06-15',
-          gender: 'male',
-          address: 'Qarshi shahri, Mustaqillik ko‘chasi, 12-uy',
-          district: { name: 'Qarshi shahri' },
-          neighborhood: { name: 'Mustaqillik MFY' },
-        },
-        crime: {
-          article: '168-modda',
-          part: '3-qismi',
-          title: 'Firibgarlik',
-          category: 'Mulkka qarshi jinoyatlar',
-          description:
-            'O‘zganing mulkini aldash yoki ishonchni suiiste’mol qilish yo‘li bilan talon-toroj qilish',
-        },
-        application_status: {
-          name: 'Jarayonda',
-          code: 'PROCESSING',
-          description: 'Ariza bo‘yicha tergov harakatlari olib borilmoqda',
-        },
-        custom_fields: [
-          {
-            key: 'dalil_tavsifi',
-            label: 'Dalillar tavsifi',
-            value: 'Fuqaroning telefoni ko‘zdan kechirildi va skrinshotlar ilova qilindi',
-          },
-        ],
-        district: { name: 'Qarshi tumani' },
-        card: {
-          card_number: '8600123456789012',
-          full_name: 'SANJAR ERGASHEV',
-          bank: { name: 'O‘zmilliybank' },
-        },
-        transfer: {
-          amount: 5000000,
-          receiver_card: {
-            card_number: '9860998877665544',
-            full_name: 'ALIEV VALI',
-            bank: { name: 'Anorbank' },
-          },
-        },
-      } as unknown as Application;
-
-      transfers = [
-        {
-          amount: 2500000,
-          sender_card: { card_number: '8600123456789012' },
-          receiver_card: { card_number: '9860998877665544' },
-          transfer_date: '01.07.2026',
-          transfer_time: '14:35',
-          payment_provider: { name: 'Payme' },
-          status: 'BAJARILDI',
-        },
-        {
-          amount: 2500000,
-          sender_card: { card_number: '8600123456789012' },
-          receiver_card: { card_number: '9860998877665544' },
-          transfer_date: '01.07.2026',
-          transfer_time: '14:37',
-          payment_provider: { name: 'Payme' },
-          status: 'BAJARILDI',
-        },
-      ] as unknown as Transfer[];
+      application = this.buildSampleApplication(1);
+      transfers = application.transfer ? [application.transfer] : [];
     }
 
     const context = buildTemplateContext(application, transfers, user, script, {});
-
-    return this.docxEngine.renderTemplate(templateBuffer, context);
+    return this.docxEngine.renderTemplate(templateBuffer, context, {
+      sourceScript,
+      targetScript: script,
+    });
   }
 
   /**
-   * Dastlabki 5 ta rasmiy shablonni bazaga avtomatik kiritish (Seeder)
+   * Boshlang'ich va yangi rasmiy shablonlarni idempotent sinxronlash (Seeder & Upgrader)
    */
   async seedDefaultTemplatesIfEmpty(): Promise<void> {
     try {
-      const count = await this.templateRepo.count();
-      if (count > 0) {
-        return;
-      }
-
-      this.logger.log(
-        'Shablonlar jadvali bo‘sh. Boshlang‘ich rasmiy shablonlar bazaga kiritilmoqda...',
-      );
-
       const possibleDirs = [
         path.resolve(process.cwd(), 'templates'),
+        path.resolve(process.cwd(), 'server/templates'),
         path.resolve(process.cwd(), 'docx_templates'),
-        path.resolve(process.cwd(), '../docx_templates'),
         path.resolve(process.cwd(), '../templates'),
-        path.resolve(__dirname, '../../../../../../docx_templates'),
         path.resolve(__dirname, '../../../../../../templates'),
+        path.resolve(__dirname, '../../../../../templates'),
       ];
 
       let baseTemplatesDir = '';
@@ -700,132 +987,107 @@ export class TemplatesManagementService implements OnApplicationBootstrap {
         }
       }
 
-      if (!baseTemplatesDir) {
-        this.logger.warn('docx_templates papkasi topilmadi, seeder o‘tkazib yuborildi');
-        return;
-      }
+      const officialArtifacts = await buildOfficialSeedTemplates(baseTemplatesDir || undefined);
 
-      const defaultSeeds = [
-        {
-          title: 'Tushuntirish xati (Telegram orqali firibgarlik)',
-          title_krill: 'Тушунтириш хати (Телеграм орқали фирибгарлик)',
-          category: 'Tushuntirish xati',
-          description:
-            'Fuqaroning Telegram akkaunti buzilishi yoki uning nomidan tanishlaridan pul so‘rash holati bo‘yicha 2 betlik tushuntirish xati',
-          lotinFileName: '1. TUSHUNTIRISH XATI NAMUNA LOTINDA.docx',
-          krillFileName: '1. TUSHUNTIRISH XATI NAMUNA KRILLDA.docx',
-        },
-        {
-          title: 'Tushuntirish xati (Zararli APK ilova)',
-          title_krill: 'Тушунтириш хати (Зарарли АПК илова)',
-          category: 'Tushuntirish xati',
-          description:
-            'Soxta reklama yoki zararli APK ilova o‘rnatilgach bank kartasidan pul mablag‘lari yechilishi holati bo‘yicha 2 betlik tushuntirish xati',
-          lotinFileName: '2. TUSHUNTIRISH XATI NAMUNA LOTINDA.docx',
-          krillFileName: '2. TUSHUNTIRISH XATI NAMUNA KRILLDA.docx',
-        },
-        {
-          title: 'Murojaat bayonnomasi (1-betlik)',
-          title_krill: 'Мурожаат баённомаси (1-бетлик)',
-          category: 'Bayonnoma',
-          description: 'Fuqaroning ariza yoki murojaati yuzasidan 1 betlik rasmiy bayonnoma',
-          lotinFileName: '4. BAYONNOMA 1 BET LOTINDA.docx',
-          krillFileName: '4. BAYONNOMA 1 BET.docx',
-        },
-        {
-          title: 'Sanksiya iltimosnomasi (O‘g‘rilik)',
-          title_krill: 'Санкция илтимосномаси (Ўғрилик)',
-          category: 'Sanksiya',
-          description:
-            'Bank kartasidan o‘g‘irlangan mablag‘lar yuzasidan prokurorga sanksiya berish haqida iltimosnoma',
-          lotinFileName: 'Sanksiya O‘G‘RILIK NAMUNA LOTINDA.docx',
-          krillFileName: 'Санкция ЎҒРИЛИК НАМУНА.docx',
-        },
-        {
-          title: 'Sanksiya iltimosnomasi (Firibgarlik)',
-          title_krill: 'Санкция илтимосномаси (Фирибгарлик)',
-          category: 'Sanksiya',
-          description: 'Firibgarlik holati bo‘yicha prokurorga sanksiya berish haqida iltimosnoma',
-          lotinFileName: 'Sanksiya firibgarlik NAMUNA LOTINDA.docx',
-          krillFileName: 'Санкция фирибгарлик НАМУНА.docx',
-        },
-      ];
-
-      for (const item of defaultSeeds) {
-        const lotinPath = path.join(baseTemplatesDir, 'lotin', item.lotinFileName);
-        const krillPath = path.join(baseTemplatesDir, 'krill', item.krillFileName);
-
-        if (!fs.existsSync(lotinPath)) {
-          this.logger.warn(`Lotin fayli topilmadi: ${lotinPath}`);
+      for (const item of officialArtifacts) {
+        // 1. template_code bo'yicha allaqachon mavjudligini tekshiramiz
+        let existing = await this.templateRepo.findOne({
+          where: { template_code: item.template_code },
+        });
+        if (existing) {
           continue;
         }
 
-        const lotinRawBuffer = fs.readFileSync(lotinPath);
-        // Shablon ichidagi namuna ismlarni teglarga aylantirish
-        const zip = new PizZip(lotinRawBuffer);
-        let xml = zip.file('word/document.xml')?.asText() || '';
-
-        xml = xml.split('Ergashev Sanjar Togaymurodovich').join('{{citizen.full_name}}');
-        xml = xml.split('S.Ergashev').join('{{citizen.short_name}}');
-        xml = xml.split('A.S.Ismoilovga').join('{{head.title}}');
-        xml = xml.split('+99897 222 25 25').join('{{citizen.phone}}');
-
-        zip.file('word/document.xml', xml);
-        const transformedLotinBuffer = zip.generate({ type: 'nodebuffer' });
-
-        const lotinKey = `templates/seed_${Date.now()}_${item.lotinFileName.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
-        await this.minioService.uploadBuffer(
-          transformedLotinBuffer,
-          lotinKey,
-          'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-          item.lotinFileName,
-        );
-
-        let krillKey: string | null = null;
-        if (fs.existsSync(krillPath)) {
-          const krillRawBuffer = fs.readFileSync(krillPath);
-          const krillZip = new PizZip(krillRawBuffer);
-          let kXml = krillZip.file('word/document.xml')?.asText() || '';
-          kXml = kXml.split('Эргашев Санжар Тогаймуродович').join('{{citizen.full_name}}');
-          kXml = kXml.split('С.Эргашев').join('{{citizen.short_name}}');
-          kXml = kXml.split('А.С.Исмоиловга').join('{{head.title}}');
-          kXml = kXml.split('+99897 222 25 25').join('{{citizen.phone}}');
-
-          krillZip.file('word/document.xml', kXml);
-          const transformedKrillBuffer = krillZip.generate({ type: 'nodebuffer' });
-
-          krillKey = `templates/seed_${Date.now()}_${item.krillFileName.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
-          await this.minioService.uploadBuffer(
-            transformedKrillBuffer,
-            krillKey,
-            'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-            item.krillFileName,
-          );
+        // 2. Eski (template_code = null, version = 1) chala seed qilingan yozuv bo'lsa, uni joyida yangilaymiz
+        const legacyUnmodified = await this.templateRepo.findOne({
+          where: {
+            title: item.title,
+            template_code: IsNull(),
+            version: 1,
+          },
+        });
+        if (!legacyUnmodified && item.template_scope === TemplateScope.APPLICATION_SINGLE) {
+          // Eski seederdagi "Sanksiya iltimosnomasi..." nomlarini ham tekshiramiz
+          const candidates = await this.templateRepo.find({
+            where: { template_code: IsNull(), version: 1, created_by_id: IsNull() },
+          });
+          existing =
+            candidates.find(
+              (c) => c.file_name === item.lotinFileName && LEGACY_BROKEN_SEED_TITLES.has(c.title),
+            ) || null;
+        } else {
+          existing = legacyUnmodified;
         }
 
-        const tags = this.docxEngine.extractTags(transformedLotinBuffer);
+        const lotinKey = `templates/official_${item.template_code}_lotin.docx`;
+        const krillKey = `templates/official_${item.template_code}_krill.docx`;
+
+        await this.minioService.uploadBuffer(
+          item.lotinBuffer,
+          lotinKey,
+          DOCX_MIME,
+          item.lotinFileName,
+        );
+        await this.minioService.uploadBuffer(
+          item.krillBuffer,
+          krillKey,
+          DOCX_MIME,
+          item.krillFileName,
+        );
+
+        const lotinTags = this.docxEngine.extractTags(item.lotinBuffer);
+        const krillTags = this.docxEngine.extractTags(item.krillBuffer);
         const docKey = `tpl_${randomUUID().slice(0, 8)}_${Date.now()}`;
+        const docKeyKrill = `tplk_${randomUUID().slice(0, 8)}_${Date.now()}`;
 
-        const tpl = this.templateRepo.create({
-          title: item.title,
-          title_krill: item.title_krill,
-          description: item.description,
-          category: item.category,
-          file_key: lotinKey,
-          file_key_krill: krillKey,
-          file_name: item.lotinFileName,
-          file_size: transformedLotinBuffer.length,
-          version: 1,
-          doc_key: docKey,
-          is_active: true,
-          available_tags: tags,
-        });
-
-        await this.templateRepo.save(tpl);
-        this.logger.log(`Shablon bazaga kiritildi: ${tpl.title}`);
+        if (existing) {
+          existing.template_code = item.template_code;
+          existing.template_scope = item.template_scope;
+          existing.title = item.title;
+          existing.title_krill = item.title_krill;
+          existing.category = item.category;
+          existing.description = item.description;
+          existing.file_key = lotinKey;
+          existing.file_name = item.lotinFileName;
+          existing.file_size = item.lotinBuffer.length;
+          existing.doc_key = docKey;
+          existing.available_tags = lotinTags;
+          existing.file_key_krill = krillKey;
+          existing.file_name_krill = item.krillFileName;
+          existing.file_size_krill = item.krillBuffer.length;
+          existing.doc_key_krill = docKeyKrill;
+          existing.available_tags_krill = krillTags;
+          existing.editable_fields = item.editable_fields;
+          await this.templateRepo.save(existing);
+          this.logger.log(`Eski shablon toza teglarga yangilandi: ${existing.title}`);
+        } else {
+          const created = this.templateRepo.create({
+            template_code: item.template_code,
+            template_scope: item.template_scope,
+            title: item.title,
+            title_krill: item.title_krill,
+            description: item.description,
+            category: item.category,
+            file_key: lotinKey,
+            file_name: item.lotinFileName,
+            file_size: item.lotinBuffer.length,
+            doc_key: docKey,
+            available_tags: lotinTags,
+            file_key_krill: krillKey,
+            file_name_krill: item.krillFileName,
+            file_size_krill: item.krillBuffer.length,
+            doc_key_krill: docKeyKrill,
+            available_tags_krill: krillTags,
+            editable_fields: item.editable_fields,
+            version: 1,
+            is_active: true,
+          });
+          await this.templateRepo.save(created);
+          this.logger.log(
+            `Rasmiy shablon bazaga kiritildi: ${created.title} [${created.template_scope}]`,
+          );
+        }
       }
-
-      this.logger.log('Boshlang‘ich shablonlar muvaffaqiyatli yuklandi!');
     } catch (e: unknown) {
       this.logger.error(`Shablonlarni seeder qilishda xatolik:`, e);
     }

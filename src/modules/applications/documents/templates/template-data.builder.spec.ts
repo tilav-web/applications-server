@@ -1,3 +1,4 @@
+import { ApplicationRepeatType } from '../../../../common/enums/appeal-classification.enum';
 import { ApplicationDamageType } from '../../../../common/enums/damage-type.enum';
 import type { Application } from '../../application.entity';
 import type { Transfer } from '../../transfers/transfer.entity';
@@ -39,15 +40,14 @@ describe('buildTemplateContext (Official Word Document Data Builder)', () => {
     } as unknown as Application;
 
     const allTransfers = [
-      primaryTr, // duplicate of application.transfer -> counted once
+      primaryTr,
       { id: 'tr-2', amount: 8_000_000, currency: 'UZS', is_transit: false } as Transfer,
-      { id: 'tr-transit', amount: 15_000_000, currency: 'UZS', is_transit: true } as Transfer, // transit hop -> excluded!
-      { id: 'tr-usd', amount: 1_000, currency: 'USD', is_transit: false } as Transfer, // USD -> excluded from UZS sum
+      { id: 'tr-transit', amount: 15_000_000, currency: 'UZS', is_transit: true } as Transfer,
+      { id: 'tr-usd', amount: 1_000, currency: 'USD', is_transit: false } as Transfer,
     ];
 
     const ctx = buildTemplateContext(app, allTransfers, null, 'lotin');
 
-    // 2M + 8M + 5M + 10M = 25,000,000 UZS
     expect(ctx.total_amount.replace(/\s+/g, ' ')).toBe('25 000 000');
     expect(ctx.total_stolen_amount.replace(/\s+/g, ' ')).toBe('25 000 000');
     expect(ctx.total_amount_words.toLowerCase()).toContain('yigirma besh million');
@@ -89,5 +89,61 @@ describe('buildTemplateContext (Official Word Document Data Builder)', () => {
       damages: [],
     } as unknown as Application;
     expect(buildTemplateContext(transitOnlyApp, []).total_amount).toBe('0');
+  });
+
+  it('normalizes Cyrillic DB values into Latin when script=lotin and populates universal record.*, occupation, workplace, and repeat fields', () => {
+    const app = {
+      id: 'app-rel-1',
+      application_number: 'M-2026-777',
+      date: new Date('2026-11-28T10:00:00Z'),
+      repeat_type: ApplicationRepeatType.REPEAT,
+      parent_application: {
+        id: 'app-parent-1',
+        application_number: 'M-2026-100',
+        date: new Date('2026-10-05T10:00:00Z'),
+      },
+      district: { id: 'd-1', name: 'Қарши шаҳри' },
+      crime: { id: 'c-1', article: '168-модда', title: 'Фирибгарлик' },
+      crime_method: { id: 'cm-1', name: 'Зарарли АПК илова', group_name: 'АПК' },
+      awareness_status: { id: 'aw-1', name: 'Хабардор бўлмаган' },
+      source: { id: 's-1', name: '102 тизими' },
+      workplace: { id: 'w-1', name: '15-мактаб' },
+      work_position: 'Ўқитувчи',
+      officer_notes: 'Такрорий мурожаат',
+      citizen: {
+        id: 'cit-1',
+        full_name: 'Алиев Вали Каримович',
+        phone_number: '+998901234567',
+        district: { id: 'd-1', name: 'Қарши шаҳри' },
+        neighborhood: { id: 'm-1', name: 'Наво МФЙ' },
+        occupation: { id: 'occ-1', name: 'Педагог' },
+      },
+      damages: [
+        {
+          id: 'dmg-apk',
+          damage_type: ApplicationDamageType.ONLINE_CREDIT,
+          amount: 12_500_000,
+          currency: 'UZS',
+        },
+      ],
+    } as unknown as Application;
+
+    const lotinCtx = buildTemplateContext(app, [], null, 'lotin');
+    const record = lotinCtx.record as Record<string, string>;
+    const appBlock = lotinCtx.application as Record<string, string>;
+
+    expect(lotinCtx.crime_method).toContain('Zararli APK ilova');
+    expect(lotinCtx.occupation).toContain('Pedagog');
+    expect(lotinCtx.workplace).toContain('15-maktab');
+    expect(lotinCtx.awareness_status).toContain('Xabardor');
+    expect(appBlock.parent_number).toBe('M-2026-100');
+    expect(record.entity_type).toBe('application');
+    expect(record.number).toBe('M-2026-777');
+    expect(record.district_name).toContain('Qarshi');
+    expect(record.damage_amount.replace(/\s+/g, ' ')).toBe('12 500 000');
+
+    const krillCtx = buildTemplateContext(app, [], null, 'krill');
+    expect(krillCtx.crime_method).toBe('Зарарли АПК илова');
+    expect((krillCtx.record as Record<string, string>).district_name).toBe('Қарши шаҳри');
   });
 });

@@ -4,6 +4,8 @@ import { Readable } from 'stream';
 import type { Repository } from 'typeorm';
 
 import { Role } from '../../../../common/enums/role.enum';
+import { TemplateScope } from '../../../../common/enums/template-scope.enum';
+import type { DetectedCrime } from '../../../detected-crimes/entities/detected-crime.entity';
 import type { MinioService } from '../../../minio/minio.service';
 import type { User } from '../../../users/user.entity';
 import type { Application } from '../../application.entity';
@@ -35,6 +37,7 @@ describe('TemplatesManagementService', () => {
     createQueryBuilder: jest.Mock;
   };
   let applicationRepo: { findOne: jest.Mock };
+  let detectedCrimeRepo: { findOne: jest.Mock };
   let transferRepo: { find: jest.Mock };
   let suspectFieldConfigRepo: { find: jest.Mock };
   let userRepo: { findOne: jest.Mock };
@@ -56,6 +59,7 @@ describe('TemplatesManagementService', () => {
       createQueryBuilder: jest.fn(() => createMockQb()),
     };
     applicationRepo = { findOne: jest.fn() };
+    detectedCrimeRepo = { findOne: jest.fn() };
     transferRepo = { find: jest.fn().mockResolvedValue([]) };
     suspectFieldConfigRepo = { find: jest.fn().mockResolvedValue([]) };
     userRepo = { findOne: jest.fn().mockResolvedValue(null) };
@@ -87,24 +91,54 @@ describe('TemplatesManagementService', () => {
       minioService as unknown as MinioService,
       configService as unknown as ConfigService,
       docxEngine as unknown as DocxEngineService,
+      detectedCrimeRepo as unknown as Repository<DetectedCrime>,
     );
   });
 
-  describe('getAllTemplates & getTemplateById', () => {
-    it('escapes LIKE wildcards and resolves displayTitle according to requested script', async () => {
+  describe('getAllTemplates, getVariablesDictionary & getTemplateById', () => {
+    it('filters by template_scope, escapes LIKE wildcards, and resolves displayTitle according to requested script', async () => {
       const qb = createMockQb([
-        { id: 't1', title: 'Sanksiya', title_krill: 'Санкция' },
+        {
+          id: 't1',
+          title: 'Murojaatlar tahlili',
+          title_krill: 'Мурожаатлар таҳлили',
+          template_scope: TemplateScope.APPLICATION_BULK,
+        },
         { id: 't2', title: 'Bayonnoma', title_krill: null },
       ]);
       templateRepo.createQueryBuilder.mockReturnValue(qb);
 
-      const list = await service.getAllTemplates('krill', 'Sanksiya', '100%_test');
+      const list = await service.getAllTemplates(
+        'krill',
+        'Tahlil',
+        '100%_test',
+        TemplateScope.APPLICATION_BULK,
+      );
 
+      expect(qb.andWhere).toHaveBeenCalledWith('t.template_scope = :scope', {
+        scope: TemplateScope.APPLICATION_BULK,
+      });
       expect(qb.andWhere).toHaveBeenCalledWith(expect.stringContaining('LIKE :search'), {
         search: '%100\\%\\_test%',
       });
-      expect(list[0].displayTitle).toBe('Санкция');
+      expect(list[0].displayTitle).toBe('Мурожаатлар таҳлили');
       expect(list[1].displayTitle).toBe('Bayonnoma');
+    });
+
+    it('returns distinct variable dictionaries for all 5 TemplateScopes', async () => {
+      const appBulkDict = await service.getVariablesDictionary(TemplateScope.APPLICATION_BULK);
+      const dcBulkDict = await service.getVariablesDictionary(TemplateScope.DETECTED_CRIME_BULK);
+      const universalDict = await service.getVariablesDictionary(TemplateScope.UNIVERSAL_SINGLE);
+
+      expect(
+        appBulkDict.some((cat) => cat.items.some((i) => i.rawKey.includes('by_district'))),
+      ).toBe(true);
+      expect(
+        dcBulkDict.some((cat) => cat.items.some((i) => i.rawKey.includes('theft_count'))),
+      ).toBe(true);
+      expect(
+        universalDict.some((cat) => cat.items.some((i) => i.rawKey.startsWith('record.'))),
+      ).toBe(true);
     });
 
     it('throws NotFoundException when template does not exist', async () => {
@@ -113,11 +147,17 @@ describe('TemplatesManagementService', () => {
     });
   });
 
-  describe('createBlankTemplate, uploadTemplateFile, updateTemplate & deleteTemplate', () => {
-    it('rejects blank title on createBlankTemplate and updateTemplate, and handles nullable title_krill/category cleanly', async () => {
+  describe('createBlankTemplate, uploadTemplateFile, uploadTemplateVariant, updateTemplate & deleteTemplate', () => {
+    it('rejects blank title on createBlankTemplate and updateTemplate, and persists template_scope cleanly', async () => {
       await expect(service.createBlankTemplate({ title: '   ' })).rejects.toThrow(
         BadRequestException,
       );
+
+      const created = await service.createBlankTemplate({
+        title: 'Jinoyat tahlili shabloni',
+        template_scope: TemplateScope.DETECTED_CRIME_BULK,
+      });
+      expect(created.template_scope).toBe(TemplateScope.DETECTED_CRIME_BULK);
 
       templateRepo.findOne.mockResolvedValue({ id: 't1', title: 'Old', title_krill: 'Эски' });
       await expect(service.updateTemplate('t1', { title: '   ' })).rejects.toThrow(
@@ -128,13 +168,15 @@ describe('TemplatesManagementService', () => {
         title: 'New Title',
         title_krill: '',
         category: '',
+        template_scope: TemplateScope.UNIVERSAL_SINGLE,
       });
       expect(updated.title).toBe('New Title');
       expect(updated.title_krill).toBeNull();
       expect(updated.category).toBeNull();
+      expect(updated.template_scope).toBe(TemplateScope.UNIVERSAL_SINGLE);
     });
 
-    it('rejects missing or non-.docx files in uploadTemplateFile and stores extracted tags on valid upload', async () => {
+    it('supports uploading both Lotin and Kirill .docx files in uploadTemplateFile and updating variant via uploadTemplateVariant', async () => {
       await expect(
         service.uploadTemplateFile(undefined as unknown as Express.Multer.File, { title: 'X' }),
       ).rejects.toThrow(BadRequestException);
@@ -148,16 +190,38 @@ describe('TemplatesManagementService', () => {
 
       const saved = await service.uploadTemplateFile(
         {
-          originalname: 'sanksiya namuna.docx',
-          buffer: Buffer.from('docx'),
-          size: 4,
+          originalname: 'sanksiya_lotin.docx',
+          buffer: Buffer.from('docx-lotin'),
+          size: 10,
         } as Express.Multer.File,
-        { title: 'Sanksiya' },
+        { title: 'Sanksiya', template_scope: TemplateScope.APPLICATION_SINGLE },
         { sub: 'auth-1' },
+        {
+          originalname: 'sanksiya_krill.docx',
+          buffer: Buffer.from('docx-krill'),
+          size: 12,
+        } as Express.Multer.File,
       );
 
       expect(saved.available_tags).toEqual(['citizen.full_name']);
-      expect(minioService.uploadBuffer).toHaveBeenCalledTimes(1);
+      expect(saved.file_key_krill).toContain('tpl_krill_');
+      expect(minioService.uploadBuffer).toHaveBeenCalledTimes(2);
+
+      // Update krill variant via uploadTemplateVariant
+      templateRepo.findOne.mockResolvedValue({
+        id: 't1',
+        version: 1,
+        file_key: 'templates/lotin.docx',
+        file_key_krill: 'templates/old_krill.docx',
+      });
+      const updatedVariant = await service.uploadTemplateVariant('t1', 'krill', {
+        originalname: 'new_krill.docx',
+        buffer: Buffer.from('new-krill'),
+        size: 9,
+      } as Express.Multer.File);
+      expect(minioService.deleteFile).toHaveBeenCalledWith('templates/old_krill.docx');
+      expect(updatedVariant.version).toBe(2);
+      expect(updatedVariant.file_key_krill).toContain('tpl_krill_');
     });
 
     it('deletes both Lotin and Krill MinIO files on deleteTemplate', async () => {
@@ -172,22 +236,32 @@ describe('TemplatesManagementService', () => {
     });
   });
 
-  describe('ONLYOFFICE editor config & callback & testGenerateTemplate', () => {
-    it('gives edit mode + callbackUrl to ADMIN and view-only mode without callbackUrl to BOSS', async () => {
+  describe('ONLYOFFICE editor config (lotin & krill variants) & callback & 5-scope testGenerateTemplate', () => {
+    it('gives edit mode + lang=ru + forcesave + variant=krill callbackUrl to ADMIN and view-only mode without callbackUrl to BOSS', async () => {
       templateRepo.findOne.mockResolvedValue({
         id: 't1',
         title: 'Shablon',
+        title_krill: 'Шаблон',
+        file_key: 'templates/lotin.docx',
+        file_key_krill: 'templates/krill.docx',
         doc_key: 'tpl_key_1',
+        doc_key_krill: 'tplk_key_1',
         updated_at: new Date(),
       });
 
-      const adminCfg = await service.getTemplateEditorConfig('t1', {
-        sub: 'u1',
-        role: Role.ADMIN,
-        username: 'admin',
-      });
-      expect(adminCfg.editorConfig.mode).toBe('edit');
-      expect(adminCfg.editorConfig.callbackUrl).toContain('/templates/t1/callback');
+      const adminKrillCfg = await service.getTemplateEditorConfig(
+        't1',
+        { sub: 'u1', role: Role.ADMIN, username: 'admin' },
+        'krill',
+      );
+      expect(adminKrillCfg.editorConfig.mode).toBe('edit');
+      expect(adminKrillCfg.editorConfig.lang).toBe('ru');
+      expect(adminKrillCfg.editorConfig.customization.forcesave).toBe(true);
+      expect(adminKrillCfg.editorConfig.callbackUrl).toContain(
+        '/templates/t1/callback?variant=krill',
+      );
+      expect(adminKrillCfg.document.key).toBe('tplk_key_1');
+      expect(adminKrillCfg.document.url).toContain('variant=krill');
 
       const bossCfg = await service.getTemplateEditorConfig('t1', {
         sub: 'u2',
@@ -211,20 +285,46 @@ describe('TemplatesManagementService', () => {
       expect(mismatch).toEqual({ error: 1 });
     });
 
-    it('uses file_key_krill for krill script and enforces DISTRICT_OFFICER scope when testing against an application', async () => {
-      templateRepo.findOne.mockResolvedValue({
-        id: 't1',
-        file_key: 'templates/lotin.docx',
-        file_key_krill: 'templates/krill.docx',
+    it('test-generates across APPLICATION_BULK, DETECTED_CRIME_BULK, DETECTED_CRIME_SINGLE, and enforces DISTRICT_OFFICER RBAC', async () => {
+      // APPLICATION_BULK sample generation
+      templateRepo.findOne.mockResolvedValueOnce({
+        id: 't-app-bulk',
+        template_scope: TemplateScope.APPLICATION_BULK,
+        file_key: 'templates/app_bulk_lotin.docx',
+        file_key_krill: 'templates/app_bulk_krill.docx',
       });
+      await service.testGenerateTemplate('t-app-bulk', undefined, 'krill');
+      expect(minioService.getFileStream).toHaveBeenCalledWith('templates/app_bulk_krill.docx');
+      expect(docxEngine.renderTemplate).toHaveBeenCalledWith(
+        expect.any(Buffer),
+        expect.objectContaining({ total_count: 4 }),
+        expect.objectContaining({ sourceScript: 'krill', targetScript: 'krill' }),
+      );
 
-      await service.testGenerateTemplate('t1', undefined, 'krill');
-      expect(minioService.getFileStream).toHaveBeenCalledWith('templates/krill.docx');
+      // DETECTED_CRIME_BULK sample generation
+      templateRepo.findOne.mockResolvedValueOnce({
+        id: 't-dc-bulk',
+        template_scope: TemplateScope.DETECTED_CRIME_BULK,
+        file_key: 'templates/dc_bulk.docx',
+        file_key_krill: null,
+      });
+      await service.testGenerateTemplate('t-dc-bulk', undefined, 'krill');
+      expect(docxEngine.renderTemplate).toHaveBeenLastCalledWith(
+        expect.any(Buffer),
+        expect.objectContaining({ total_count: 3 }),
+        expect.objectContaining({ sourceScript: 'lotin', targetScript: 'krill' }),
+      );
 
+      // DISTRICT_OFFICER district scope enforcement on application
+      templateRepo.findOne.mockResolvedValueOnce({
+        id: 't-app-single',
+        template_scope: TemplateScope.APPLICATION_SINGLE,
+        file_key: 'templates/lotin.docx',
+      });
       applicationRepo.findOne.mockResolvedValue({ id: 'app-other', district_id: 'dist-2' });
       userRepo.findOne.mockResolvedValue({ assigned_districts: [{ id: 'dist-1' }] });
       await expect(
-        service.testGenerateTemplate('t1', 'app-other', 'lotin', {
+        service.testGenerateTemplate('t-app-single', 'app-other', 'lotin', {
           sub: 'auth-off',
           role: Role.DISTRICT_OFFICER,
         }),

@@ -1,4 +1,6 @@
-import { IsNotEmpty, IsOptional, IsString } from 'class-validator';
+import { IsBoolean, IsEnum, IsNotEmpty, IsOptional, IsString } from 'class-validator';
+
+import { TemplateScope } from '../../../../../common/enums/template-scope.enum';
 
 export class CreateTemplateDto {
   @IsNotEmpty({ message: 'Shablon nomi kiritilishi shart' })
@@ -16,6 +18,10 @@ export class CreateTemplateDto {
   @IsOptional()
   @IsString()
   category?: string;
+
+  @IsOptional()
+  @IsEnum(TemplateScope, { message: 'Shablon turi (template_scope) noto‘g‘ri' })
+  template_scope?: TemplateScope;
 }
 
 export class UpdateTemplateDto {
@@ -36,5 +42,10 @@ export class UpdateTemplateDto {
   category?: string;
 
   @IsOptional()
+  @IsEnum(TemplateScope, { message: 'Shablon turi (template_scope) noto‘g‘ri' })
+  template_scope?: TemplateScope;
+
+  @IsOptional()
+  @IsBoolean()
   is_active?: boolean;
 }

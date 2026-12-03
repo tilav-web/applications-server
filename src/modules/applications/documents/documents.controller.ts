@@ -30,6 +30,7 @@ import type {
 } from '../../../common/types/jwt-payload.interface';
 import { AuthService } from '../../auth/auth.service';
 import { DocumentsService } from './documents.service';
+import { BulkGenerateDocxDto } from './dto/bulk-generate-docx.dto';
 import { GenerateFromTemplateDto } from './dto/generate-from-template.dto';
 
 const WORD_UPLOAD_OPTIONS = {
@@ -64,13 +65,77 @@ export class DocumentsController {
     private readonly authService: AuthService,
   ) {}
 
+  private sendDocxAttachment(res: Response, buffer: Buffer, fileName: string): void {
+    const safeAsciiName =
+      fileName
+        .replace(/[\r\n"\\]/g, '_')
+        .replace(/[^\x20-\x7E]/g, '_')
+        .trim() || 'hisobot.docx';
+
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.setHeader(
+      'Content-Type',
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    );
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="${safeAsciiName}"; filename*=UTF-8''${encodeURIComponent(fileName)}`,
+    );
+    res.send(buffer);
+  }
+
   /**
-   * Tizimdagi mavjud rasmiy shablonlar ro'yxatini olish
+   * Tizimdagi mavjud shablonlar ro'yxatini (target & mode bo'yicha) olish
    */
   @Get('documents/templates')
   @UseGuards(JwtAuthGuard)
-  async getTemplates(@Query('script') script?: 'lotin' | 'krill') {
-    return this.documentsService.getAvailableTemplates(script || 'lotin');
+  async getTemplates(
+    @Query('script') script?: 'lotin' | 'krill',
+    @Query('target') target?: 'application' | 'detected_crime',
+    @Query('mode') mode?: 'single' | 'bulk',
+  ) {
+    return this.documentsService.getAvailableTemplates(
+      script || 'lotin',
+      target === 'detected_crime' ? 'detected_crime' : 'application',
+      mode === 'bulk' ? 'bulk' : 'single',
+    );
+  }
+
+  /**
+   * Bir nechta Arizalar (10–500 ta) uchun yig'ma .docx hisobot yaratish va yuklab olish
+   */
+  @Post('applications/documents/bulk-generate')
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(JwtAuthGuard)
+  async bulkGenerateApplications(
+    @Body() dto: BulkGenerateDocxDto,
+    @Req() req: AuthenticatedRequest,
+    @Res() res: Response,
+  ) {
+    const { buffer, fileName } = await this.documentsService.bulkGenerateApplicationsDocx(
+      dto,
+      req.user,
+    );
+    this.sendDocxAttachment(res, buffer, fileName);
+  }
+
+  /**
+   * Bir nechta Aniqlangan Jinoyatlar (10–500 ta) uchun yig'ma .docx hisobot yaratish va yuklab olish
+   */
+  @Post('detected-crimes/documents/bulk-generate')
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(JwtAuthGuard)
+  async bulkGenerateDetectedCrimes(
+    @Body() dto: BulkGenerateDocxDto,
+    @Req() req: AuthenticatedRequest,
+    @Res() res: Response,
+  ) {
+    const { buffer, fileName } = await this.documentsService.bulkGenerateDetectedCrimesDocx(
+      dto,
+      req.user,
+    );
+    this.sendDocxAttachment(res, buffer, fileName);
   }
 
   /**
@@ -88,7 +153,7 @@ export class DocumentsController {
   }
 
   /**
-   * Shablon asosida yangi Word hujjatini yaratish
+   * Shablon asosida yangi Word hujjatini yaratish (Ariza uchun)
    */
   @Post('applications/:id/documents/from-template')
   @UseGuards(JwtAuthGuard, RolesGuard)
@@ -141,6 +206,34 @@ export class DocumentsController {
   @UseGuards(JwtAuthGuard)
   async getDocumentsByApplication(@Param('id') id: string, @Req() req: AuthenticatedRequest) {
     return this.documentsService.getDocumentsByApplication(id, req.user);
+  }
+
+  /**
+   * Tanlangan shablon uchun aniqlangan jinoyat preview ma'lumotlari
+   */
+  @Get('detected-crimes/:id/documents/template-preview/:templateId')
+  @UseGuards(JwtAuthGuard)
+  async getDetectedCrimeTemplatePreview(
+    @Param('id') id: string,
+    @Param('templateId') templateId: string,
+    @Query('script') script: 'lotin' | 'krill' = 'lotin',
+    @Req() req: AuthenticatedRequest,
+  ) {
+    return this.documentsService.getDetectedCrimeTemplatePreview(id, templateId, script, req.user);
+  }
+
+  /**
+   * Shablon asosida Aniqlangan jinoyat uchun Word hujjat yaratish
+   */
+  @Post('detected-crimes/:id/documents/from-template')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(...WRITE_ROLES)
+  async createFromTemplateForDetectedCrime(
+    @Param('id') id: string,
+    @Body() dto: GenerateFromTemplateDto,
+    @Req() req: AuthenticatedRequest,
+  ) {
+    return this.documentsService.createFromTemplateForDetectedCrime(id, dto, req.user);
   }
 
   /**
@@ -204,7 +297,7 @@ export class DocumentsController {
   }
 
   /**
-   * Hujjat faylini yuklab olish yoki ko'rish (faol sessiya yoki imzolangan ONLYOFFICE linki orqali)
+   * Hujjat faylini yuklab olish yoki ko'rish
    */
   @Get('documents/:id/file')
   async downloadFile(
@@ -258,7 +351,7 @@ export class DocumentsController {
   }
 
   /**
-   * ONLYOFFICE callback saqlash webhook'i (JWT imzosi bilan himoyalangan)
+   * ONLYOFFICE callback saqlash webhook'i
    */
   @Post('documents/:id/callback')
   @HttpCode(HttpStatus.OK)

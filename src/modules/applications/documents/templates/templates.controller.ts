@@ -14,15 +14,17 @@ import {
   Res,
   UnauthorizedException,
   UploadedFile,
+  UploadedFiles,
   UseGuards,
   UseInterceptors,
 } from '@nestjs/common';
-import { FileInterceptor } from '@nestjs/platform-express';
+import { FileFieldsInterceptor, FileInterceptor } from '@nestjs/platform-express';
 import type { Request, Response } from 'express';
 import { extname } from 'path';
 
 import { Roles } from '../../../../common/decorators/roles.decorator';
 import { Role } from '../../../../common/enums/role.enum';
+import { TemplateScope } from '../../../../common/enums/template-scope.enum';
 import { JwtAuthGuard } from '../../../../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../../../../common/guards/roles.guard';
 import type { AuthenticatedRequest } from '../../../../common/types/jwt-payload.interface';
@@ -55,40 +57,29 @@ export class TemplatesController {
     private readonly authService: AuthService,
   ) {}
 
-  /**
-   * Barcha shablonlar ro'yxatini olish
-   */
   @Get()
   @UseGuards(JwtAuthGuard)
   async getTemplates(
     @Query('script') script?: 'lotin' | 'krill',
     @Query('category') category?: string,
     @Query('search') search?: string,
+    @Query('scope') scope?: TemplateScope | 'all',
   ) {
-    return this.templatesService.getAllTemplates(script || 'lotin', category, search);
+    return this.templatesService.getAllTemplates(script || 'lotin', category, search, scope);
   }
 
-  /**
-   * O'zgaruvchilar katalogi (Data Dictionary - Frontend Drawer uchun)
-   */
   @Get('variables')
   @UseGuards(JwtAuthGuard)
-  getVariablesDictionary() {
-    return this.templatesService.getVariablesDictionary();
+  getVariablesDictionary(@Query('scope') scope?: TemplateScope) {
+    return this.templatesService.getVariablesDictionary(scope);
   }
 
-  /**
-   * Bitta shablon haqida to'liq ma'lumot
-   */
   @Get(':id')
   @UseGuards(JwtAuthGuard)
   async getTemplate(@Param('id') id: string) {
     return this.templatesService.getTemplateById(id);
   }
 
-  /**
-   * Bo'sh Word shablonini yaratish
-   */
   @Post('blank')
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(...TEMPLATE_WRITE_ROLES)
@@ -96,27 +87,45 @@ export class TemplatesController {
     return this.templatesService.createBlankTemplate(dto, req.user);
   }
 
-  /**
-   * Kompyuterdan .docx shablon faylini yuklash
-   */
   @Post('upload')
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(...TEMPLATE_WRITE_ROLES)
-  @UseInterceptors(FileInterceptor('file', TEMPLATE_UPLOAD_OPTIONS))
+  @UseInterceptors(
+    FileFieldsInterceptor(
+      [
+        { name: 'file', maxCount: 1 },
+        { name: 'file_krill', maxCount: 1 },
+      ],
+      TEMPLATE_UPLOAD_OPTIONS,
+    ),
+  )
   async uploadTemplate(
-    @UploadedFile() file: Express.Multer.File,
+    @UploadedFiles()
+    files: { file?: Express.Multer.File[]; file_krill?: Express.Multer.File[] },
     @Body() dto: CreateTemplateDto,
     @Req() req: AuthenticatedRequest,
   ) {
-    if (!file) {
+    const lotinFile = files?.file?.[0];
+    if (!lotinFile) {
       throw new BadRequestException('Word (.docx) fayli tanlanmadi');
     }
-    return this.templatesService.uploadTemplateFile(file, dto, req.user);
+    const krillFile = files?.file_krill?.[0] || null;
+    return this.templatesService.uploadTemplateFile(lotinFile, dto, req.user, krillFile);
   }
 
-  /**
-   * Shablon ma'lumotlarini tahrirlash
-   */
+  @Post(':id/upload-variant')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(...TEMPLATE_WRITE_ROLES)
+  @UseInterceptors(FileInterceptor('file', TEMPLATE_UPLOAD_OPTIONS))
+  async uploadTemplateVariant(
+    @Param('id') id: string,
+    @Query('variant') variant: 'lotin' | 'krill' = 'lotin',
+    @UploadedFile() file: Express.Multer.File,
+  ) {
+    const safeVariant = variant === 'krill' ? 'krill' : 'lotin';
+    return this.templatesService.uploadTemplateVariant(id, safeVariant, file);
+  }
+
   @Put(':id')
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(...TEMPLATE_WRITE_ROLES)
@@ -124,9 +133,6 @@ export class TemplatesController {
     return this.templatesService.updateTemplate(id, dto);
   }
 
-  /**
-   * Shablonni o'chirish
-   */
   @Delete(':id')
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(Role.SUPER_ADMIN, Role.ADMIN)
@@ -134,27 +140,33 @@ export class TemplatesController {
     return this.templatesService.deleteTemplate(id);
   }
 
-  /**
-   * ONLYOFFICE uchun tahrirlash konfiguratsiyasini olish
-   */
   @Get(':id/config')
   @UseGuards(JwtAuthGuard)
-  async getTemplateEditorConfig(@Param('id') id: string, @Req() req: AuthenticatedRequest) {
-    return this.templatesService.getTemplateEditorConfig(id, req.user);
+  async getTemplateEditorConfig(
+    @Param('id') id: string,
+    @Query('variant') variant: 'lotin' | 'krill' = 'lotin',
+    @Req() req: AuthenticatedRequest,
+  ) {
+    const safeVariant = variant === 'krill' ? 'krill' : 'lotin';
+    return this.templatesService.getTemplateEditorConfig(id, req.user, safeVariant);
   }
 
-  /**
-   * Shablon faylini yuklab olish yoki ko'rish (faol sessiya yoki imzolangan ONLYOFFICE linki orqali)
-   */
   @Get(':id/file')
   async downloadTemplateFile(
     @Param('id') id: string,
+    @Query('variant') variant: 'lotin' | 'krill' | undefined,
     @Query('exp') exp: string | undefined,
     @Query('sig') sig: string | undefined,
     @Req() req: Request,
     @Res() res: Response,
   ) {
-    const isSignedOnlyOffice = this.templatesService.verifySignedTemplateFileAccess(id, exp, sig);
+    const safeVariant = variant === 'krill' ? 'krill' : 'lotin';
+    const isSignedOnlyOffice = this.templatesService.verifySignedTemplateFileAccess(
+      id,
+      exp,
+      sig,
+      safeVariant,
+    );
     if (!isSignedOnlyOffice) {
       const actor = await this.authService.verifyActiveAccessRequest(req);
       if (!actor) {
@@ -164,10 +176,10 @@ export class TemplatesController {
       }
     }
 
-    const { stream, template } = await this.templatesService.getTemplateFileStream(id);
+    const { stream, fileName } = await this.templatesService.getTemplateFileStream(id, safeVariant);
 
     const safeAsciiName =
-      template.file_name
+      fileName
         .replace(/[\r\n"\\]/g, '_')
         .replace(/[^\x20-\x7E]/g, '_')
         .trim() || 'template.docx';
@@ -180,7 +192,7 @@ export class TemplatesController {
     );
     res.setHeader(
       'Content-Disposition',
-      `attachment; filename="${safeAsciiName}"; filename*=UTF-8''${encodeURIComponent(template.file_name)}`,
+      `attachment; filename="${safeAsciiName}"; filename*=UTF-8''${encodeURIComponent(fileName)}`,
     );
 
     stream.on('error', () => {
@@ -193,22 +205,18 @@ export class TemplatesController {
     stream.pipe(res);
   }
 
-  /**
-   * ONLYOFFICE shablon saqlash callback webhook'i (JWT imzosi bilan himoyalangan)
-   */
   @Post(':id/callback')
   @HttpCode(HttpStatus.OK)
   async handleCallback(
     @Param('id') id: string,
+    @Query('variant') variant: 'lotin' | 'krill' | undefined,
     @Body() body: Record<string, unknown>,
     @Req() req: Request,
   ) {
-    return this.templatesService.handleTemplateCallback(id, body, req);
+    const safeVariant = variant === 'krill' ? 'krill' : 'lotin';
+    return this.templatesService.handleTemplateCallback(id, body, req, safeVariant);
   }
 
-  /**
-   * Shablonni sinab ko'rish (Test generatsiya)
-   */
   @Post(':id/test-generate')
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(
@@ -222,6 +230,7 @@ export class TemplatesController {
   async testGenerate(
     @Param('id') id: string,
     @Body('applicationId') applicationId?: string,
+    @Body('detectedCrimeId') detectedCrimeId?: string,
     @Body('script') script: 'lotin' | 'krill' = 'lotin',
     @Req() req?: AuthenticatedRequest,
     @Res() res?: Response,
@@ -231,6 +240,7 @@ export class TemplatesController {
       applicationId,
       script,
       req?.user,
+      detectedCrimeId,
     );
 
     if (res) {
