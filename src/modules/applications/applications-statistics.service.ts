@@ -13,6 +13,8 @@ import { getAllowedDistrictIds } from '../../common/utils/district-scope.util';
 import { User } from '../users/user.entity';
 import { Application } from './application.entity';
 import { shouldIncludeInDamageTotal } from './application-chain.util';
+import { Crime } from './crimes/crime.entity';
+import { CrimeMethod } from './crimes/methods/crime-method.entity';
 import { ApplicationDamage } from './damages/application-damage.entity';
 import { District } from './districts/district.entity';
 import { ApplicationStatusCategory } from './statuses/application-status.entity';
@@ -207,6 +209,7 @@ export class ApplicationsStatisticsService {
       .leftJoinAndSelect('citizen.neighborhood', 'citizen_neighborhood')
       .leftJoinAndSelect('app.district', 'district')
       .leftJoinAndSelect('app.crime', 'crime')
+      .leftJoinAndSelect('app.crime_method', 'crime_method')
       .leftJoinAndSelect('transfer.payment_provider', 'payment_provider')
       .leftJoinAndSelect('app.custom_fields', 'custom_fields')
       .where('app.is_deleted = false')
@@ -821,6 +824,165 @@ export class ApplicationsStatisticsService {
         percent: totalApplications > 0 ? Math.round((c.count / totalApplications) * 100) : 0,
       }));
 
+    // Jinoyat turlari (Firibgarlik, O'g'rilik, Boshqa) va ularga tegishli usullar kesimida to'liq statistika
+    interface CrimeMethodStatAcc {
+      id: string;
+      code: string | null;
+      name: string;
+      group_name: string | null;
+      sort_order: number;
+      count: number;
+      resolvedCount: number;
+      totalLoss: number;
+    }
+    interface CrimeGroupStatAcc {
+      id: string;
+      article: string;
+      title: string | null;
+      sort_order: number;
+      count: number;
+      resolvedCount: number;
+      totalLoss: number;
+      unspecifiedMethodCount: number;
+      methods: Map<string, CrimeMethodStatAcc>;
+    }
+
+    const crimeGroupMap = new Map<string, CrimeGroupStatAcc>();
+    let unspecifiedCrimeCount = 0;
+    let unspecifiedCrimeLoss = 0;
+
+    if (typeof this.applicationRepo.manager?.getRepository === 'function') {
+      const [dbCrimes, dbMethods] = await Promise.all([
+        this.applicationRepo.manager.getRepository(Crime).find({
+          order: { sort_order: 'ASC', article: 'ASC' },
+        }),
+        this.applicationRepo.manager.getRepository(CrimeMethod).find({
+          where: { is_active: true },
+          relations: { crimes: true },
+          order: { sort_order: 'ASC', name: 'ASC' },
+        }),
+      ]);
+
+      for (const c of dbCrimes) {
+        crimeGroupMap.set(c.id, {
+          id: c.id,
+          article: c.article || c.title || 'Noma‘lum modda',
+          title: c.title || null,
+          sort_order: c.sort_order ?? 999,
+          count: 0,
+          resolvedCount: 0,
+          totalLoss: 0,
+          unspecifiedMethodCount: 0,
+          methods: new Map<string, CrimeMethodStatAcc>(),
+        });
+      }
+
+      for (const m of dbMethods) {
+        const linkedCrimes = m.crimes || [];
+        for (const lc of linkedCrimes) {
+          const grp = crimeGroupMap.get(lc.id);
+          if (!grp) continue;
+          if (!grp.methods.has(m.id)) {
+            grp.methods.set(m.id, {
+              id: m.id,
+              code: m.code || null,
+              name: m.name,
+              group_name: m.group_name || null,
+              sort_order: m.sort_order ?? 999,
+              count: 0,
+              resolvedCount: 0,
+              totalLoss: 0,
+            });
+          }
+        }
+      }
+    }
+
+    for (const app of applications) {
+      const bucket = classifyAppBucket(app);
+      const includeInTotal = shouldIncludeInDamageTotal(app.repeat_type);
+      const appLoss = includeInTotal ? getAppTotalLoss(app) : 0;
+
+      if (!app.crime) {
+        unspecifiedCrimeCount++;
+        unspecifiedCrimeLoss += appLoss;
+        continue;
+      }
+
+      let grp = crimeGroupMap.get(app.crime.id);
+      if (!grp) {
+        grp = {
+          id: app.crime.id,
+          article: app.crime.article || app.crime.title || 'Noma‘lum modda',
+          title: app.crime.title || null,
+          sort_order: app.crime.sort_order ?? 999,
+          count: 0,
+          resolvedCount: 0,
+          totalLoss: 0,
+          unspecifiedMethodCount: 0,
+          methods: new Map<string, CrimeMethodStatAcc>(),
+        };
+        crimeGroupMap.set(app.crime.id, grp);
+      }
+
+      grp.count++;
+      grp.totalLoss += appLoss;
+      if (bucket === 'RESOLVED') grp.resolvedCount++;
+
+      if (app.crime_method) {
+        let mStat = grp.methods.get(app.crime_method.id);
+        if (!mStat) {
+          mStat = {
+            id: app.crime_method.id,
+            code: app.crime_method.code || null,
+            name: app.crime_method.name,
+            group_name: app.crime_method.group_name || null,
+            sort_order: app.crime_method.sort_order ?? 999,
+            count: 0,
+            resolvedCount: 0,
+            totalLoss: 0,
+          };
+          grp.methods.set(app.crime_method.id, mStat);
+        }
+        mStat.count++;
+        mStat.totalLoss += appLoss;
+        if (bucket === 'RESOLVED') mStat.resolvedCount++;
+      } else {
+        grp.unspecifiedMethodCount++;
+      }
+    }
+
+    const byCrimeAndMethod = Array.from(crimeGroupMap.values())
+      .sort((a, b) => a.sort_order - b.sort_order || b.count - a.count)
+      .map((grp) => {
+        const methods = Array.from(grp.methods.values())
+          .sort((a, b) => b.count - a.count || a.sort_order - b.sort_order)
+          .map((m) => ({
+            id: m.id,
+            code: m.code,
+            name: m.name,
+            group_name: m.group_name,
+            count: m.count,
+            resolvedCount: m.resolvedCount,
+            totalLoss: m.totalLoss,
+            percentOfCrime: grp.count > 0 ? Math.round((m.count / grp.count) * 100) : 0,
+            percentOfTotal:
+              totalApplications > 0 ? Math.round((m.count / totalApplications) * 100) : 0,
+          }));
+        return {
+          id: grp.id,
+          article: grp.article,
+          title: grp.title,
+          sort_order: grp.sort_order,
+          count: grp.count,
+          resolvedCount: grp.resolvedCount,
+          totalLoss: grp.totalLoss,
+          percent: totalApplications > 0 ? Math.round((grp.count / totalApplications) * 100) : 0,
+          unspecifiedMethodCount: grp.unspecifiedMethodCount,
+          methods,
+        };
+      });
+
     const byPaymentProvider = Array.from(providerMap.values())
       .sort((a, b) => b.count - a.count)
       .slice(0, 6)
@@ -901,6 +1063,9 @@ export class ApplicationsStatisticsService {
       byDistrict,
       byNeighborhood,
       byCrime,
+      byCrimeAndMethod,
+      unspecifiedCrimeCount,
+      unspecifiedCrimeLoss,
       byPaymentProvider,
       recentApplications,
       scopedDistrictNames:
