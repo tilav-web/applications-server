@@ -18,6 +18,7 @@
     "seed:districts-neighborhoods": "ts-node src/scripts/seed-districts-neighborhoods.ts",
     "mockdata": "test -f src/scripts/mockdata.ts && ts-node src/scripts/mockdata.ts seed || node dist/scripts/mockdata.js seed",
     "mockdata:clean": "test -f src/scripts/mockdata.ts && ts-node src/scripts/mockdata.ts clean || node dist/scripts/mockdata.js clean",
+    "mockdata:delete": "test -f src/scripts/mockdata.ts && ts-node src/scripts/mockdata.ts clean || node dist/scripts/mockdata.js clean",
     "statuses:sync": "test -f src/scripts/mockdata.ts && ts-node src/scripts/mockdata.ts statuses:sync || node dist/scripts/mockdata.js statuses:sync",
     "lint": "eslint \"{src,apps,libs,test}/**/*.ts\" --fix",
     "test": "jest",

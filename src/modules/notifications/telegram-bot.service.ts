@@ -126,6 +126,7 @@ export class TelegramBotService implements OnModuleInit, OnModuleDestroy {
   }
 
   async onModuleInit(): Promise<void> {
+    if (process.env.DISABLE_TELEGRAM_POLLING === 'true') return;
     try {
       await this.reloadFromSettings();
     } catch (err) {

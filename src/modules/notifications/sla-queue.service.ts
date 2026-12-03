@@ -50,6 +50,7 @@ export class SlaQueueService implements OnModuleInit, OnModuleDestroy {
   ) {}
 
   async onModuleInit(): Promise<void> {
+    if (process.env.DISABLE_BACKGROUND_JOBS === 'true') return;
     try {
       const host = this.configService.get<string>('REDIS_HOST', 'localhost');
       const port = parseInt(this.configService.get<string>('REDIS_PORT', '6379'), 10);

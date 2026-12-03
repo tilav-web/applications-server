@@ -63,6 +63,7 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
   ) {}
 
   onModuleInit(): void {
+    if (process.env.DISABLE_BACKGROUND_JOBS === 'true') return;
     // Har 15 daqiqada kunlik svodka va SLA muddatlarini tekshiradi
     this.schedulerTimer = setInterval(
       () => {

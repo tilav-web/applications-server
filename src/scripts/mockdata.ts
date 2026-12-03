@@ -4,10 +4,10 @@ import { NestFactory } from '@nestjs/core';
 import { DataSource, ILike } from 'typeorm';
 
 import { AppModule } from '../app.module';
-import { CrimeGravity } from '../common/enums/crime-gravity.enum';
 import { CustomFieldType } from '../common/enums/custom-field-type.enum';
 import { TransferStatus } from '../common/enums/transfer-status.enum';
 import { Application, SuspectTreeNode } from '../modules/applications/application.entity';
+import { AwarenessStatus } from '../modules/applications/awareness-statuses/awareness-status.entity';
 import { Citizen } from '../modules/applications/citizens/citizen.entity';
 import { Crime } from '../modules/applications/crimes/crime.entity';
 import { CrimeMethod } from '../modules/applications/crimes/methods/crime-method.entity';
@@ -19,6 +19,7 @@ import { Neighborhood } from '../modules/applications/neighborhoods/neighborhood
 import { Occupation } from '../modules/applications/occupations/occupation.entity';
 import { OccupationCategory } from '../modules/applications/occupations/occupation-category.entity';
 import { RejectionReason } from '../modules/applications/rejection-reasons/rejection-reason.entity';
+import { ApplicationRowColorItem } from '../modules/applications/row-colors/application-row-color.entity';
 import { ApplicationSource } from '../modules/applications/sources/application-source.entity';
 import {
   ApplicationStatus as ApplicationStatusEntity,
@@ -228,30 +229,8 @@ const PROVIDER_NAMES = [
   'Beepul',
 ];
 
-const CRIME_ARTICLES: Array<{ article: string; title: string; gravity: CrimeGravity }> = [
-  {
-    article: 'JK 168-modda 3-qism "g" bandi',
-    title: 'Axborot tizimidan foydalanib sodir etilgan firibgarlik',
-    gravity: CrimeGravity.ORTA_OGIR,
-  },
-  {
-    article: 'JK 169-modda 3-qism "b" bandi',
-    title: 'Kompyuter tizimiga ruxsatsiz kirib sodir etilgan o‘g‘rilik',
-    gravity: CrimeGravity.OGIR,
-  },
-  {
-    article: 'JK 168-modda 2-qism "a" bandi',
-    title: 'Ancha miqdorda firibgarlik',
-    gravity: CrimeGravity.UNCHA_OGIR_BOLMAGAN,
-  },
-  {
-    article: 'JK 168-modda 4-qism "a" bandi',
-    title: 'Juda ko‘p miqdorda kiberfiribgarlik',
-    gravity: CrimeGravity.OGIR,
-  },
-];
-
 interface FraudScenario {
+  crimeKey: 'firibgarlik' | 'ogrilik' | 'boshqa';
   methodCode: string;
   suspectPhones: string[];
   suspectTelegrams: string[];
@@ -272,33 +251,10 @@ interface FraudScenario {
 }
 
 const SCENARIOS: FraudScenario[] = [
+  // === 168-MODDA (FIRIBGARLIK): F1–F8 ===
   {
-    methodCode: '1',
-    suspectPhones: ['+998994418203', '+998937184920'],
-    suspectTelegrams: ['@taklifnoma_apk_bot', '@jarima_yhxbb_info'],
-    suspectUrls: ['https://my-gov-kompensatsiya.uz/check', 'https://uzpost-yetkazish.site/track'],
-    suspectIps: ['185.196.214.88', '91.212.89.142'],
-    minAmount: 2_400_000,
-    maxAmount: 28_500_000,
-    buildDescription: (c) => ({
-      description: `${c.dateLabel} kuni ${c.districtName}da yashovchi fuqaro ${c.victimName}ning Telegram messenjeriga noma‘lum foydalanuvchi (${c.suspectHandle}) tomonidan "To‘y taklifnomasi.apk" nomli zararli dasturiy fayl yuborilgan. Fuqaro ushbu faylni telefoniga o‘rnatganidan so‘ng, qurilma SMS-xabarnomalari boshqaruvi qo‘lga kiritilib, unga tegishli **** ${c.cardLast4} plastik kartasidan ${c.providerName} ilovasi orqali jami ${c.amountFormatted} so‘m pul mablag‘lari ruxsatsiz yechib olingan.`,
-      officerNotes: `Qurilmadan zararli APK namunasi olindi, ${c.providerName} tranzaksiya sessiyasi va IP loglar bo‘yicha so‘rovnoma yuborildi.`,
-    }),
-  },
-  {
-    methodCode: '2',
-    suspectPhones: ['+998950187744', '+998883921055', '+998974093312'],
-    suspectTelegrams: ['@mb_xavfsizlik_uz', '@kiber_nazorat_support'],
-    suspectIps: ['45.141.78.209'],
-    minAmount: 3_200_000,
-    maxAmount: 36_000_000,
-    buildDescription: (c) => ({
-      description: `${c.dateLabel} kuni fuqaro ${c.victimName}ning telefon raqamiga o‘zini Markaziy bank kiberxavfsizlik xizmati mutaxassisi deb tanishtirgan shaxs qo‘ng‘iroq qilib, fuqaroning nomiga onlayn kredit rasmiylashtirilayotganini aytib aldagan. Mablag‘larni "xavfsiz hisob raqamga" o‘tkazish bahonasida SMS tasdiqlash kodini olib, **** ${c.cardLast4} kartasidan ${c.providerName} orqali ${c.amountFormatted} so‘m pulni o‘zlashtirgan.`,
-      officerNotes: `SIP-telefoniya shlyuzi orqali kiruvchi qo‘ng‘iroq aniqlangan, qabul qiluvchi dropper karta egasi shaxsiga aniqlik kiritilmoqda.`,
-    }),
-  },
-  {
-    methodCode: '3',
+    crimeKey: 'firibgarlik',
+    methodCode: 'F1',
     suspectPhones: ['+998908146629', '+998916258034'],
     suspectTelegrams: ['@olx_dostavka_admin', '@arzon_texnika_qarshi'],
     suspectInstagrams: ['@iphone_optom_uzb', '@mebel_chegirma_uz'],
@@ -306,22 +262,12 @@ const SCENARIOS: FraudScenario[] = [
     maxAmount: 9_800_000,
     buildDescription: (c) => ({
       description: `${c.dateLabel} kuni fuqaro ${c.victimName} ijtimoiy tarmoqdagi ${c.suspectHandle} sahifasida arzon narxda maishiy texnika va smartfon sotilishi haqidagi e‘lonni ko‘rib, sotuvchi bilan bog‘langan. Sotuvchi tovarni kuryer orqali jo‘natish uchun oldindan to‘lov talab qilib, fuqaroning **** ${c.cardLast4} kartasidan ${c.providerName} orqali ${c.amountFormatted} so‘m o‘tkazdirib olgan va yozishmalarni o‘chirib aloqani uzgan.`,
-      officerNotes: `Instagram/Telegram sahifa skrinshotlari va to‘lov cheki arizaga ilova qilindi. Xuddi shu karta boshqa e‘lon arizalarida ham uchragan.`,
+      officerNotes: `Onlayn savdo sahifa skrinshotlari va to‘lov cheki arizaga ilova qilindi. Xuddi shu karta boshqa e‘lon arizalarida ham uchragan.`,
     }),
   },
   {
-    methodCode: '12',
-    suspectPhones: ['+998934829910', '+998991045578'],
-    suspectTelegrams: ['@pubg_garant_savdo', '@uc_akkaunt_bozor'],
-    minAmount: 450_000,
-    maxAmount: 4_200_000,
-    buildDescription: (c) => ({
-      description: `${c.dateLabel} kuni fuqaro ${c.victimName} Telegramdagi ${c.suspectHandle} guruhida yuqori darajali "PUBG Mobile" o‘yin akkauntini sotib olish bo‘yicha kelishib, o‘zining **** ${c.cardLast4} plastik kartasidan ${c.providerName} ilovasi orqali ${c.amountFormatted} so‘m o‘tkazib bergan. Pul tushgach, gumonlanuvchi login-parolni bermasdan fuqaroni qora ro‘yxatga kiritgan.`,
-      officerNotes: `Telegram ID va bog‘langan dropper karta bo‘yicha hududlararo bog‘liqlik mavjud.`,
-    }),
-  },
-  {
-    methodCode: '4',
+    crimeKey: 'firibgarlik',
+    methodCode: 'F2',
     suspectPhones: ['+998977812460', '+998945120987'],
     suspectTelegrams: ['@halol_treyd_invest', '@uz_birja_kapital'],
     suspectInstagrams: ['@halol_sarmoya_uz'],
@@ -329,43 +275,125 @@ const SCENARIOS: FraudScenario[] = [
     minAmount: 4_500_000,
     maxAmount: 45_000_000,
     buildDescription: (c) => ({
-      description: `${c.dateLabel} kuni fuqaro ${c.victimName} Telegramdagi ${c.suspectHandle} kanali orqali qisqa muddatda sarmoyani 4 barobargacha ko‘paytirib berish va‘dasiga ishonib, dastlabki sarmoya va "komissiya solig‘i" sifatida **** ${c.cardLast4} kartasidan ${c.providerName} orqali ${c.amountFormatted} so‘m pul mablag‘larini o‘tkazib berib aldanib qolgan.`,
-      officerNotes: `Bir necha bosqichli pul yechish zanjiri aniqlandi; mablag‘lar tranzit kartadan kripto P2P savdosiga yo‘naltirilgan.`,
+      description: `${c.dateLabel} kuni fuqaro ${c.victimName} Telegramdagi ${c.suspectHandle} kanali orqali qisqa muddatda pulini 3-4 barobarga ko‘paytirib berish va‘dasiga ishonib, dastlabki sarmoya va "komissiya" sifatida **** ${c.cardLast4} kartasidan ${c.providerName} orqali ${c.amountFormatted} so‘m o‘tkazib berib aldanib qolgan.`,
+      officerNotes: `Pul ko‘paytirish sxemasi: ko‘p bosqichli tranzit karta zanjiri orqali mablag‘lar chiqarilgan.`,
     }),
   },
   {
-    methodCode: '6',
-    suspectPhones: ['+998997734102'],
-    suspectTelegrams: ['@onlayn_mikroqarz_24', '@kredit_tasdiq_uz'],
-    suspectIps: ['194.87.112.54'],
-    minAmount: 5_000_000,
-    maxAmount: 32_000_000,
-    buildDescription: (c) => ({
-      description: `${c.dateLabel} kuni noma‘lum shaxslar fuqaro ${c.victimName}ning shaxsga doir ma‘lumotlari va mobil banking ilovasiga kirish imkonini qo‘lga kiritib, uning nomiga masofadan onlayn mikroqarz rasmiylashtirgan hamda **** ${c.cardLast4} kartasiga tushgan ${c.amountFormatted} so‘m kredit mablag‘ini ${c.providerName} orqali begona kartaga o‘tkazib yuborgan.`,
-      officerNotes: `Bankdan kredit shartnomasi loglari, Face-ID tekshiruv ma‘lumoti va qurilma IMEI/IP rekvizitlari talab qilindi.`,
-    }),
-  },
-  {
-    methodCode: '24',
-    suspectPhones: ['+998912904418'],
-    suspectTelegrams: ['@tg_premium_ovoz_bot'],
-    minAmount: 800_000,
-    maxAmount: 6_500_000,
-    buildDescription: (c) => ({
-      description: `${c.dateLabel} kuni noma‘lum shaxs fuqaro ${c.victimName}ning yaqin tanishiga tegishli Telegram profilni soxta ovoz berish havolasi (${c.suspectHandle}) orqali egallab olib, uning nomidan shoshilinch shifoxona xarajatlari uchun qarz so‘rab yozgan. Fuqaro ishonib, **** ${c.cardLast4} kartasidan ${c.providerName} orqali ${c.amountFormatted} so‘m o‘tkazib bergan.`,
-      officerNotes: `Jabrlanuvchining tanishi bilan suhbat o‘tkazildi, buzilgan akkaunt sessiyalari tekshirildi.`,
-    }),
-  },
-  {
-    methodCode: '25',
-    suspectPhones: ['+998939051764'],
-    suspectTelegrams: ['@moddiy_yordam_uzbot', '@bola_puli_qabul'],
+    crimeKey: 'firibgarlik',
+    methodCode: 'F3',
+    suspectPhones: ['+998939051764', '+998950187744'],
+    suspectTelegrams: ['@moddiy_yordam_uzbot', '@kam_foizli_kredit_uz'],
     suspectUrls: ['https://ijtimoiy-yordam-uz.org'],
     minAmount: 1_100_000,
-    maxAmount: 11_500_000,
+    maxAmount: 14_500_000,
     buildDescription: (c) => ({
-      description: `${c.dateLabel} kuni fuqaro ${c.victimName} Telegramdagi ${c.suspectHandle} botida har bir oilaga 1 500 000 so‘mdan davlat kompensatsiyasi berilishi haqidagi yolg‘on xabarga ishonib, soxta saytga **** ${c.cardLast4} karta raqami va SMS kodni kiritgan. Natijada ${c.providerName} orqali hisobidan ${c.amountFormatted} so‘m yechib olingan.`,
-      officerNotes: `Fishing domeni bloklash uchun yuborildi, pul tushgan vositachi karta bo‘yicha bank ma‘lumoti olindi.`,
+      description: `${c.dateLabel} kuni fuqaro ${c.victimName} Telegramdagi ${c.suspectHandle} botida davlat kompensatsiyasi va kam foizli kredit rasmiylashtirib berilishi haqidagi yolg‘on xabarga ishonib, soxta sahifaga **** ${c.cardLast4} karta raqami hamda SMS-kodni kiritgan. Natijada ${c.providerName} orqali hisobidan ${c.amountFormatted} so‘m yechib olingan.`,
+      officerNotes: `Fishing domeni bloklashga yuborildi, qabul qiluvchi karta bo‘yicha bank so‘rovi chiqarildi.`,
+    }),
+  },
+  {
+    crimeKey: 'firibgarlik',
+    methodCode: 'F4',
+    suspectPhones: ['+998934829910', '+998991045578'],
+    suspectTelegrams: ['@yutuqli_aksiya_uz', '@omad_sovrin_bot'],
+    suspectInstagrams: ['@avto_yutuq_uzb'],
+    minAmount: 850_000,
+    maxAmount: 7_400_000,
+    buildDescription: (c) => ({
+      description: `${c.dateLabel} kuni fuqaro ${c.victimName}ga ${c.suspectHandle} sahifasidan yutuqli o‘yinda qimmatbaho telefon va pul mukofoti yutib olgani haqida xabar kelgan. Sovrinni rasmiylashtirish va soliq to‘lovi bahonasida **** ${c.cardLast4} kartasidan ${c.providerName} orqali ${c.amountFormatted} so‘m o‘tkazdirib olingan.`,
+      officerNotes: `Yutuqli o‘yin sahifasi va bog‘langan dropper karta bo‘yicha hududlararo bog‘liqlik aniqlandi.`,
+    }),
+  },
+  {
+    crimeKey: 'firibgarlik',
+    methodCode: 'F5',
+    suspectPhones: ['+998997734102', '+998904412289'],
+    suspectTelegrams: ['@prava_tez_rasmiy', '@avto_guvohnoma_uz'],
+    minAmount: 1_800_000,
+    maxAmount: 6_500_000,
+    buildDescription: (c) => ({
+      description: `${c.dateLabel} kuni ${c.districtName}da yashovchi fuqaro ${c.victimName} Telegramdagi ${c.suspectHandle} akkaunti orqali imtihonsiz haydovchilik guvohnomasi (prava) olib berish va‘dasiga ishonib, **** ${c.cardLast4} kartasidan ${c.providerName} orqali ${c.amountFormatted} so‘m o‘tkazib bergan, shundan so‘ng noma‘lum shaxs aloqani uzgan.`,
+      officerNotes: `Telegram profil va qabul qiluvchi karta rekvizitlari tahlil qilinmoqda.`,
+    }),
+  },
+  {
+    crimeKey: 'firibgarlik',
+    methodCode: 'F6',
+    suspectPhones: ['+998913347890'],
+    suspectTelegrams: ['@meros_advokat_int', '@xalqaro_jamgarma_uz'],
+    minAmount: 2_500_000,
+    maxAmount: 19_000_000,
+    buildDescription: (c) => ({
+      description: `${c.dateLabel} kuni fuqaro ${c.victimName}ga xorijda vafot etgan uzoq qarindoshidan katta miqdorda meros qolgani haqida ${c.suspectHandle} orqali xabar kelgan. Hujjatlarni rasmiylashtirish xarajati sifatida **** ${c.cardLast4} kartasidan ${c.providerName} orqali ${c.amountFormatted} so‘m undirib olingan.`,
+      officerNotes: `Meros qoldirish bahonasidagi firibgarlik bo‘yicha tranzaksiya zanjiri o‘rganilmoqda.`,
+    }),
+  },
+  {
+    crimeKey: 'firibgarlik',
+    methodCode: 'F7',
+    suspectPhones: ['+998883921055', '+998974093312'],
+    suspectTelegrams: ['@yevropa_viza_ish', '@koreya_ishga_yuborish'],
+    suspectInstagrams: ['@chet_elda_ish_uz'],
+    minAmount: 3_500_000,
+    maxAmount: 26_000_000,
+    buildDescription: (c) => ({
+      description: `${c.dateLabel} kuni fuqaro ${c.victimName} ${c.suspectHandle} sahifasida chet davlatga yuqori maoshli ishga yuborish va viza rasmiylashtirish haqidagi e‘longa ishonib, shartnoma to‘lovi sifatida **** ${c.cardLast4} kartasidan ${c.providerName} orqali ${c.amountFormatted} so‘m o‘tkazib berib aldanib qolgan.`,
+      officerNotes: `Soxta bandlik agentligi e‘lonlari va telefon raqamlari birlashtirilib tekshirilmoqda.`,
+    }),
+  },
+  {
+    crimeKey: 'firibgarlik',
+    methodCode: 'F8',
+    suspectPhones: ['+998945120987', '+998937184920'],
+    suspectTelegrams: ['@uzum_limit_naqd', '@nasiya_naqdlashtirish_24'],
+    minAmount: 2_000_000,
+    maxAmount: 16_500_000,
+    buildDescription: (c) => ({
+      description: `${c.dateLabel} kuni fuqaro ${c.victimName} Telegramdagi ${c.suspectHandle} orqali onlayn nasiya limitini naqdlashtirib berish xizmatiga murojaat qilib, limit hisobidan mahsulot rasmiylashtirgan. Firibgarlar tovarni olib, **** ${c.cardLast4} kartasiga kelishilgan ${c.amountFormatted} so‘mni qaytarmasdan g‘oyib bo‘lgan.`,
+      officerNotes: `Limitni naqdlashtirish sxemasi bo‘yicha nasiya platformasi loglari va qabul qiluvchi shaxslar aniqlanmoqda.`,
+    }),
+  },
+
+  // === 169-MODDA (O'G'RILIK): O1–O3 ===
+  {
+    crimeKey: 'ogrilik',
+    methodCode: 'O1',
+    suspectPhones: ['+998994418203', '+998937184920'],
+    suspectTelegrams: ['@taklifnoma_apk_bot', '@jarima_yhxbb_info'],
+    suspectUrls: ['https://my-gov-kompensatsiya.uz/check', 'https://uzpost-yetkazish.site/track'],
+    suspectIps: ['185.196.214.88', '91.212.89.142'],
+    minAmount: 2_800_000,
+    maxAmount: 34_500_000,
+    buildDescription: (c) => ({
+      description: `${c.dateLabel} kuni ${c.districtName}da yashovchi fuqaro ${c.victimName}ning Telegram messenjeriga noma‘lum foydalanuvchi (${c.suspectHandle}) tomonidan "To‘y taklifnomasi.apk" nomli zararli APK fayl yuborilgan. Fayl o‘rnatilgach qurilma SMS-boshqaruvi egallanib, **** ${c.cardLast4} kartasidan ${c.providerName} orqali ${c.amountFormatted} so‘m yashirincha yechib olingan.`,
+      officerNotes: `Zararli APK namunasi olinib, boshqaruv serveri IP manzillari va ${c.providerName} sessiya loglari so‘raldi.`,
+    }),
+  },
+  {
+    crimeKey: 'ogrilik',
+    methodCode: 'O2',
+    suspectPhones: ['+998912904418', '+998950187744'],
+    suspectTelegrams: ['@tg_premium_ovoz_bot', '@mb_xavfsizlik_uz'],
+    suspectIps: ['45.141.78.209', '194.87.112.54'],
+    minAmount: 1_500_000,
+    maxAmount: 29_000_000,
+    buildDescription: (c) => ({
+      description: `${c.dateLabel} kuni noma‘lum shaxs SIP-telefoniya orqali bank xodimi niqobida qo‘ng‘iroq qilib hamda tanishi nomidan soxta akkaunt (${c.suspectHandle}) ochib, fuqaro ${c.victimName}ning mobil ilovasiga kirish kodini qo‘lga kiritgan va **** ${c.cardLast4} kartasidan ${c.providerName} orqali ${c.amountFormatted} so‘m o‘g‘irlagan.`,
+      officerNotes: `SIP-shlyuz qo‘ng‘iroq detalirovkasi va soxta akkaunt IP izlari tekshirilmoqda.`,
+    }),
+  },
+  {
+    crimeKey: 'ogrilik',
+    methodCode: 'O3',
+    suspectPhones: ['+998991045578'],
+    suspectTelegrams: ['@qashqadaryo_sirlar_anonim', '@rasm_tarqatish_shantaj'],
+    suspectInstagrams: ['@anonim_post_uz'],
+    minAmount: 900_000,
+    maxAmount: 8_500_000,
+    buildDescription: (c) => ({
+      description: `${c.dateLabel} kuni noma‘lum shaxs ijtimoiy tarmoqdagi ${c.suspectHandle} akkaunti orqali fuqaro ${c.victimName}ning shaxsiy suratlarini montaj qilib tarqatish bilan tahdid qilgan (kiber bulling) va o‘chirib tashlash evaziga **** ${c.cardLast4} kartasidan ${c.providerName} orqali ${c.amountFormatted} so‘m talab qilib olgan.`,
+      officerNotes: `Kiber bulling va tovlamachilik holati bo‘yicha yozishmalar saqlanib, qabul qiluvchi karta egasi aniqlanmoqda.`,
     }),
   },
 ];
@@ -434,6 +462,8 @@ async function cleanMockData(
   const appIds = await getRegisteredIds(ds, 'applications');
   const detectedCrimeIds = await getRegisteredIds(ds, 'detected_crimes');
   const workplaceIds = await getRegisteredIds(ds, 'workplaces');
+  const bankIds = await getRegisteredIds(ds, 'banks');
+  const providerIds = await getRegisteredIds(ds, 'payment_providers');
   const transferIds = await getRegisteredIds(ds, 'transfers');
   const acfIds = await getRegisteredIds(ds, 'application_custom_fields');
   const cardIds = await getRegisteredIds(ds, 'cards');
@@ -443,8 +473,40 @@ async function cleanMockData(
   const linkIds = await getRegisteredIds(ds, 'entity_application_links');
 
   await ds.transaction(async (manager) => {
-    // 0. Mock detected crimes (cascade deletes suspects & evidences)
+    // 0. Mock arizalarga tegishli bildirishnomalar, hujjatlar va qo'shimcha bog'liqliklarni tozalash
+    if (appIds.length > 0) {
+      await manager.query(
+        `DELETE FROM notifications WHERE metadata->>'application_id' = ANY($1::text[])`,
+        [appIds],
+      );
+      await manager.query(
+        `DELETE FROM application_documents WHERE application_id = ANY($1::uuid[])`,
+        [appIds],
+      );
+      await manager.query(
+        `DELETE FROM application_damages WHERE application_id = ANY($1::uuid[])`,
+        [appIds],
+      );
+      await manager.query(
+        `DELETE FROM application_external_systems WHERE application_id = ANY($1::uuid[])`,
+        [appIds],
+      );
+      await manager.query(
+        `DELETE FROM application_status_history WHERE application_id = ANY($1::uuid[])`,
+        [appIds],
+      );
+    }
+
+    // 0b. Mock detected crimes (cascade deletes suspects & evidences)
     if (detectedCrimeIds.length > 0) {
+      await manager.query(
+        `DELETE FROM notifications WHERE metadata->>'detected_crime_id' = ANY($1::text[])`,
+        [detectedCrimeIds],
+      );
+      await manager.query(
+        `DELETE FROM application_documents WHERE detected_crime_id = ANY($1::uuid[])`,
+        [detectedCrimeIds],
+      );
       await manager.query(`DELETE FROM detected_crimes WHERE id = ANY($1::uuid[])`, [
         detectedCrimeIds,
       ]);
@@ -562,6 +624,24 @@ async function cleanMockData(
       );
     }
 
+    // 10. Mock jarayonida yangi yaratilgan va boshqa real yozuvlarda ishlatilmayotgan bank/provayderlar
+    if (bankIds.length > 0) {
+      await manager.query(
+        `DELETE FROM banks b
+         WHERE b.id = ANY($1::uuid[])
+           AND NOT EXISTS (SELECT 1 FROM cards c WHERE c.bank_id = b.id)`,
+        [bankIds],
+      );
+    }
+    if (providerIds.length > 0) {
+      await manager.query(
+        `DELETE FROM payment_providers p
+         WHERE p.id = ANY($1::uuid[])
+           AND NOT EXISTS (SELECT 1 FROM transfers t WHERE t.payment_provider_id = p.id)`,
+        [providerIds],
+      );
+    }
+
     await manager.query(`TRUNCATE TABLE ${REGISTRY_TABLE}`);
   });
 
@@ -618,7 +698,11 @@ async function seedMockData(
   const appRepo = ds.getRepository(Application);
   const acfRepo = ds.getRepository(ApplicationCustomField);
 
-  const districts = await districtRepo.find();
+  const rawDistricts = await districtRepo.find({ relations: { region: true } });
+  const qashqadaryoDistricts = rawDistricts.filter(
+    (d) => !d.region || d.region.code === 'QASHQADARYO',
+  );
+  const districts = qashqadaryoDistricts.length > 0 ? qashqadaryoDistricts : rawDistricts;
   if (districts.length === 0) {
     throw new Error('Bazada tumanlar topilmadi. Avval serverni ishga tushiring.');
   }
@@ -631,18 +715,28 @@ async function seedMockData(
     list.push(m);
     mahallasByDistrict.set(m.district_id, list);
   }
+  // Xaritada koordinatasi mavjud mahallalarni ustuvor qilamiz
+  for (const [dId, list] of mahallasByDistrict.entries()) {
+    const withCoords = list.filter((m) => m.latitude != null && m.longitude != null);
+    if (withCoords.length > 0) {
+      mahallasByDistrict.set(dId, withCoords);
+    }
+  }
 
-  // Banklar (mavjud bo'lsa ulaymiz, yo'q bo'lsa 1 marta yaratamiz)
+  // Banklar (mavjud bo'lsa ulaymiz, yo'q bo'lsa 1 marta yaratamiz va reyestrda saqlaymiz)
+  const createdBankIds: string[] = [];
   const banksWithBins: Array<{ bank: Bank; bins: string[] }> = [];
   for (const bDef of BANK_DEFS) {
     let bank = await bankRepo.findOne({ where: { name: ILike(bDef.name) } });
     if (!bank) {
       bank = await bankRepo.save(bankRepo.create({ name: bDef.name, mfo: bDef.mfo }));
+      createdBankIds.push(bank.id);
     }
     banksWithBins.push({ bank, bins: bDef.bins });
   }
 
   // To'lov provayderlari
+  const createdProviderIds: string[] = [];
   const providers: PaymentProvider[] = [];
   for (const pName of PROVIDER_NAMES) {
     let prov = await providerRepo.findOne({ where: { name: ILike(pName) } });
@@ -650,33 +744,50 @@ async function seedMockData(
       prov = await providerRepo.save(
         providerRepo.create({ name: pName, code: pName.toLowerCase().replace(/\s+/g, '_') }),
       );
+      createdProviderIds.push(prov.id);
     }
     providers.push(prov);
   }
 
-  // Jinoyat moddalari
-  const crimes: Crime[] = [];
-  for (const cDef of CRIME_ARTICLES) {
-    let crime = await crimeRepo.findOne({ where: { article: ILike(cDef.article) } });
-    if (!crime) {
-      crime = await crimeRepo.save(
-        crimeRepo.create({
-          article: cDef.article,
-          title: cDef.title,
-          gravity: cDef.gravity,
-        }),
-      );
-    }
-    if (crime) {
-      crimes.push(crime);
-    }
+  // Faqat bazadagi mavjud 3 ta asosiy jinoyat turini ishlatamiz (ortiqcha modda qo'shilmaydi!)
+  const allDbCrimes = await crimeRepo.find({ order: { sort_order: 'ASC', article: 'ASC' } });
+  const firibgarlikCrime =
+    allDbCrimes.find((c) => (c.article || '').toLowerCase().includes('firibgar')) || allDbCrimes[0];
+  const ogrilikCrime =
+    allDbCrimes.find((c) => {
+      const a = (c.article || '').toLowerCase();
+      return a.includes("o'g'r") || a.includes("o'g'ir") || a.includes('o‘g‘r');
+    }) || firibgarlikCrime;
+  const boshqaCrime =
+    allDbCrimes.find((c) => (c.article || '').toLowerCase().includes('boshqa')) || firibgarlikCrime;
+  const crimes = [firibgarlikCrime, ogrilikCrime, boshqaCrime].filter((c): c is Crime =>
+    Boolean(c),
+  );
+  if (crimes.length === 0) {
+    throw new Error('Bazada jinoyat turlari topilmadi. Avval migratsiyani ishga tushiring.');
   }
 
-  const crimeMethods = await crimeMethodRepo.find({ where: { is_active: true } });
+  const crimeMethods = await crimeMethodRepo.find({
+    where: { is_active: true },
+    relations: { crimes: true },
+  });
   const methodByCode = new Map<string, CrimeMethod>();
   for (const cm of crimeMethods) {
     if (cm.code) methodByCode.set(cm.code, cm);
   }
+
+  const awarenessStatuses = await ds.getRepository(AwarenessStatus).find({
+    where: { is_active: true },
+  });
+  const activeRowColors = await ds.getRepository(ApplicationRowColorItem).find({
+    where: { is_active: true },
+    order: { sort_order: 'ASC' },
+  });
+  const usedAppNumbers = new Set<string>(
+    (await appRepo.find({ select: { application_number: true } }))
+      .map((a) => a.application_number || '')
+      .filter(Boolean),
+  );
 
   const statuses = await statusRepo.find();
   const statusNew =
@@ -951,9 +1062,13 @@ async function seedMockData(
   const TOTAL_APPLICATIONS = 124;
 
   for (let idx = 0; idx < TOTAL_APPLICATIONS; idx++) {
-    // Sanalarni so'nggi 85 kun bo'ylab tabiiy taqsimlaymiz (oxirgi 30 kunda zichroq)
-    const daysAgo = idx < 45 ? randInt(0, 14) : idx < 90 ? randInt(15, 45) : randInt(46, 85);
-    const appDate = new Date(now.getTime() - daysAgo * 86_400_000 - randInt(0, 40_000_000));
+    // Sanalarni bugun + so'nggi 85 kun bo'ylab tabiiy taqsimlaymiz (birinchi 16 tasi bugun!)
+    const daysAgo =
+      idx < 16 ? 0 : idx < 52 ? randInt(1, 14) : idx < 95 ? randInt(15, 45) : randInt(46, 85);
+    const appDate =
+      daysAgo === 0
+        ? new Date(now.getTime() - randInt(5 * 60_000, 6 * 3_600_000))
+        : new Date(now.getTime() - daysAgo * 86_400_000 - randInt(0, 40_000_000));
     const dateIsoYmd = appDate.toISOString().slice(0, 10);
     const timeHm = `${String(randInt(8, 22)).padStart(2, '0')}:${String(randInt(0, 59)).padStart(2, '0')}`;
 
@@ -968,7 +1083,11 @@ async function seedMockData(
       methodByCode.get(scenario.methodCode) ||
       (crimeMethods.length > 0 ? pick(crimeMethods) : null);
     const crime =
-      scenario.methodCode === '1' || scenario.methodCode === '6' ? crimes[1] : crimes[0];
+      scenario.crimeKey === 'ogrilik'
+        ? ogrilikCrime
+        : scenario.crimeKey === 'boshqa'
+          ? boshqaCrime
+          : firibgarlikCrime;
 
     const provider = pick(providers);
     const rawAmount = Math.round(randInt(scenario.minAmount, scenario.maxAmount) / 50_000) * 50_000;
@@ -1061,9 +1180,18 @@ async function seedMockData(
       });
     }
 
-    const appNumber = `M0110224/2026-${20101 + idx}`;
+    let appSeq = 90101 + idx;
+    let appNumber = `DEMO/2026-${appSeq}`;
+    while (usedAppNumbers.has(appNumber)) {
+      appSeq += 1;
+      appNumber = `DEMO/2026-${appSeq}`;
+    }
+    usedAppNumbers.add(appNumber);
     const source = sources.length > 0 ? pick(sources) : null;
     const deptService = deptServices.length > 0 ? pick(deptServices) : null;
+    const awarenessStatus =
+      awarenessStatuses.length > 0 && rng() < 0.72 ? pick(awarenessStatuses) : null;
+    const rowColor = activeRowColors.length > 0 && rng() < 0.28 ? pick(activeRowColors) : null;
     const decisionType =
       chosenStatusCode === 'HAL_QILINDI' && decisionTypes.length > 0 ? pick(decisionTypes) : null;
     const rejectionReason =
@@ -1122,6 +1250,10 @@ async function seedMockData(
         department_service_id: deptService?.id || null,
         decision_type_id: decisionType?.id || null,
         rejection_reason_id: rejectionReason?.id || null,
+        awareness_status_id: awarenessStatus?.id || null,
+        row_color: rowColor?.code || null,
+        row_color_by: rowColor ? 'Demo Tizim' : null,
+        row_color_updated_at: rowColor ? appDate : null,
         is_deleted: false,
       }),
     );
@@ -1207,6 +1339,7 @@ async function seedMockData(
           sender_card_id: dCard.id,
           receiver_card_id: tCard.id,
           card_id: dCard.id,
+          is_transit: true,
         }),
       );
       createdTransferIds.push(hop2Transfer.id);
@@ -1246,6 +1379,7 @@ async function seedMockData(
           sender_card_id: tCard.id,
           receiver_card_id: cCard.id,
           card_id: tCard.id,
+          is_transit: true,
         }),
       );
       createdTransferIds.push(hop3Transfer.id);
@@ -1471,17 +1605,39 @@ async function seedMockData(
 
   // Takroriy shaxslar pooli (bir nechta jinoyatda qatnashadi)
   const repeatSuspectPool = createdCitizenIds.slice(0, 8);
+  const usedCaseNumbers = new Set<string>(
+    (await detectedCrimeRepo.find({ select: { case_number: true } }))
+      .map((dc) => dc.case_number || '')
+      .filter(Boolean),
+  );
 
   for (let i = 0; i < 35; i++) {
     const tpl = detectedCrimeTemplates[i % detectedCrimeTemplates.length];
     const dist = districts[i % districts.length];
+    const dMahallas = mahallasByDistrict.get(dist.id) ?? [];
+    const dcMahalla = dMahallas.length > 0 ? pick(dMahallas) : null;
     const crime = crimes[i % crimes.length];
+    const crimeMatchingMethods = crime
+      ? crimeMethods.filter((cm) => cm.crimes?.some((c) => c.id === crime.id))
+      : [];
+    const dcMethod = crimeMatchingMethods.length > 0 ? pick(crimeMatchingMethods) : null;
     const status = dcStatuses.length > 0 ? dcStatuses[i % dcStatuses.length] : null;
     const src = dcSources.length > 0 ? dcSources[i % dcSources.length] : null;
     const dept = deptServices.length > 0 ? deptServices[i % deptServices.length] : null;
-    const daysAgo = randInt(1, 95);
-    const detectedAt = new Date(Date.now() - daysAgo * 24 * 60 * 60 * 1000);
+    const daysAgo = i < 6 ? 0 : randInt(1, 85);
+    const detectedAt =
+      daysAgo === 0
+        ? new Date(Date.now() - randInt(15 * 60_000, 5 * 3_600_000))
+        : new Date(Date.now() - daysAgo * 24 * 60 * 60 * 1000);
     const dateYmd = detectedAt.toISOString().slice(0, 10);
+
+    let dcSeq = 5001 + i;
+    let caseNumber = `DEMO-AJ-2026-${String(dcSeq).padStart(4, '0')}`;
+    while (usedCaseNumbers.has(caseNumber)) {
+      dcSeq += 1;
+      caseNumber = `DEMO-AJ-2026-${String(dcSeq).padStart(4, '0')}`;
+    }
+    usedCaseNumbers.add(caseNumber);
 
     const dcMeasures: DetectedCrimeMeasure[] = tpl.measures.map((m, mIdx) => ({
       id: `m-${i}-${mIdx}`,
@@ -1494,7 +1650,7 @@ async function seedMockData(
 
     const savedDc = await detectedCrimeRepo.save(
       detectedCrimeRepo.create({
-        case_number: `AJ-2026-${String(5001 + i).padStart(4, '0')}`,
+        case_number: caseNumber,
         title: `${tpl.title} (${dist.name})`,
         description: tpl.desc,
         report_number: `R-${120 + i}/2026`,
@@ -1503,9 +1659,12 @@ async function seedMockData(
         detected_at: detectedAt,
         qualification_type: tpl.qual,
         crime_id: tpl.qual === DetectedCrimeQualification.CRIMINAL ? crime?.id || null : null,
+        crime_method_id:
+          tpl.qual === DetectedCrimeQualification.CRIMINAL ? dcMethod?.id || null : null,
         mjtk_article: tpl.mjtk || null,
         detection_source_id: src?.id || null,
         district_id: dist.id,
+        neighborhood_id: dcMahalla?.id || null,
         department_service_id: dept?.id || null,
         platform: tpl.platform,
         channel_or_source_url: `${tpl.channel}_${i + 1}`,
@@ -1603,6 +1762,8 @@ async function seedMockData(
     .map((x) => x.id)
     .filter((id) => !preLinkIds.has(id));
 
+  await registerMockIds(ds, 'banks', createdBankIds);
+  await registerMockIds(ds, 'payment_providers', createdProviderIds);
   await registerMockIds(ds, 'workplaces', createdWorkplaceIds);
   await registerMockIds(ds, 'detected_crimes', createdDetectedCrimeIds);
   await registerMockIds(ds, 'citizens', createdCitizenIds);
@@ -1629,6 +1790,10 @@ async function seedMockData(
 }
 
 async function bootstrap() {
+  // Asosiy ishlab turgan serverdagi Telegram bot polling va SLA navbati bilan to'qnashmaslik uchun
+  process.env.DISABLE_TELEGRAM_POLLING = 'true';
+  process.env.DISABLE_BACKGROUND_JOBS = 'true';
+
   const action = (process.argv[2] || 'seed').toLowerCase();
   const app = await NestFactory.createApplicationContext(AppModule, {
     logger: ['error', 'warn'],
@@ -1638,7 +1803,7 @@ async function bootstrap() {
     const ds = app.get(DataSource);
     const intelligenceSync = app.get(IntelligenceSyncService);
 
-    if (action === 'clean' || action === 'clear' || action === 'remove') {
+    if (action === 'clean' || action === 'clear' || action === 'remove' || action === 'delete') {
       await cleanMockData(ds, intelligenceSync);
     } else if (action === 'statuses:sync') {
       const statusRepo = ds.getRepository(ApplicationStatusEntity);
