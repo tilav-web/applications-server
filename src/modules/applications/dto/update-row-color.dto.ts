@@ -1,21 +1,21 @@
 import {
   ArrayMinSize,
   IsArray,
-  IsIn,
   IsOptional,
   IsString,
   IsUUID,
+  Matches,
   ValidateIf,
 } from 'class-validator';
 
-import { ALLOWED_ROW_COLORS, type ApplicationRowColor } from '../applications-realtime.service';
+import type { ApplicationRowColor } from '../applications-realtime.service';
 
 export class UpdateRowColorDto {
   @IsOptional()
   @ValidateIf((_, value) => value !== null && value !== undefined && value !== '')
   @IsString({ message: 'Rang matn ko‘rinishida bo‘lishi kerak' })
-  @IsIn(ALLOWED_ROW_COLORS, {
-    message: `Ruxsat etilgan ranglar: ${ALLOWED_ROW_COLORS.join(', ')}`,
+  @Matches(/^[a-zA-Z0-9_-]{1,40}$/, {
+    message: 'Rang kodi noto‘g‘ri formatda',
   })
   row_color?: ApplicationRowColor | null;
 }
@@ -29,8 +29,8 @@ export class BulkUpdateRowColorDto {
   @IsOptional()
   @ValidateIf((_, value) => value !== null && value !== undefined && value !== '')
   @IsString({ message: 'Rang matn ko‘rinishida bo‘lishi kerak' })
-  @IsIn(ALLOWED_ROW_COLORS, {
-    message: `Ruxsat etilgan ranglar: ${ALLOWED_ROW_COLORS.join(', ')}`,
+  @Matches(/^[a-zA-Z0-9_-]{1,40}$/, {
+    message: 'Rang kodi noto‘g‘ri formatda',
   })
   row_color?: ApplicationRowColor | null;
 }

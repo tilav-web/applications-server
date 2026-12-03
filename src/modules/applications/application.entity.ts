@@ -411,7 +411,7 @@ export class Application extends BaseEntity {
   external_systems: ApplicationExternalSystem[];
 
   // 14. Ro'yxatda tezkor vizual belgilash rangi (real-vaqt sinxronizatsiyali)
-  @Column({ name: 'row_color', type: 'varchar', length: 20, nullable: true })
+  @Column({ name: 'row_color', type: 'varchar', length: 40, nullable: true })
   row_color: string | null;
 
   @Column({ name: 'row_color_by', type: 'varchar', length: 120, nullable: true })

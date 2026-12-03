@@ -3,7 +3,7 @@ import type { Response } from 'express';
 
 export const ALLOWED_ROW_COLORS = ['yellow', 'red', 'green', 'blue', 'purple', 'orange'] as const;
 
-export type ApplicationRowColor = (typeof ALLOWED_ROW_COLORS)[number];
+export type ApplicationRowColor = string;
 
 export interface RowColorBroadcastEvent {
   type: 'row_color_updated';

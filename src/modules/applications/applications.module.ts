@@ -48,6 +48,8 @@ import { RejectionReason } from './rejection-reasons/rejection-reason.entity';
 import { RejectionReasonsModule } from './rejection-reasons/rejection-reasons.module';
 import { ApplicationsReportsController } from './reports/applications-reports.controller';
 import { ApplicationsReportsService } from './reports/applications-reports.service';
+import { ApplicationRowColorItem } from './row-colors/application-row-color.entity';
+import { RowColorsModule } from './row-colors/row-colors.module';
 import { ApplicationSource } from './sources/application-source.entity';
 import { ApplicationSourcesModule } from './sources/sources.module';
 import { ApplicationStatus } from './statuses/application-status.entity';
@@ -99,6 +101,7 @@ import { WorkplacesModule } from './workplaces/workplaces.module';
       RejectionReason,
       DecisionType,
       Workplace,
+      ApplicationRowColorItem,
     ]),
     AuthModule,
     CitizensModule,
@@ -110,6 +113,7 @@ import { WorkplacesModule } from './workplaces/workplaces.module';
     ApplicationStatusesModule,
     AwarenessStatusesModule,
     ExternalSystemsModule,
+    RowColorsModule,
     SuspectFieldConfigsModule,
     BanksModule,
     PaymentProvidersModule,

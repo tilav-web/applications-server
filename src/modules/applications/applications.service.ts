@@ -3,6 +3,7 @@ import {
   ForbiddenException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { isUUID } from 'class-validator';
@@ -54,6 +55,7 @@ import { ApplicationsExcelService } from './export/applications-excel.service';
 import { CyberControlShablonExcelService } from './export/cybercontrol-shablon-excel.service';
 import { ApplicationExternalSystem } from './external-systems/application-external-system.entity';
 import { ExternalSystem } from './external-systems/external-system.entity';
+import { ApplicationRowColorItem } from './row-colors/application-row-color.entity';
 import {
   ApplicationStatus as ApplicationStatusEntity,
   ApplicationStatusCategory,
@@ -90,6 +92,9 @@ export class ApplicationsService {
     private readonly relationsService: ApplicationsRelationsService,
     private readonly statisticsService: ApplicationsStatisticsService,
     private readonly realtimeService: ApplicationsRealtimeService,
+    @Optional()
+    @InjectRepository(ApplicationRowColorItem)
+    private readonly rowColorRepo?: Repository<ApplicationRowColorItem>,
   ) {}
 
   private async resolveApplicationChain(
@@ -872,7 +877,7 @@ export class ApplicationsService {
         qb.andWhere('app.row_color IS NOT NULL');
       } else if (rc === 'none') {
         qb.andWhere('app.row_color IS NULL');
-      } else if ((ALLOWED_ROW_COLORS as readonly string[]).includes(rc)) {
+      } else if (/^[a-z0-9_-]{1,40}$/.test(rc)) {
         qb.andWhere('app.row_color = :row_color', { row_color: rc });
       }
     }
@@ -2015,16 +2020,25 @@ export class ApplicationsService {
     return null;
   }
 
-  private normalizeRowColor(raw?: string | null): ApplicationRowColor | null {
+  private async normalizeRowColor(raw?: string | null): Promise<ApplicationRowColor | null> {
     if (raw === null || raw === undefined) return null;
     const trimmed = String(raw).trim().toLowerCase();
     if (!trimmed) return null;
+
+    if (this.rowColorRepo) {
+      const found = await this.rowColorRepo.findOne({
+        where: { code: ILike(escapeLikePattern(trimmed)), is_active: true },
+      });
+      if (found) return found.code;
+      throw new BadRequestException(`Noto'g'ri yoki nofaol rang kodi: ${trimmed}`);
+    }
+
     if (!(ALLOWED_ROW_COLORS as readonly string[]).includes(trimmed)) {
       throw new BadRequestException(
         `Noto'g'ri rang qiymati. Ruxsat etilgan ranglar: ${ALLOWED_ROW_COLORS.join(', ')}`,
       );
     }
-    return trimmed as ApplicationRowColor;
+    return trimmed;
   }
 
   private async resolveActorDisplayName(currentUser?: JwtAccessPayload): Promise<string | null> {
@@ -2053,7 +2067,7 @@ export class ApplicationsService {
       );
     }
 
-    const color = this.normalizeRowColor(rawColor);
+    const color = await this.normalizeRowColor(rawColor);
 
     const app = await this.applicationRepo.findOne({
       where: { id, is_deleted: false },
@@ -2125,7 +2139,7 @@ export class ApplicationsService {
       );
     }
 
-    const color = this.normalizeRowColor(rawColor);
+    const color = await this.normalizeRowColor(rawColor);
     const uniqueIds = Array.from(new Set((ids || []).filter((id) => isUUID(id))));
     if (uniqueIds.length === 0) {
       throw new BadRequestException('Kamida bitta ariza tanlanishi shart');
