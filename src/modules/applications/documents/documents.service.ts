@@ -1295,7 +1295,14 @@ export class DocumentsService {
         qb.andWhere('app.appeal_type = :appeal_type', { appeal_type: filters.appeal_type.trim() });
       }
       if (typeof filters.row_color === 'string' && filters.row_color.trim()) {
-        qb.andWhere('app.row_color = :row_color', { row_color: filters.row_color.trim() });
+        const rc = filters.row_color.trim().toLowerCase();
+        if (rc === 'any') {
+          qb.andWhere('app.row_color IS NOT NULL');
+        } else if (rc === 'none') {
+          qb.andWhere('app.row_color IS NULL');
+        } else if (/^[a-z0-9_-]{1,40}$/.test(rc)) {
+          qb.andWhere('app.row_color = :row_color', { row_color: rc });
+        }
       }
       if (typeof filters.application_number === 'string' && filters.application_number.trim()) {
         qb.andWhere('LOWER(app.application_number) LIKE :appNum', {

@@ -29,13 +29,13 @@ export class RowColorsController {
   }
 
   @Post()
-  @Roles(Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF)
+  @Roles(Role.SUPER_ADMIN, Role.ADMIN, Role.INSPECTOR, Role.STAFF)
   create(@Body() body: CreateRowColorItemDto) {
     return this.rowColorsService.create(body);
   }
 
   @Patch(':id')
-  @Roles(Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF)
+  @Roles(Role.SUPER_ADMIN, Role.ADMIN, Role.INSPECTOR, Role.STAFF)
   update(@Param('id', ParseUUIDPipe) id: string, @Body() body: UpdateRowColorItemDto) {
     return this.rowColorsService.update(id, body);
   }
