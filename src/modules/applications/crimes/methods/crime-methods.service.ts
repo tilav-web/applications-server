@@ -196,6 +196,95 @@ export const DEFAULT_CRIME_METHODS: Array<{
 ];
 
 /**
+ * 168-modda (Firibgarlik) va 169-modda (O'g'rilik) bo'yicha rasmiy biriktirilgan usullar
+ */
+export const OFFICIAL_CRIME_METHODS: Array<{
+  code: string;
+  name: string;
+  group_name: string;
+  crime_article: string;
+  sort_order: number;
+}> = [
+  {
+    code: 'F1',
+    name: 'Onlayn savdo',
+    group_name: '168-modda (Firibgarlik)',
+    crime_article: 'Firibgarlik',
+    sort_order: 1,
+  },
+  {
+    code: 'F2',
+    name: "Pul ko'paytirish",
+    group_name: '168-modda (Firibgarlik)',
+    crime_article: 'Firibgarlik',
+    sort_order: 2,
+  },
+  {
+    code: 'F3',
+    name: 'Kompensatsiya, moddiy yordam va kam foizli kredit olib berish',
+    group_name: '168-modda (Firibgarlik)',
+    crime_article: 'Firibgarlik',
+    sort_order: 3,
+  },
+  {
+    code: 'F4',
+    name: "Yutuqli o'yin",
+    group_name: '168-modda (Firibgarlik)',
+    crime_article: 'Firibgarlik',
+    sort_order: 4,
+  },
+  {
+    code: 'F5',
+    name: 'Prava olib berish',
+    group_name: '168-modda (Firibgarlik)',
+    crime_article: 'Firibgarlik',
+    sort_order: 5,
+  },
+  {
+    code: 'F6',
+    name: 'Meros qoldirish',
+    group_name: '168-modda (Firibgarlik)',
+    crime_article: 'Firibgarlik',
+    sort_order: 6,
+  },
+  {
+    code: 'F7',
+    name: 'Chet davlatga ishga yuborish',
+    group_name: '168-modda (Firibgarlik)',
+    crime_article: 'Firibgarlik',
+    sort_order: 7,
+  },
+  {
+    code: 'F8',
+    name: 'Limitni naqdlashtirish',
+    group_name: '168-modda (Firibgarlik)',
+    crime_article: 'Firibgarlik',
+    sort_order: 8,
+  },
+  {
+    code: 'O1',
+    name: 'APK',
+    group_name: "169-modda (O'g'rilik)",
+    crime_article: "O'g'rilik",
+    sort_order: 1,
+  },
+  {
+    code: 'O2',
+    name: 'SIP/Soxta akkaunt',
+    group_name: "169-modda (O'g'rilik)",
+    crime_article: "O'g'rilik",
+    sort_order: 2,
+  },
+  {
+    code: 'O3',
+    name: 'Kiber bulling',
+    group_name: "169-modda (O'g'rilik)",
+    crime_article: "O'g'rilik",
+    sort_order: 3,
+  },
+];
+
+/**
  * Eski kirilldagi 16 ta standart usulni yangi 1-ga-1 usul kodiga ko'chirish xaritasi (dublikat qolmasligi uchun)
  */
 const LEGACY_CYRILLIC_TO_CODE: Array<[string, string]> = [
@@ -241,9 +330,15 @@ export class CrimeMethodsService implements OnApplicationBootstrap {
   async onApplicationBootstrap(): Promise<void> {
     try {
       const codeToEntity = new Map<string, CrimeMethod>();
+      const boshqaCrime = await this.crimeRepo.findOne({
+        where: [{ article: ILike('Boshqa') }, { title: ILike('Boshqa') }],
+      });
 
       for (const item of DEFAULT_CRIME_METHODS) {
-        let entity = await this.repo.findOne({ where: { name: ILike(item.name) } });
+        let entity = await this.repo.findOne({
+          where: { name: ILike(item.name) },
+          relations: { crimes: true },
+        });
         if (!entity) {
           entity = await this.repo.save(
             this.repo.create({
@@ -252,6 +347,7 @@ export class CrimeMethodsService implements OnApplicationBootstrap {
               group_name: item.group_name,
               sort_order: item.sort_order,
               is_active: true,
+              crimes: boshqaCrime ? [boshqaCrime] : [],
             }),
           );
         } else {
@@ -272,11 +368,49 @@ export class CrimeMethodsService implements OnApplicationBootstrap {
             entity.sort_order = item.sort_order;
             changed = true;
           }
+          if (boshqaCrime && (!entity.crimes || entity.crimes.length === 0)) {
+            entity.crimes = [boshqaCrime];
+            changed = true;
+          }
           if (changed) {
             entity = await this.repo.save(entity);
           }
         }
         codeToEntity.set(item.code, entity);
+      }
+
+      // 168-modda (Firibgarlik) va 169-modda (O'g'rilik) rasmiy usullarini ta'minlash (yangi muhitlar uchun)
+      const firibgarlikCrime = await this.crimeRepo.findOne({
+        where: [{ article: ILike('Firibgarlik') }, { title: ILike('Firibgarlik') }],
+      });
+      const ogrilikCrime = await this.crimeRepo.findOne({
+        where: [
+          { article: ILike("O'g'rilik") },
+          { article: ILike("O'g'irlik") },
+          { title: ILike("O'g'rilik") },
+        ],
+      });
+      for (const item of OFFICIAL_CRIME_METHODS) {
+        const targetCrime = item.crime_article === 'Firibgarlik' ? firibgarlikCrime : ogrilikCrime;
+        const existing = await this.repo.findOne({
+          where: { name: ILike(item.name) },
+          relations: { crimes: true },
+        });
+        if (!existing) {
+          await this.repo.save(
+            this.repo.create({
+              code: item.code,
+              name: item.name,
+              group_name: item.group_name,
+              sort_order: item.sort_order,
+              is_active: true,
+              crimes: targetCrime ? [targetCrime] : [],
+            }),
+          );
+        } else if (targetCrime && (!existing.crimes || existing.crimes.length === 0)) {
+          existing.crimes = [targetCrime];
+          await this.repo.save(existing);
+        }
       }
 
       // Eski kirilldagi standart yozuvlarni yangi 1-ga-1 yozuvlarga biriktirib tozalaymiz

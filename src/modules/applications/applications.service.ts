@@ -1590,6 +1590,7 @@ export class ApplicationsService {
     const oldStatusId = application.status_id;
     const oldStatusName = application.application_status?.name || application.status || null;
     const oldDeadlineAt = application.deadline_at;
+    const oldCrimeMethodId = application.crime_method_id || null;
 
     const {
       custom_fields,
@@ -1610,8 +1611,8 @@ export class ApplicationsService {
       ...applicationData
     } = dto;
 
-    const { statusChanged, deadlineChanged } = await this.applicationRepo.manager.transaction(
-      async (manager) => {
+    const { statusChanged, deadlineChanged, crimeMethodChanged } =
+      await this.applicationRepo.manager.transaction(async (manager) => {
         const txAppRepo = manager.getRepository(Application);
         const txStatusRepo = manager.getRepository(ApplicationStatusEntity);
         const txHistoryRepo = manager.getRepository(ApplicationStatusHistory);
@@ -1897,11 +1898,22 @@ export class ApplicationsService {
           );
         }
 
-        return { statusChanged: isStatusChanged, deadlineChanged: isDeadlineChanged };
-      },
-    );
+        const nextCrimeMethodId = application.crime_method_id || null;
+        const isCrimeMethodChanged = Boolean(
+          nextCrimeMethodId && nextCrimeMethodId !== oldCrimeMethodId,
+        );
+
+        return {
+          statusChanged: isStatusChanged,
+          deadlineChanged: isDeadlineChanged,
+          crimeMethodChanged: isCrimeMethodChanged,
+        };
+      });
 
     await this.intelligenceSync.syncApplicationById(id);
+    if (crimeMethodChanged) {
+      void this.notificationsService.onApplicationCrimeMethodChanged(id, currentUser?.sub);
+    }
     if (statusChanged || deadlineChanged) {
       if (oldDeadlineAt) {
         void this.slaQueueService.scheduleForApplication(

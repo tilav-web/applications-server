@@ -15,14 +15,7 @@ import { Crime } from './crime.entity';
 import type { CreateCrimeDto } from './dto/create-crime.dto';
 import type { UpdateCrimeDto } from './dto/update-crime.dto';
 
-const DEFAULT_CRIMES = [
-  'Фирибгарлик',
-  'Ўғрилик',
-  'Ҳақорат қилиш',
-  'Расм тарқатиш',
-  'Бошқа',
-  'Адашиб ташлаган',
-];
+const DEFAULT_CRIMES = ['Firibgarlik', "O'g'rilik", 'Boshqa'];
 
 @Injectable()
 export class CrimesService implements OnModuleInit {

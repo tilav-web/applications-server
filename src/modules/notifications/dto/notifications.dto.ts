@@ -34,6 +34,10 @@ export class UpdateNotificationPrefsDto {
 
   @IsOptional()
   @IsBoolean()
+  crime_method_assigned?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
   status_changed?: boolean;
 
   @IsOptional()

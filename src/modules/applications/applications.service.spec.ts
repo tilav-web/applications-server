@@ -130,6 +130,7 @@ describe('ApplicationsService', () => {
   let notificationsService: {
     onApplicationCreated: jest.Mock;
     onApplicationStatusChanged: jest.Mock;
+    onApplicationCrimeMethodChanged: jest.Mock;
     onDeadlineExtended: jest.Mock;
   };
   let slaQueueService: { scheduleForApplication: jest.Mock; cancelForApplication: jest.Mock };
@@ -228,6 +229,7 @@ describe('ApplicationsService', () => {
     notificationsService = {
       onApplicationCreated: jest.fn().mockResolvedValue(undefined),
       onApplicationStatusChanged: jest.fn().mockResolvedValue(undefined),
+      onApplicationCrimeMethodChanged: jest.fn().mockResolvedValue(undefined),
       onDeadlineExtended: jest.fn().mockResolvedValue(undefined),
     };
     slaQueueService = {

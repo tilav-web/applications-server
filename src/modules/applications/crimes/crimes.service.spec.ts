@@ -34,9 +34,19 @@ describe('CrimesService', () => {
     repo.count.mockResolvedValueOnce(0);
     await service.onModuleInit();
 
-    expect(repo.create).toHaveBeenCalledTimes(6);
-    expect(repo.create).toHaveBeenNthCalledWith(1, expect.objectContaining({ sort_order: 1 }));
-    expect(repo.create).toHaveBeenNthCalledWith(6, expect.objectContaining({ sort_order: 6 }));
+    expect(repo.create).toHaveBeenCalledTimes(3);
+    expect(repo.create).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ article: 'Firibgarlik', sort_order: 1 }),
+    );
+    expect(repo.create).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ article: "O'g'rilik", sort_order: 2 }),
+    );
+    expect(repo.create).toHaveBeenNthCalledWith(
+      3,
+      expect.objectContaining({ article: 'Boshqa', sort_order: 3 }),
+    );
   });
 
   it('orders findAll results by sort_order ASC then article ASC', async () => {

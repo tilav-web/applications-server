@@ -540,10 +540,16 @@ export class CyberControlShablonExcelService {
       [/\b(ijaraga|ijara\s*elon)\b/, 'ijaraga berish elonlari'],
       [/\b(telefon\s*savdo|iphone|redmi|samsung\s*sot)\b/, 'telefon savdosi orqali'],
       [
-        /\b(olx|avtoelon|uzum|sotuvchi|xaridor|savdo\s*platforma|sotib\s*olish\s*uchun)\b/,
+        /\b(olx|avtoelon|uzum|sotuvchi|xaridor|savdo\s*platforma|sotib\s*olish\s*uchun|onlayn\s*savdo)\b/,
         'onlayn savdo platformalarida',
       ],
-      [/\b(chet\s*elga|viza|oqishga\s*kirit|ishga\s*kirit)\b/, 'chet elga ishga yoki oqishga'],
+      [
+        /\b(chet\s*elga|chet\s*davlat|viza|oqishga\s*kirit|ishga\s*kirit|ishga\s*yubor)\b/,
+        'chet elga ishga yoki oqishga',
+      ],
+      [/\b(limitni\s*naqdlashtir)\b/, 'onlayn savdo platformalarida'],
+      [/\b(sip|soxta\s*akkaunt)\b/, 'tanishlaridan qarz sorash'],
+      [/\b(kiber\s*bulling|haqorat|tuhmat|139|140)\b/, 'haqorat va tuhmat'],
       [/\b(haydovchilik|prava|guvohnoma)\b/, 'haydovchilik guvohnomasi'],
       [/\b(hmqo|prokuratura|tergovchi\s*nomidan|xodimlari\s*nomidan)\b/, 'hmqo xodimlari nomidan'],
       [

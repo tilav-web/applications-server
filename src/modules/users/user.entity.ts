@@ -1,6 +1,7 @@
 import { Column, Entity, JoinColumn, JoinTable, ManyToMany, OneToOne } from 'typeorm';
 
 import { BaseEntity } from '../../common/database/base.entity';
+import { CrimeMethod } from '../applications/crimes/methods/crime-method.entity';
 import { District } from '../applications/districts/district.entity';
 import { Auth } from '../auth/auth.entity';
 
@@ -29,6 +30,14 @@ export class User extends BaseEntity {
     inverseJoinColumn: { name: 'district_id', referencedColumnName: 'id' },
   })
   assigned_districts: District[];
+
+  @ManyToMany(() => CrimeMethod, { cascade: false })
+  @JoinTable({
+    name: 'user_assigned_crime_methods',
+    joinColumn: { name: 'user_id', referencedColumnName: 'id' },
+    inverseJoinColumn: { name: 'crime_method_id', referencedColumnName: 'id' },
+  })
+  assigned_crime_methods: CrimeMethod[];
 
   @Column({ name: 'telegram_chat_id', type: 'varchar', length: 64, nullable: true })
   telegram_chat_id: string | null;

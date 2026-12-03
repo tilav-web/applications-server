@@ -13,6 +13,7 @@ import type { PaginatedResult } from '../../common/interfaces/pagination.interfa
 import type { JwtAccessPayload } from '../../common/types/jwt-payload.interface';
 import { escapeLikePattern, isPgUniqueViolation } from '../../common/utils/normalization.util';
 import { normalizePagination } from '../../common/utils/pagination.util';
+import { CrimeMethod } from '../applications/crimes/methods/crime-method.entity';
 import { District } from '../applications/districts/district.entity';
 import { Auth } from '../auth/auth.entity';
 import { AuthService } from '../auth/auth.service';
@@ -29,6 +30,7 @@ export interface UserView {
   last_name: string | null;
   phone_number: string | null;
   assigned_districts?: { id: string; name: string | null }[];
+  assigned_crime_methods?: { id: string; name: string; group_name?: string }[];
   created_at: Date;
   updated_at: Date;
 }
@@ -42,6 +44,8 @@ export class UsersService {
     private readonly authRepository: Repository<Auth>,
     @InjectRepository(District)
     private readonly districtRepository: Repository<District>,
+    @InjectRepository(CrimeMethod)
+    private readonly crimeMethodRepository: Repository<CrimeMethod>,
     private readonly dataSource: DataSource,
     private readonly authService: AuthService,
   ) {}
@@ -76,6 +80,12 @@ export class UsersService {
       phone_number: auth.user?.phone_number || null,
       assigned_districts:
         auth.user?.assigned_districts?.map((d) => ({ id: d.id, name: d.name })) || [],
+      assigned_crime_methods:
+        auth.user?.assigned_crime_methods?.map((m) => ({
+          id: m.id,
+          name: m.name,
+          group_name: m.group_name,
+        })) || [],
       created_at: auth.created_at,
       updated_at: auth.updated_at,
     };
@@ -84,7 +94,7 @@ export class UsersService {
   private async getUserViewById(id: string): Promise<UserView> {
     const auth = await this.authRepository.findOne({
       where: { id },
-      relations: { user: { assigned_districts: true } },
+      relations: { user: { assigned_districts: true, assigned_crime_methods: true } },
     });
     if (!auth) {
       throw new NotFoundException('Hodim topilmadi');
@@ -95,7 +105,7 @@ export class UsersService {
   async findByAuthId(authId: string): Promise<User | null> {
     return this.userRepository.findOne({
       where: { auth_id: authId },
-      relations: { assigned_districts: true },
+      relations: { assigned_districts: true, assigned_crime_methods: true },
     });
   }
 
@@ -117,6 +127,7 @@ export class UsersService {
       username?: string;
       phoneNumber?: string;
       districtId?: string;
+      crimeMethodId?: string;
     },
     currentUser?: JwtAccessPayload,
   ): Promise<PaginatedResult<UserView>> {
@@ -130,6 +141,7 @@ export class UsersService {
       .createQueryBuilder('auth')
       .leftJoinAndSelect('auth.user', 'user')
       .leftJoinAndSelect('user.assigned_districts', 'districts')
+      .leftJoinAndSelect('user.assigned_crime_methods', 'crimeMethods')
       .orderBy('auth.is_root', 'DESC')
       .addOrderBy('auth.created_at', 'DESC')
       .skip(skip)
@@ -162,6 +174,14 @@ export class UsersService {
         'EXISTS (SELECT 1 FROM user_assigned_districts uad WHERE uad.user_id = user.id AND uad.district_id = :uDistrictId)',
         {
           uDistrictId: filters.districtId.trim(),
+        },
+      );
+    }
+    if (filters?.crimeMethodId?.trim()) {
+      query.andWhere(
+        'EXISTS (SELECT 1 FROM user_assigned_crime_methods uacm WHERE uacm.user_id = user.id AND uacm.crime_method_id = :uCrimeMethodId)',
+        {
+          uCrimeMethodId: filters.crimeMethodId.trim(),
         },
       );
     }
@@ -219,6 +239,7 @@ export class UsersService {
         const authRepo = manager.getRepository(Auth);
         const userRepo = manager.getRepository(User);
         const districtRepo = manager.getRepository(District);
+        const crimeMethodRepo = manager.getRepository(CrimeMethod);
 
         const auth = authRepo.create({
           username,
@@ -235,12 +256,20 @@ export class UsersService {
           });
         }
 
+        let assignedCrimeMethods: CrimeMethod[] = [];
+        if (dto.assigned_crime_method_ids && dto.assigned_crime_method_ids.length > 0) {
+          assignedCrimeMethods = await crimeMethodRepo.findBy({
+            id: In(dto.assigned_crime_method_ids),
+          });
+        }
+
         const user = userRepo.create({
           auth_id: savedAuth.id,
           first_name: dto.first_name || null,
           last_name: dto.last_name || null,
           phone_number: dto.phone_number || null,
           assigned_districts: assignedDistricts,
+          assigned_crime_methods: assignedCrimeMethods,
         });
         await userRepo.save(user);
 
@@ -261,7 +290,7 @@ export class UsersService {
 
     const auth = await this.authRepository.findOne({
       where: { id },
-      relations: { user: { assigned_districts: true } },
+      relations: { user: { assigned_districts: true, assigned_crime_methods: true } },
     });
     if (!auth) {
       throw new NotFoundException('Hodim topilmadi');
@@ -338,6 +367,16 @@ export class UsersService {
         });
       } else {
         user.assigned_districts = [];
+      }
+    }
+
+    if (dto.assigned_crime_method_ids !== undefined) {
+      if (dto.assigned_crime_method_ids.length > 0) {
+        user.assigned_crime_methods = await this.crimeMethodRepository.findBy({
+          id: In(dto.assigned_crime_method_ids),
+        });
+      } else {
+        user.assigned_crime_methods = [];
       }
     }
 

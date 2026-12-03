@@ -9,6 +9,7 @@ export type NotificationType =
   | 'SLA_WARNING'
   | 'SLA_OVERDUE'
   | 'NEW_APPLICATION'
+  | 'CRIME_METHOD_ASSIGNED'
   | 'STATUS_CHANGED'
   | 'SECURITY_ALERT'
   | 'DAILY_DIGEST'

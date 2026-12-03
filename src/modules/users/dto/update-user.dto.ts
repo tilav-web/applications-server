@@ -32,4 +32,9 @@ export class UpdateUserDto {
   @IsArray()
   @IsUUID('4', { each: true })
   assigned_district_ids?: string[];
+
+  @IsOptional()
+  @IsArray()
+  @IsUUID('4', { each: true })
+  assigned_crime_method_ids?: string[];
 }

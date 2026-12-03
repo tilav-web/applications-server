@@ -200,6 +200,65 @@ describe('NotificationsService', () => {
       const crossCase = savedNotifs.find((n) => n.type === 'CROSS_CASE_MATCH');
       expect(crossCase?.message).not.toContain('8600123456789012'); // card number masked!
     });
+
+    it('sends CRIME_METHOD_ASSIGNED (with structured Telegram HTML) only to assigned officers and skips generic district spam for them', async () => {
+      const assignedOfficer = makeUser({
+        id: 'u-method',
+        auth_id: 'a-method',
+        telegram_chat_id: '777111',
+        assigned_crime_methods: [{ id: 'cm-apk', name: 'APK' }] as never,
+      });
+      const otherMethodOfficer = makeUser({
+        id: 'u-other-method',
+        auth_id: 'a-other-method',
+        telegram_chat_id: '777222',
+        assigned_crime_methods: [{ id: 'cm-online', name: 'Onlayn savdo' }] as never,
+      });
+      const plainDistrictOfficer = makeUser({
+        id: 'u-plain',
+        auth_id: 'a-plain',
+        assigned_crime_methods: [],
+      });
+
+      applicationRepo.findOne.mockResolvedValue({
+        id: 'app-apk',
+        application_number: 'M0110232/2026-9999',
+        district_id: 'd-A',
+        district: { name: 'Qarshi sh.' },
+        citizen: { full_name: 'Karimov Ali', phone_number: '+998901234567' },
+        crime: { article: "O'g'rilik" },
+        crime_method_id: 'cm-apk',
+        crime_method: { id: 'cm-apk', name: 'APK' },
+        description: 'Zararli APK ilova orqali pul yechilgan',
+        transfer: { amount: 4_500_000, receiver_card_id: null },
+        damages: [],
+      });
+
+      jest.spyOn(service, 'findUsersByCrimeMethod').mockResolvedValueOnce([assignedOfficer]);
+      jest
+        .spyOn(service, 'findUsersByRoles')
+        .mockResolvedValueOnce([assignedOfficer, otherMethodOfficer, plainDistrictOfficer]);
+
+      await service.onApplicationCreated('app-apk', 'a-creator');
+
+      const savedNotifs = (notifRepo.save.mock.calls as Array<[Notification]>).map((c) => c[0]);
+      // assignedOfficer -> CRIME_METHOD_ASSIGNED only; plainDistrictOfficer -> NEW_APPLICATION only; otherMethodOfficer -> NONE!
+      expect(savedNotifs).toHaveLength(2);
+      const methodNotif = savedNotifs.find((n) => n.type === 'CRIME_METHOD_ASSIGNED');
+      expect(methodNotif?.user_id).toBe('u-method');
+      expect(methodNotif?.title).toBe('Yangi ariza — APK');
+      expect(methodNotif?.message).toContain('M0110232/2026-9999');
+      expect(methodNotif?.message).toContain("O'g'rilik — APK");
+      expect(methodNotif?.sent_to_telegram).toBe(true);
+      expect(telegramBot.sendMessage).toHaveBeenCalledWith(
+        '777111',
+        expect.stringContaining('<code>M0110232/2026-9999</code>'),
+        undefined,
+      );
+
+      const districtNotif = savedNotifs.find((n) => n.type === 'NEW_APPLICATION');
+      expect(districtNotif?.user_id).toBe('u-plain');
+    });
   });
 
   describe('dispatchSlaStageNotification escalation matrix', () => {

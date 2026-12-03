@@ -38,6 +38,7 @@ export class UsersController {
     @Query('username') username?: string,
     @Query('phone_number') phoneNumber?: string,
     @Query('district_id') districtId?: string,
+    @Query('crime_method_id') crimeMethodId?: string,
   ) {
     const pagination = normalizePagination(page, limit, 10);
     return this.usersService.findAll(
@@ -50,6 +51,7 @@ export class UsersController {
         username,
         phoneNumber,
         districtId,
+        crimeMethodId,
       },
       currentUser,
     );

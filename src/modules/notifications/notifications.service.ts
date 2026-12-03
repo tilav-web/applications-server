@@ -25,6 +25,7 @@ export interface NotificationPrefs {
   cross_case: boolean;
   sla: boolean;
   new_application: boolean;
+  crime_method_assigned: boolean;
   status_changed: boolean;
   daily_digest: boolean;
   security: boolean;
@@ -36,6 +37,7 @@ const DEFAULT_PREFS: NotificationPrefs = {
   cross_case: true,
   sla: true,
   new_application: true,
+  crime_method_assigned: true,
   status_changed: true,
   daily_digest: true,
   security: true,
@@ -119,6 +121,8 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
         return prefs.sla;
       case 'NEW_APPLICATION':
         return prefs.new_application;
+      case 'CRIME_METHOD_ASSIGNED':
+        return prefs.crime_method_assigned;
       case 'STATUS_CHANGED':
         return prefs.status_changed;
       case 'DAILY_DIGEST':
@@ -134,7 +138,46 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
     priority: NotificationPriority,
     title: string,
     message: string,
+    type?: NotificationType,
+    metadata?: Record<string, unknown> | null,
   ): string {
+    if (type === 'CRIME_METHOD_ASSIGNED' && metadata) {
+      const asStr = (v: unknown): string =>
+        typeof v === 'string' || typeof v === 'number' ? String(v).trim() : '';
+      const esc = (v: unknown) => this.telegramBot.escapeHtml(asStr(v));
+      const lines: string[] = [`🎯 <b>${esc(title)}</b>`, ''];
+      const appNo = asStr(metadata.application_number);
+      if (appNo) {
+        lines.push(`📄 <b>Ariza №:</b> <code>${esc(appNo)}</code>`);
+      }
+      const directionParts = [
+        asStr(metadata.crime_article),
+        asStr(metadata.crime_method_name),
+      ].filter(Boolean);
+      if (directionParts.length > 0) {
+        lines.push(`🏷 <b>Yo‘nalish:</b> ${esc(directionParts.join(' — '))}`);
+      }
+      const distName = asStr(metadata.district_name);
+      if (distName) {
+        lines.push(`📍 <b>Hudud:</b> ${esc(distName)}`);
+      }
+      const citName = asStr(metadata.citizen_name);
+      if (citName) {
+        const citPhone = asStr(metadata.citizen_phone);
+        const phoneSuffix = citPhone ? ` (${citPhone})` : '';
+        lines.push(`👤 <b>Arizachi:</b> ${esc(`${citName}${phoneSuffix}`)}`);
+      }
+      const amt = asStr(metadata.formatted_amount);
+      if (amt) {
+        lines.push(`💰 <b>Zarar:</b> ${esc(amt)}`);
+      }
+      const excerpt = asStr(metadata.summary_excerpt);
+      if (excerpt) {
+        lines.push(`📝 <b>Qisqacha:</b> ${esc(excerpt)}`);
+      }
+      return lines.join('\n');
+    }
+
     const icon = priority === 'CRITICAL' ? '🚨' : priority === 'WARNING' ? '⚠️' : 'ℹ️';
     return `${icon} <b>${this.telegramBot.escapeHtml(title)}</b>\n\n${this.telegramBot.escapeHtml(message)}`;
   }
@@ -159,7 +202,13 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
       user.telegram_chat_id &&
       (payload.forceTelegram || this.shouldSendTelegramForType(payload.type, prefs))
     ) {
-      const html = this.formatTelegramHtml(payload.priority, payload.title, payload.message);
+      const html = this.formatTelegramHtml(
+        payload.priority,
+        payload.title,
+        payload.message,
+        payload.type,
+        payload.metadata,
+      );
       sentToTelegram = await this.telegramBot.sendMessage(
         user.telegram_chat_id,
         html,
@@ -187,6 +236,7 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
       .createQueryBuilder('user')
       .innerJoinAndSelect('user.auth', 'auth')
       .leftJoinAndSelect('user.assigned_districts', 'districts')
+      .leftJoinAndSelect('user.assigned_crime_methods', 'crimeMethods')
       .where('auth.role IN (:...roles)', { roles });
 
     if (Array.isArray(districtId)) {
@@ -199,11 +249,111 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
     return qb.getMany();
   }
 
+  async findUsersByCrimeMethod(crimeMethodId: string): Promise<User[]> {
+    if (!crimeMethodId) return [];
+    return this.userRepo
+      .createQueryBuilder('user')
+      .innerJoinAndSelect('user.auth', 'auth')
+      .innerJoin('user.assigned_crime_methods', 'crimeMethod', 'crimeMethod.id = :crimeMethodId', {
+        crimeMethodId,
+      })
+      .getMany();
+  }
+
+  private computeApplicationLossAmount(app: Application): number {
+    let total = Number(app.transfer?.amount || 0);
+    if (!Number.isFinite(total)) total = 0;
+    if (Array.isArray(app.damages)) {
+      for (const d of app.damages) {
+        const cur = String(d.currency || 'UZS').toUpperCase();
+        if (cur === 'UZS') {
+          const val = Number(d.amount || 0);
+          if (Number.isFinite(val)) total += val;
+        }
+      }
+    }
+    return total;
+  }
+
+  private buildCrimeMethodAlertPayload(app: Application, isReassigned = false) {
+    const appNum = app.application_number || 'Raqamsiz';
+    const districtName = app.district?.name || 'Noma‘lum tuman';
+    const citizenName = app.citizen?.full_name?.trim() || 'Noma‘lum fuqaro';
+    const citizenPhone = app.citizen?.phone_number?.trim() || '';
+    const crimeArticle = app.crime?.article?.trim() || app.crime?.title?.trim() || '';
+    const methodName = app.crime_method?.name?.trim() || 'Biriktirilgan yo‘nalish';
+    const amount = this.computeApplicationLossAmount(app);
+    const formattedAmount =
+      amount > 0 ? `${new Intl.NumberFormat('uz-UZ').format(Math.round(amount))} UZS` : '';
+    const rawDesc = (app.description || '').replace(/\s+/g, ' ').trim();
+    const summaryExcerpt = rawDesc.length > 160 ? `${rawDesc.slice(0, 157)}...` : rawDesc;
+
+    const title = isReassigned
+      ? `Yo‘nalishingizga o‘tkazildi — ${methodName}`
+      : `Yangi ariza — ${methodName}`;
+
+    const messageLines = [
+      `Ariza №: ${appNum}`,
+      `Yo‘nalish: ${crimeArticle ? `${crimeArticle} — ${methodName}` : methodName}`,
+      `Hudud: ${districtName}`,
+      `Arizachi: ${citizenPhone ? `${citizenName} (${citizenPhone})` : citizenName}`,
+    ];
+    if (formattedAmount) {
+      messageLines.push(`Zarar: ${formattedAmount}`);
+    }
+    if (summaryExcerpt) {
+      messageLines.push(`Qisqacha: ${summaryExcerpt}`);
+    }
+
+    return {
+      type: 'CRIME_METHOD_ASSIGNED' as NotificationType,
+      priority: 'WARNING' as NotificationPriority,
+      title,
+      message: messageLines.join('\n'),
+      link_url: `/applications/${app.id}`,
+      metadata: {
+        application_id: app.id,
+        application_number: appNum,
+        crime_method_id: app.crime_method_id,
+        crime_method_name: methodName,
+        crime_article: crimeArticle || null,
+        district_id: app.district_id || null,
+        district_name: districtName,
+        citizen_name: citizenName,
+        citizen_phone: citizenPhone || null,
+        amount,
+        formatted_amount: formattedAmount || null,
+        summary_excerpt: summaryExcerpt || null,
+      },
+    };
+  }
+
+  private async notifyCrimeMethodOfficers(
+    app: Application,
+    actorAuthId?: string,
+    isReassigned = false,
+  ): Promise<Set<string>> {
+    const notifiedUserIds = new Set<string>();
+    if (!app.crime_method_id) return notifiedUserIds;
+
+    const assignedUsers = await this.findUsersByCrimeMethod(app.crime_method_id);
+    if (assignedUsers.length === 0) return notifiedUserIds;
+
+    const payload = this.buildCrimeMethodAlertPayload(app, isReassigned);
+    for (const officer of assignedUsers) {
+      if (actorAuthId && officer.auth_id === actorAuthId) continue;
+      await this.notifyUser(officer, payload);
+      notifiedUserIds.add(officer.id);
+    }
+    return notifiedUserIds;
+  }
+
   /**
    * 1. Yangi ariza yaratilganda:
    * - Yirik zarar (High-Value) -> BOSS + SUPER_ADMIN
-   * - Tuman mas'uli -> o'z tumaniga yangi ariza
-   * - Takroriy firibgar kartasi (Cross-Case Match) -> BOSS + tegishli tuman mas'ullari + yaratuvchi
+   * - Jinoyat usuliga biriktirilgan mas'ul hodimlar -> CRIME_METHOD_ASSIGNED (tizim + Telegram)
+   * - Tuman mas'uli (faqat jinoyat usuli biriktirilmaganlar) -> o'z tumaniga yangi ariza
+   * - Takroriy firibgar kartasi (Cross-Case Match) -> BOSS + tegishli mas'ullar
    */
   async onApplicationCreated(appId: string, actorAuthId?: string): Promise<void> {
     try {
@@ -213,6 +363,8 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
           district: true,
           citizen: true,
           crime: true,
+          crime_method: true,
+          damages: true,
           transfer: { receiver_card: true },
         },
       });
@@ -221,7 +373,7 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
       const appNum = app.application_number || 'Raqamsiz';
       const districtName = app.district?.name || 'Noma‘lum tuman';
       const citizenName = app.citizen?.full_name?.trim() || 'Noma‘lum fuqaro';
-      const amount = Number(app.transfer?.amount || 0);
+      const amount = this.computeApplicationLossAmount(app);
       const formattedAmount =
         amount > 0 ? `${new Intl.NumberFormat('uz-UZ').format(Math.round(amount))} UZS` : '0 UZS';
 
@@ -241,7 +393,11 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
         }
       }
 
+      // A2. Jinoyat usuliga biriktirilgan mas'ul hodimlarga aniq yo'nalishli xabar (tizim + Telegram)
+      const notifiedMethodUserIds = await this.notifyCrimeMethodOfficers(app, actorAuthId, false);
+
       // B. Tuman mas'ullariga yangi ariza xabari
+      // Jinoyat usullari biriktirilgan hodimlarga umumiy tuman xabari yuborilmaydi (faqat o'z usuli bo'yicha boradi)
       if (app.district_id) {
         const districtOfficers = await this.findUsersByRoles(
           [Role.DISTRICT_OFFICER],
@@ -249,6 +405,8 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
         );
         for (const officer of districtOfficers) {
           if (actorAuthId && officer.auth_id === actorAuthId) continue;
+          if (notifiedMethodUserIds.has(officer.id)) continue;
+          if ((officer.assigned_crime_methods?.length || 0) > 0) continue;
           await this.notifyUser(officer, {
             type: 'NEW_APPLICATION',
             priority: 'INFO',
@@ -291,8 +449,16 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
               : Promise.resolve([]),
           ]);
 
+          const eligibleOfficers = officers.filter((o) => {
+            const assignedMethods = o.assigned_crime_methods || [];
+            if (assignedMethods.length === 0) return true;
+            return Boolean(
+              app.crime_method_id && assignedMethods.some((m) => m.id === app.crime_method_id),
+            );
+          });
+
           const uniqueUsers = new Map<string, User>();
-          [...bossAndAdmins, ...officers].forEach((u) => uniqueUsers.set(u.id, u));
+          [...bossAndAdmins, ...eligibleOfficers].forEach((u) => uniqueUsers.set(u.id, u));
 
           for (const u of uniqueUsers.values()) {
             await this.notifyUser(u, {
@@ -316,6 +482,29 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
+   * 1b. Mavjud ariza tahrirlanib, uning jinoyat usuli yangi usulga o'zgartirilganda
+   */
+  async onApplicationCrimeMethodChanged(appId: string, actorAuthId?: string): Promise<void> {
+    try {
+      const app = await this.applicationRepo.findOne({
+        where: { id: appId, is_deleted: false },
+        relations: {
+          district: true,
+          citizen: true,
+          crime: true,
+          crime_method: true,
+          damages: true,
+          transfer: true,
+        },
+      });
+      if (!app || !app.crime_method_id) return;
+      await this.notifyCrimeMethodOfficers(app, actorAuthId, true);
+    } catch (err) {
+      this.logger.warn(`onApplicationCrimeMethodChanged xatosi: ${(err as Error).message}`);
+    }
+  }
+
+  /**
    * 2. Ariza holati o'zgartirilganda
    */
   async onApplicationStatusChanged(
@@ -326,18 +515,33 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
     try {
       const app = await this.applicationRepo.findOne({
         where: { id: appId, is_deleted: false },
-        relations: { district: true },
+        relations: { district: true, crime_method: true },
       });
-      if (!app || !app.district_id) return;
+      if (!app) return;
 
-      const officers = await this.findUsersByRoles([Role.DISTRICT_OFFICER], app.district_id);
-      for (const officer of officers) {
+      const uniqueOfficers = new Map<string, User>();
+      if (app.crime_method_id) {
+        const methodOfficers = await this.findUsersByCrimeMethod(app.crime_method_id);
+        methodOfficers.forEach((u) => uniqueOfficers.set(u.id, u));
+      }
+      if (app.district_id) {
+        const districtOfficers = await this.findUsersByRoles(
+          [Role.DISTRICT_OFFICER],
+          app.district_id,
+        );
+        for (const officer of districtOfficers) {
+          if ((officer.assigned_crime_methods?.length || 0) > 0) continue;
+          uniqueOfficers.set(officer.id, officer);
+        }
+      }
+
+      for (const officer of uniqueOfficers.values()) {
         if (actorAuthId && officer.auth_id === actorAuthId) continue;
         await this.notifyUser(officer, {
           type: 'STATUS_CHANGED',
           priority: 'INFO',
           title: `Ariza holati o'zgardi: № ${app.application_number || 'Raqamsiz'}`,
-          message: `Hudud: ${app.district?.name || '—'}\nYangi holat: ${newStatusLabel}`,
+          message: `Hudud: ${app.district?.name || '—'}${app.crime_method?.name ? `\nUsul: ${app.crime_method.name}` : ''}\nYangi holat: ${newStatusLabel}`,
           link_url: `/applications/${app.id}`,
           metadata: { application_id: app.id, status: newStatusLabel },
         });
@@ -852,7 +1056,10 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
   }
 
   async getMyPreferences(authId: string) {
-    const user = await this.userRepo.findOne({ where: { auth_id: authId } });
+    const user = await this.userRepo.findOne({
+      where: { auth_id: authId },
+      relations: { assigned_crime_methods: { crimes: true } },
+    });
     const bot = await this.telegramBot.getConfigView();
     return {
       telegram_connected: Boolean(user?.telegram_chat_id),
@@ -862,6 +1069,13 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
       bot_username: bot.bot_username,
       bot_name: bot.bot_name,
       prefs: this.mergePrefs(user?.notification_prefs),
+      assigned_crime_methods:
+        user?.assigned_crime_methods?.map((m) => ({
+          id: m.id,
+          name: m.name,
+          group_name: m.group_name,
+          crimes: m.crimes?.map((c) => ({ id: c.id, article: c.article })) || [],
+        })) || [],
     };
   }
 
