@@ -176,7 +176,7 @@ export class ApplicationsImportTemplateService {
             order: { name: 'ASC' },
           }),
       this.statusRepo.find({ order: { sort_order: 'ASC', name: 'ASC' } }),
-      this.crimeRepo.find({ order: { article: 'ASC' } }),
+      this.crimeRepo.find({ order: { sort_order: 'ASC', article: 'ASC' } }),
       this.crimeMethodRepo.find({
         where: { is_active: true },
         order: { sort_order: 'ASC', name: 'ASC' },

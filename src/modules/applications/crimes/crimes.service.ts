@@ -35,7 +35,8 @@ export class CrimesService implements OnModuleInit {
     const count = await this.crimeRepo.count();
     if (count > 0) return;
 
-    for (const name of DEFAULT_CRIMES) {
+    for (let i = 0; i < DEFAULT_CRIMES.length; i++) {
+      const name = DEFAULT_CRIMES[i];
       const existing = await this.crimeRepo.findOne({
         where: [{ article: ILike(name) }, { title: ILike(name) }],
       });
@@ -44,6 +45,7 @@ export class CrimesService implements OnModuleInit {
           this.crimeRepo.create({
             article: name,
             title: name,
+            sort_order: i + 1,
           }),
         );
       }
@@ -65,6 +67,8 @@ export class CrimesService implements OnModuleInit {
       ...dto,
       article,
       title: dto.title ? formatTitleCase(normalizeApostrophes(dto.title).trim()) : article,
+      sort_order:
+        dto.sort_order !== undefined && dto.sort_order !== null ? Number(dto.sort_order) : 0,
     });
     try {
       return await this.crimeRepo.save(crime);
@@ -89,7 +93,7 @@ export class CrimesService implements OnModuleInit {
 
     const [items, total] = await this.crimeRepo.findAndCount({
       where,
-      order: { article: 'ASC' },
+      order: { sort_order: 'ASC', article: 'ASC' },
       skip,
       take,
     });

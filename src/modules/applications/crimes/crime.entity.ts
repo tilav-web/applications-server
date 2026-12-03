@@ -50,6 +50,13 @@ export class Crime extends BaseEntity {
   })
   description: string | null;
 
+  @Column({
+    name: 'sort_order',
+    type: 'int',
+    default: 0,
+  })
+  sort_order: number;
+
   @OneToMany('Application', 'crime')
   applications: Application[];
 }
