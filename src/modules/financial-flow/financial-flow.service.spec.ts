@@ -151,11 +151,18 @@ describe('FinancialFlowService', () => {
     });
     expect(e3).toMatchObject({ from: 'ident__ident-crypto-2', to: 'card-b', currency: 'UZS' });
 
-    // Regression: filtering by a single card (searchCard) MUST keep its connected flow edge + neighbor node!
+    // Regression: filtering by a single card (searchCard) MUST keep its full multi-hop downstream flow chain!
     const searchedSubgraph = await flowService.getNetworkGraph({ searchCard: '8600120000001111' });
-    expect(searchedSubgraph.edges.map((e) => e.id)).toEqual(['tr-1']);
+    expect(searchedSubgraph.edges.map((e) => e.id)).toEqual(
+      expect.arrayContaining(['tr-1', 'tr-2', 'tr-3']),
+    );
     expect(searchedSubgraph.nodes.map((n) => n.id)).toEqual(
-      expect.arrayContaining(['card-a', 'ident__ident-crypto-1']),
+      expect.arrayContaining([
+        'card-a',
+        'ident__ident-crypto-1',
+        'ident__ident-crypto-2',
+        'card-b',
+      ]),
     );
 
     // Regression: filtering by CRYPTO channel MUST keep incoming/outgoing edges and adjacent card nodes!
@@ -222,5 +229,100 @@ describe('FinancialFlowService', () => {
     );
     expect(graph.edges).toHaveLength(1);
     expect(graph.nodes).toHaveLength(2);
+  });
+
+  it('preserves full upstream+downstream Victim -> Dropper -> Transit -> Cashout chain on searchCard without leaking unrelated droppers', async () => {
+    const victim1 = { id: 'card-v1', card_number: '8600010000000001', bank: null, citizen: null };
+    const dropper1 = { id: 'card-d1', card_number: '9860167674539327', bank: null, citizen: null };
+    const transit1 = { id: 'card-t1', card_number: '8600020000000001', bank: null, citizen: null };
+    const cashout1 = { id: 'card-c1', card_number: '8600030000000001', bank: null, citizen: null };
+    const unrelatedDropper = {
+      id: 'card-d2',
+      card_number: '9860999988887777',
+      bank: null,
+      citizen: null,
+    };
+
+    const allTransfers = [
+      {
+        id: 'tr-v1-d1',
+        amount: 5_000_000,
+        currency: 'UZS',
+        transfer_date: '2026-12-01',
+        sender_card_id: victim1.id,
+        sender_card: victim1,
+        receiver_card_id: dropper1.id,
+        receiver_card: dropper1,
+        destination_type: TransferDestinationType.CARD,
+      },
+      {
+        id: 'tr-d1-t1',
+        amount: 4_500_000,
+        currency: 'UZS',
+        transfer_date: '2026-12-01',
+        sender_card_id: dropper1.id,
+        sender_card: dropper1,
+        receiver_card_id: transit1.id,
+        receiver_card: transit1,
+        destination_type: TransferDestinationType.CARD,
+      },
+      {
+        id: 'tr-t1-c1',
+        amount: 4_000_000,
+        currency: 'UZS',
+        transfer_date: '2026-12-01',
+        sender_card_id: transit1.id,
+        sender_card: transit1,
+        receiver_card_id: cashout1.id,
+        receiver_card: cashout1,
+        destination_type: TransferDestinationType.CARD,
+      },
+      {
+        id: 'tr-d2-t1',
+        amount: 3_000_000,
+        currency: 'UZS',
+        transfer_date: '2026-12-01',
+        sender_card_id: unrelatedDropper.id,
+        sender_card: unrelatedDropper,
+        receiver_card_id: transit1.id,
+        receiver_card: transit1,
+        destination_type: TransferDestinationType.CARD,
+      },
+    ];
+
+    const flowService = new FinancialFlowService(
+      {
+        find: jest
+          .fn()
+          .mockResolvedValue([victim1, dropper1, transit1, cashout1, unrelatedDropper]),
+        createQueryBuilder: jest.fn(() => ({
+          leftJoin: jest.fn().mockReturnThis(),
+          select: jest.fn().mockReturnThis(),
+          where: jest.fn().mockReturnThis(),
+          orWhere: jest.fn().mockReturnThis(),
+          take: jest.fn().mockReturnThis(),
+          getMany: jest.fn().mockResolvedValue([dropper1]),
+        })),
+      } as unknown as Repository<Card>,
+      { find: jest.fn().mockResolvedValue(allTransfers) } as unknown as Repository<Transfer>,
+      { find: jest.fn().mockResolvedValue([]) } as unknown as Repository<Application>,
+      {} as Repository<Bank>,
+      {} as Repository<User>,
+    );
+
+    const graph = await flowService.getNetworkGraph({ searchCard: '9860 1676 7453 9327' });
+
+    expect(graph.nodes.map((n) => n.id)).toEqual(
+      expect.arrayContaining(['card-v1', 'card-d1', 'card-t1', 'card-c1']),
+    );
+    expect(graph.nodes.map((n) => n.id)).not.toContain('card-d2');
+    expect(graph.edges.map((e) => e.id)).toEqual(
+      expect.arrayContaining(['tr-v1-d1', 'tr-d1-t1', 'tr-t1-c1']),
+    );
+    expect(graph.edges.map((e) => e.id)).not.toContain('tr-d2-t1');
+
+    // Transit card keeps TRANSIT role (not wrongly downgraded to MULE_DROPPER!)
+    const transitNode = graph.nodes.find((n) => n.id === 'card-t1');
+    expect(transitNode?.role).toBe('TRANSIT');
   });
 });

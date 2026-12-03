@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { In, Repository } from 'typeorm';
+import { In, IsNull, Repository } from 'typeorm';
 
 import { TransferDestinationType } from '../../common/enums/transfer-destination-type.enum';
 import type { JwtAccessPayload } from '../../common/types/jwt-payload.interface';
@@ -167,6 +167,60 @@ export class FinancialFlowService {
     return cardStr;
   }
 
+  private collectDirectedFlowSubgraph(
+    seedNodeIds: Set<string>,
+    edges: IGraphEdge[],
+  ): { nodeIds: Set<string>; edgeIds: Set<string> } {
+    const outgoing = new Map<string, IGraphEdge[]>();
+    const incoming = new Map<string, IGraphEdge[]>();
+    for (const e of edges) {
+      const outList = outgoing.get(e.from);
+      if (outList) outList.push(e);
+      else outgoing.set(e.from, [e]);
+
+      const inList = incoming.get(e.to);
+      if (inList) inList.push(e);
+      else incoming.set(e.to, [e]);
+    }
+
+    const nodeIds = new Set<string>(seedNodeIds);
+    const edgeIds = new Set<string>();
+
+    // 1. Downstream (forward: pul qaysi kartalar / kanallarga chiqib ketgan — barcha bosqichlar)
+    const downVisited = new Set<string>(seedNodeIds);
+    const downQueue = Array.from(seedNodeIds);
+    while (downQueue.length > 0) {
+      const curr = downQueue.shift()!;
+      for (const e of outgoing.get(curr) || []) {
+        edgeIds.add(e.id);
+        nodeIds.add(e.from);
+        nodeIds.add(e.to);
+        if (!downVisited.has(e.to)) {
+          downVisited.add(e.to);
+          downQueue.push(e.to);
+        }
+      }
+    }
+
+    // 2. Upstream (backward: pul qaysi manbalardan kirib kelgan — barcha bosqichlar)
+    const upVisited = new Set<string>(seedNodeIds);
+    const upQueue = Array.from(seedNodeIds);
+    while (upQueue.length > 0) {
+      const curr = upQueue.shift()!;
+      for (const e of incoming.get(curr) || []) {
+        edgeIds.add(e.id);
+        nodeIds.add(e.from);
+        nodeIds.add(e.to);
+        if (!upVisited.has(e.from)) {
+          upVisited.add(e.from);
+          upQueue.push(e.from);
+        }
+      }
+    }
+
+    return { nodeIds, edgeIds };
+  }
+
   /**
    * Butun tizimdagi barcha kartalar va to'lov o'tkazmalari bo'yicha
    * global Canvas Network Graph ma'lumotlarini shakllantirish
@@ -260,22 +314,92 @@ export class FinancialFlowService {
             })
           : [];
     } else if (searchScopedCardIds !== null && searchScopedCardIds.length > 0) {
-      transfers = await this.transferRepo.find({
-        where: [
-          { sender_card_id: In(searchScopedCardIds) },
-          { receiver_card_id: In(searchScopedCardIds) },
-        ],
-        relations: {
-          payment_provider: true,
-          sender_card: { bank: true, citizen: true },
-          receiver_card: { bank: true, citizen: true },
-          receiver_identifier: true,
-          card: { bank: true, citizen: true },
-          application: { citizen: true, application_status: true },
-        },
-        order: { created_at: 'DESC' },
-        take: GRAPH_MAX_ROWS,
-      });
+      // Ko'p bosqichli (multi-hop) kiruvchi va chiquvchi oqim zanjirini yuklash (uzilib qolmasligi uchun)
+      const transferRelations = {
+        payment_provider: true,
+        sender_card: { bank: true, citizen: true },
+        receiver_card: { bank: true, citizen: true },
+        receiver_identifier: true,
+        card: { bank: true, citizen: true },
+        application: { citizen: true, application_status: true },
+      } as const;
+
+      const collectedTransfers = new Map<string, Transfer>();
+      const MAX_HOPS = 6;
+      let hasNonCardChannelHop = false;
+
+      // Downstream (chiqim zanjiri: Karta -> Tranzit -> Cashout/Kripto)
+      const visitedDown = new Set<string>(searchScopedCardIds);
+      let downFrontier = Array.from(searchScopedCardIds);
+      for (let hop = 0; hop < MAX_HOPS && downFrontier.length > 0; hop++) {
+        const remaining = GRAPH_MAX_ROWS - collectedTransfers.size;
+        if (remaining <= 0) break;
+        const hopTransfers = await this.transferRepo.find({
+          where: { sender_card_id: In(downFrontier) },
+          relations: transferRelations,
+          order: { created_at: 'DESC' },
+          take: remaining,
+        });
+        const nextFrontier: string[] = [];
+        for (const tr of hopTransfers) {
+          if (!collectedTransfers.has(tr.id)) {
+            collectedTransfers.set(tr.id, tr);
+          }
+          if (tr.destination_type && tr.destination_type !== TransferDestinationType.CARD) {
+            hasNonCardChannelHop = true;
+          }
+          if (tr.receiver_card_id && !visitedDown.has(tr.receiver_card_id)) {
+            visitedDown.add(tr.receiver_card_id);
+            nextFrontier.push(tr.receiver_card_id);
+          }
+        }
+        downFrontier = nextFrontier;
+      }
+
+      // Upstream (kirim zanjiri: Jabrlanuvchilar -> Dropper -> Karta)
+      const visitedUp = new Set<string>(searchScopedCardIds);
+      let upFrontier = Array.from(searchScopedCardIds);
+      for (let hop = 0; hop < MAX_HOPS && upFrontier.length > 0; hop++) {
+        const remaining = GRAPH_MAX_ROWS - collectedTransfers.size;
+        if (remaining <= 0) break;
+        const hopTransfers = await this.transferRepo.find({
+          where: { receiver_card_id: In(upFrontier) },
+          relations: transferRelations,
+          order: { created_at: 'DESC' },
+          take: remaining,
+        });
+        const nextFrontier: string[] = [];
+        for (const tr of hopTransfers) {
+          if (!collectedTransfers.has(tr.id)) {
+            collectedTransfers.set(tr.id, tr);
+          }
+          if (!tr.sender_card_id && tr.destination_details && tr.destination_details.source_type) {
+            hasNonCardChannelHop = true;
+          }
+          if (tr.sender_card_id && !visitedUp.has(tr.sender_card_id)) {
+            visitedUp.add(tr.sender_card_id);
+            nextFrontier.push(tr.sender_card_id);
+          }
+        }
+        upFrontier = nextFrontier;
+      }
+
+      // Agar zanjirda Kripto/Servis/Naqd kanallari uchrab qolsa, kartasiz bog'lovchi o'tkazmalarni ham yuklaymiz
+      if (hasNonCardChannelHop && collectedTransfers.size < GRAPH_MAX_ROWS) {
+        const channelTransfers = await this.transferRepo.find({
+          where: { sender_card_id: IsNull() },
+          relations: transferRelations,
+          order: { created_at: 'DESC' },
+          take: Math.min(150, GRAPH_MAX_ROWS - collectedTransfers.size),
+        });
+        for (const tr of channelTransfers) {
+          if (!collectedTransfers.has(tr.id)) {
+            collectedTransfers.set(tr.id, tr);
+          }
+        }
+      }
+
+      transfers = Array.from(collectedTransfers.values());
     } else {
       transfers = await this.transferRepo.find({
         relations: {
@@ -755,25 +879,29 @@ export class FinancialFlowService {
     let nodes = Array.from(nodeMap.values());
     let edges = Array.from(edgeMap.values());
 
-    // Qidiruv filtri (mos tugunning barcha kirim/chiqim bog'lamalari va qo'shni tugunlari saqlanadi)
+    // Qidiruv filtri (mos tugunning barcha ko'p bosqichli kirim va chiqim oqim zanjiri saqlanadi)
     if (filter.searchCard) {
       const q = filter.searchCard.toLowerCase().replace(/\s+/g, '');
+      const qDigits = filter.searchCard.replace(/\D/g, '');
       const matchedNodeIds = new Set(
         nodes
           .filter((n) => {
-            const cardMatch = n.cardNumber.toLowerCase().includes(q);
-            const ownerMatch = (n.ownerName || '').toLowerCase().includes(q);
-            const bankMatch = (n.bankName || '').toLowerCase().includes(q);
-            return cardMatch || ownerMatch || bankMatch;
+            const cardMatch =
+              n.cardNumber.toLowerCase().includes(q) ||
+              (qDigits.length >= 4 && n.cardNumber.replace(/\D/g, '').includes(qDigits));
+            const ownerMatch = (n.ownerName || '').toLowerCase().replace(/\s+/g, '').includes(q);
+            const bankMatch = (n.bankName || '').toLowerCase().replace(/\s+/g, '').includes(q);
+            const phoneMatch =
+              qDigits.length >= 4 && (n.phone || '').replace(/\D/g, '').includes(qDigits);
+            return cardMatch || ownerMatch || bankMatch || phoneMatch;
           })
           .map((n) => n.id),
       );
-      edges = edges.filter((e) => matchedNodeIds.has(e.from) || matchedNodeIds.has(e.to));
-      const keepNodeIds = new Set<string>(matchedNodeIds);
-      for (const e of edges) {
-        keepNodeIds.add(e.from);
-        keepNodeIds.add(e.to);
-      }
+      const { nodeIds: keepNodeIds, edgeIds: keepEdgeIds } = this.collectDirectedFlowSubgraph(
+        matchedNodeIds,
+        edges,
+      );
+      edges = edges.filter((e) => keepEdgeIds.has(e.id));
       nodes = nodes.filter((n) => keepNodeIds.has(n.id));
     }
 
