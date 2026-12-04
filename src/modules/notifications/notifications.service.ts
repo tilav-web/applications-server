@@ -1000,7 +1000,7 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
 
   // ===== USER ENDPOINTS =====
 
-  async getMyNotifications(authId: string, page = 1, limit = 20) {
+  async getMyNotifications(authId: string, page = 1, limit = 20, unreadOnly = false) {
     const { page: safePage, limit: safeLimit } = normalizePagination(page, limit, 20, 100);
     const user = await this.userRepo.findOne({ where: { auth_id: authId } });
     if (!user) {
@@ -1011,8 +1011,9 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
       };
     }
 
+    const where = unreadOnly ? { user_id: user.id, is_read: false } : { user_id: user.id };
     const [items, total] = await this.notifRepo.findAndCount({
-      where: { user_id: user.id },
+      where,
       order: { created_at: 'DESC' },
       take: safeLimit,
       skip: (safePage - 1) * safeLimit,

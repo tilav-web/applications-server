@@ -41,11 +41,13 @@ export class NotificationsController {
     @CurrentUser() user: JwtAccessPayload,
     @Query('page') page?: string,
     @Query('limit') limit?: string,
+    @Query('unreadOnly') unreadOnly?: string,
   ) {
     return this.notificationsService.getMyNotifications(
       user.sub,
       Number(page) || 1,
       Math.min(Number(limit) || 20, 50),
+      unreadOnly === 'true' || unreadOnly === '1',
     );
   }
 
