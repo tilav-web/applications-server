@@ -28,6 +28,16 @@ describe('CriminalCasesService', () => {
       findOne: jest.fn(({ where }: { where: { id?: string } }) =>
         Promise.resolve(where?.id === 'cc-1' ? { ...ccData } : null),
       ),
+      find: jest.fn(() => Promise.resolve([{ ...ccData }])),
+      createQueryBuilder: jest.fn(() => {
+        const qb = {
+          update: () => qb,
+          set: () => qb,
+          where: () => qb,
+          execute: () => Promise.resolve({ affected: 1 }),
+        };
+        return qb;
+      }),
     };
 
     const applicationRepo = {
@@ -226,5 +236,22 @@ describe('CriminalCasesService', () => {
     expect(suggestions[0].score).toBeGreaterThan(suggestions[1].score);
     expect(suggestions[0].match_reasons.some((r) => r.includes('Karta mos'))).toBe(true);
     expect(suggestions[0].match_reasons.some((r) => r.includes('F.I.O mos'))).toBe(true);
+  });
+
+  it('supports bulkUpdateSolved and blocks DISTRICT_OFFICER on other districts in bulkRemove', async () => {
+    const { service } = buildService();
+
+    const solvedRes = await service.bulkUpdateSolved(['cc-1'], true, {
+      sub: 'auth-admin',
+      role: Role.ADMIN,
+    } as never);
+    expect(solvedRes).toEqual({ success: true, affected: 1 });
+
+    await expect(
+      service.bulkRemove(['cc-1'], {
+        sub: 'auth-district-qarshi',
+        role: Role.DISTRICT_OFFICER,
+      } as never),
+    ).rejects.toThrow(ForbiddenException);
   });
 });

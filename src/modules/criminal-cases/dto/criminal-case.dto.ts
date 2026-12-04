@@ -164,3 +164,15 @@ export class LinkApplicationsDto {
   @IsUUID('4', { each: true })
   application_ids: string[];
 }
+
+export class BulkCriminalCaseIdsDto {
+  @IsArray()
+  @ArrayMinSize(1, { message: 'Kamida 1 ta jinoyat ishi tanlanishi shart' })
+  @IsUUID('4', { each: true })
+  ids: string[];
+}
+
+export class BulkCriminalCaseSolvedDto extends BulkCriminalCaseIdsDto {
+  @IsBoolean()
+  is_solved: boolean;
+}

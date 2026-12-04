@@ -28,6 +28,8 @@ import { normalizePagination } from '../../common/utils/pagination.util';
 import { CriminalCasesService } from './criminal-cases.service';
 import { CriminalCasesImportService } from './criminal-cases-import.service';
 import {
+  BulkCriminalCaseIdsDto,
+  BulkCriminalCaseSolvedDto,
   CreateCriminalCaseDto,
   LinkApplicationsDto,
   UpdateCriminalCaseDto,
@@ -139,6 +141,21 @@ export class CriminalCasesController {
   ) {
     const buffer = assertValidXlsxBuffer(file);
     return this.importService.importExcel(buffer, currentUser);
+  }
+
+  @Post('bulk-delete')
+  @Roles(...WRITE_ROLES)
+  bulkRemove(@Body() dto: BulkCriminalCaseIdsDto, @CurrentUser() currentUser?: JwtAccessPayload) {
+    return this.service.bulkRemove(dto.ids, currentUser);
+  }
+
+  @Patch('bulk-solved')
+  @Roles(...WRITE_ROLES)
+  bulkUpdateSolved(
+    @Body() dto: BulkCriminalCaseSolvedDto,
+    @CurrentUser() currentUser?: JwtAccessPayload,
+  ) {
+    return this.service.bulkUpdateSolved(dto.ids, dto.is_solved, currentUser);
   }
 
   @Get(':id')

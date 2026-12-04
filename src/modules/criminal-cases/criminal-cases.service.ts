@@ -626,6 +626,97 @@ export class CriminalCasesService {
     return { success: true };
   }
 
+  async bulkRemove(
+    ids: string[],
+    currentUser?: JwtAccessPayload,
+  ): Promise<{ success: boolean; affected: number }> {
+    this.assertCanWrite(currentUser);
+    const uniqueIds = Array.from(new Set(ids.filter(Boolean))).slice(0, 500);
+    if (uniqueIds.length === 0) {
+      throw new BadRequestException('Kamida 1 ta jinoyat ishi tanlanishi shart');
+    }
+
+    const allowedDistrictIds = await getAllowedDistrictIds(this.userRepo, currentUser);
+    const actor = currentUser
+      ? await this.userRepo.findOne({ where: { auth_id: currentUser.sub } })
+      : null;
+
+    const cases = await this.criminalCaseRepo.find({
+      where: { id: In(uniqueIds), is_deleted: false },
+    });
+    if (cases.length === 0) {
+      return { success: true, affected: 0 };
+    }
+
+    for (const cc of cases) {
+      this.assertCaseDistrictAccess(allowedDistrictIds, cc);
+    }
+
+    const targetIds = cases.map((c) => c.id);
+
+    await this.applicationRepo
+      .createQueryBuilder()
+      .update(Application)
+      .set({ criminal_case_id: null })
+      .where('criminal_case_id IN (:...targetIds)', { targetIds })
+      .execute();
+
+    await this.criminalCaseRepo
+      .createQueryBuilder()
+      .update(CriminalCase)
+      .set({
+        is_deleted: true,
+        deleted_at: new Date(),
+        deleted_by_id: actor?.id || null,
+      })
+      .where('id IN (:...targetIds)', { targetIds })
+      .execute();
+
+    return { success: true, affected: targetIds.length };
+  }
+
+  async bulkUpdateSolved(
+    ids: string[],
+    isSolved: boolean,
+    currentUser?: JwtAccessPayload,
+  ): Promise<{ success: boolean; affected: number }> {
+    this.assertCanWrite(currentUser);
+    const uniqueIds = Array.from(new Set(ids.filter(Boolean))).slice(0, 500);
+    if (uniqueIds.length === 0) {
+      throw new BadRequestException('Kamida 1 ta jinoyat ishi tanlanishi shart');
+    }
+
+    const allowedDistrictIds = await getAllowedDistrictIds(this.userRepo, currentUser);
+    const actor = currentUser
+      ? await this.userRepo.findOne({ where: { auth_id: currentUser.sub } })
+      : null;
+
+    const cases = await this.criminalCaseRepo.find({
+      where: { id: In(uniqueIds), is_deleted: false },
+    });
+    if (cases.length === 0) {
+      return { success: true, affected: 0 };
+    }
+
+    for (const cc of cases) {
+      this.assertCaseDistrictAccess(allowedDistrictIds, cc);
+    }
+
+    const targetIds = cases.map((c) => c.id);
+    await this.criminalCaseRepo
+      .createQueryBuilder()
+      .update(CriminalCase)
+      .set({
+        is_solved: Boolean(isSolved),
+        solved_raw: isSolved ? 'Ҳа' : 'Йўқ',
+        updated_by_id: actor?.id || null,
+      })
+      .where('id IN (:...targetIds)', { targetIds })
+      .execute();
+
+    return { success: true, affected: targetIds.length };
+  }
+
   /**
    * 1 ta qo'zg'atilgan jinoyat ishiga 1 yoki bir nechta arizalarni bog'lash (1 -> N).
    * - Qat'iy 1:N: boshqa jinoyat ishiga allaqachon bog'langan arizani ruxsatsiz tortib olmaydi (409 Conflict).
