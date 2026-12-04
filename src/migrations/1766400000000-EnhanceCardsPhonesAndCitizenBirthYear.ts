@@ -24,7 +24,9 @@ export class EnhanceCardsPhonesAndCitizenBirthYear1766400000000 implements Migra
     await queryRunner.query(`
       UPDATE "citizens"
       SET "birth_year" = EXTRACT(YEAR FROM "birth_date")::smallint
-      WHERE "birth_date" IS NOT NULL AND "birth_year" IS NULL
+      WHERE "birth_date" IS NOT NULL
+        AND "birth_year" IS NULL
+        AND EXTRACT(YEAR FROM "birth_date") BETWEEN 1900 AND 2100
     `);
 
     // 3. cards <-> phones ko'pga-ko'p bog'lanish jadvali (bitta kartada aniq 1 ta faol raqam kafolati bilan)
