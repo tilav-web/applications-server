@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable, Logger } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, Optional } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import * as ExcelJS from 'exceljs';
 import { ILike, Repository } from 'typeorm';
@@ -16,18 +16,23 @@ import { Crime } from '../applications/crimes/crime.entity';
 import { District } from '../applications/districts/district.entity';
 import { Neighborhood } from '../applications/neighborhoods/neighborhood.entity';
 import { InvestigatingOrgansService } from '../detected-crimes/investigating-organs.service';
-import { InvestigatorsService } from '../detected-crimes/investigators.service';
+import {
+  InvestigatorsService,
+  parseInvestigatorRawLabel,
+} from '../detected-crimes/investigators.service';
 import type { ImportProgressCallback } from '../import-jobs/import-job.types';
 import { User } from '../users/user.entity';
 import {
+  analyzeCriminalCaseFabula,
   buildCriminalCaseSearchLatin,
-  extractCardNumbersFromText,
+  deriveProceduralStageAndSolved,
+  type ExtractedCardMention,
   normalizeCrimeArticleLabel,
   normalizeDistrictKey,
   normalizeHeaderKey,
   parseExcelDateFlexible,
-  parseSolvedBoolean,
 } from './criminal-cases.utils';
+import { CriminalCasesEnrichmentService } from './criminal-cases-enrichment.service';
 import {
   CriminalCase,
   type CriminalCaseStatFlags,
@@ -191,6 +196,8 @@ export class CriminalCasesImportService {
     private readonly userRepo: Repository<User>,
     private readonly investigatingOrgansService: InvestigatingOrgansService,
     private readonly investigatorsService: InvestigatorsService,
+    @Optional()
+    private readonly enrichmentService?: CriminalCasesEnrichmentService,
   ) {}
 
   /**
@@ -246,6 +253,14 @@ export class CriminalCasesImportService {
     // Master jadvallar keshlari (import davomida N+1 so'rov va dublikat yaratilishining oldini oladi)
     const allDistricts = await this.districtRepo.find();
     const allCrimes = await this.crimeRepo.find();
+    const crimeMethodCodeMap = this.enrichmentService
+      ? await this.enrichmentService.getCrimeMethodCodeMap()
+      : new Map<string, string>();
+    const pendingEntitySync: Array<{
+      criminalCaseId: string;
+      cards: ExtractedCardMention[];
+      phoneNumbers: string[];
+    }> = [];
     const neighborhoodCache = new Map<string, Neighborhood>();
     const organCache = new Map<
       string,
@@ -384,17 +399,20 @@ export class CriminalCasesImportService {
         const investigatorRaw = getStr('investigator_raw');
         let investigator: Awaited<ReturnType<InvestigatorsService['findOrCreate']>> | null = null;
         if (investigatorRaw) {
-          const invKey = `${organ?.id || ''}::${investigatorRaw.toLowerCase().trim()}`;
-          const cachedInv = investigatorCache.get(invKey);
-          if (cachedInv) {
-            investigator = cachedInv;
-          } else {
-            investigator = await this.investigatorsService.findOrCreate({
-              full_name: investigatorRaw,
-              investigating_organ_id: organ?.id || null,
-              district_id: district?.id || null,
-            });
-            investigatorCache.set(invKey, investigator);
+          const parsedInv = parseInvestigatorRawLabel(investigatorRaw);
+          if (parsedInv.fullName) {
+            const invKey = `${organ?.id || ''}::${parsedInv.fullName.toLowerCase()}`;
+            const cachedInv = investigatorCache.get(invKey);
+            if (cachedInv) {
+              investigator = cachedInv;
+            } else {
+              investigator = await this.investigatorsService.findOrCreate({
+                full_name: investigatorRaw,
+                investigating_organ_id: organ?.id || null,
+                district_id: district?.id || null,
+              });
+              investigatorCache.set(invKey, investigator);
+            }
           }
         }
 
@@ -425,8 +443,17 @@ export class CriminalCasesImportService {
         };
 
         const solvedRaw = getStr('is_solved');
-        const isSolved = parseSolvedBoolean(solvedRaw);
-        const extractedCards = extractCardNumbersFromText(fabulaRaw);
+        const cardApprovalStatus = getStr('card_approval_status');
+        const investigationResult = getStr('investigation_result');
+        const { proceduralStage, isSolved } = deriveProceduralStageAndSolved({
+          solvedRaw,
+          investigationResult,
+          cardApprovalStatus,
+        });
+        const insights = analyzeCriminalCaseFabula(fabulaRaw, crime?.article || crimeArticleRaw);
+        const autoCrimeMethodId = insights.crimeMethodCode
+          ? crimeMethodCodeMap.get(insights.crimeMethodCode.toLowerCase()) || null
+          : null;
 
         const committedAt = parseExcelDateFlexible(getRaw('committed_at'));
         const initiatedAt = parseExcelDateFlexible(getRaw('initiated_at'));
@@ -450,19 +477,35 @@ export class CriminalCasesImportService {
           neighborhood_id: neighborhood?.id || null,
           cyber_district_id: cyberDistrict?.id || null,
           sector: getStr('sector'),
-          card_approval_status: getStr('card_approval_status'),
-          investigation_result: getStr('investigation_result'),
+          card_approval_status: cardApprovalStatus,
+          investigation_result: investigationResult,
           crime_gravity: getStr('crime_gravity'),
           classification: getStr('classification'),
           investigating_organ_id: organ?.id || null,
           investigator_id: investigator?.id || null,
           investigator_raw: investigatorRaw,
           fabula: fabulaRaw,
-          extracted_card_numbers: extractedCards,
+          extracted_card_numbers: insights.cardNumbers,
+          extracted_phone_numbers: insights.phoneNumbers,
           stat_flags: statFlags,
           refusal_organ: getStr('refusal_organ'),
           is_solved: isSolved,
           solved_raw: solvedRaw,
+          procedural_stage: proceduralStage,
+          damage_amount:
+            insights.damageAmount !== null
+              ? insights.damageAmount.toFixed(2)
+              : (existing?.damage_amount ?? null),
+          damage_currency:
+            insights.damageAmount !== null
+              ? insights.damageCurrency
+              : existing?.damage_currency || 'UZS',
+          crime_method_id: autoCrimeMethodId || existing?.crime_method_id || null,
+          platform: insights.platform || existing?.platform || null,
+          appeal_channel: insights.appealChannel || existing?.appeal_channel || null,
+          appeal_number_raw: insights.appealNumberRaw || existing?.appeal_number_raw || null,
+          victim_full_name: insights.victimFullName || existing?.victim_full_name || null,
+          victim_birth_date: insights.victimBirthDate || existing?.victim_birth_date || null,
           last_imported_at: now,
           updated_by_id: actorUserId,
         };
@@ -515,6 +558,13 @@ export class CriminalCasesImportService {
 
           const saved = await this.criminalCaseRepo.save(existing);
           result.updatedCount++;
+          if (insights.cards.length > 0 || insights.phoneNumbers.length > 0) {
+            pendingEntitySync.push({
+              criminalCaseId: saved.id,
+              cards: insights.cards,
+              phoneNumbers: insights.phoneNumbers,
+            });
+          }
 
           if (caseNumberChanged && oldCaseNumber && nextCaseNumber) {
             result.caseNumberChangedCount++;
@@ -554,8 +604,15 @@ export class CriminalCasesImportService {
               crime_article: crime?.article || crimeArticleRaw,
             }),
           });
-          await this.criminalCaseRepo.save(entity);
+          const savedEntity = await this.criminalCaseRepo.save(entity);
           result.createdCount++;
+          if (insights.cards.length > 0 || insights.phoneNumbers.length > 0) {
+            pendingEntitySync.push({
+              criminalCaseId: savedEntity.id,
+              cards: insights.cards,
+              phoneNumbers: insights.phoneNumbers,
+            });
+          }
         }
       } catch (err) {
         const message = err instanceof Error ? err.message : 'Qatorni saqlashda noma’lum xatolik';
@@ -581,6 +638,21 @@ export class CriminalCasesImportService {
           caseNumberChangedCount: result.caseNumberChangedCount,
         });
       }
+    }
+
+    if (this.enrichmentService && pendingEntitySync.length > 0) {
+      onProgress?.({
+        phaseLabel: 'Karta va telefonlarni master bazaga bog‘lash...',
+        totalRows: expectedTotalRows,
+        processedRows: processedCount,
+        createdCount: result.createdCount,
+        updatedCount: result.updatedCount,
+        skippedCount: result.skippedCount,
+        errorCount: result.errorCount,
+        caseNumberChangedCount: result.caseNumberChangedCount,
+      });
+      await this.enrichmentService.syncCardsAndPhonesForCases(pendingEntitySync);
+      await this.enrichmentService.refreshDataQualityWarnings();
     }
 
     return result;

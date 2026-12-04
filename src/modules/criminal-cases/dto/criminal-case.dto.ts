@@ -170,6 +170,10 @@ export interface CriminalCaseBulkFilters {
   search?: string;
   district_id?: string;
   crime_id?: string;
+  crime_method_id?: string;
+  procedural_stage?: string;
+  platform?: string;
+  has_data_quality_warning?: string;
   link_state?: 'all' | 'linked' | 'unlinked';
   is_solved?: string;
   date_from?: string;

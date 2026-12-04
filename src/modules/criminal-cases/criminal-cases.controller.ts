@@ -26,6 +26,7 @@ import { RolesGuard } from '../../common/guards/roles.guard';
 import type { JwtAccessPayload } from '../../common/types/jwt-payload.interface';
 import { normalizePagination } from '../../common/utils/pagination.util';
 import { CriminalCasesService } from './criminal-cases.service';
+import { CriminalCasesEnrichmentService } from './criminal-cases-enrichment.service';
 import { CriminalCasesImportService } from './criminal-cases-import.service';
 import {
   BulkCriminalCaseIdsDto,
@@ -90,6 +91,7 @@ export class CriminalCasesController {
   constructor(
     private readonly service: CriminalCasesService,
     private readonly importService: CriminalCasesImportService,
+    private readonly enrichmentService: CriminalCasesEnrichmentService,
   ) {}
 
   @Get()
@@ -99,6 +101,10 @@ export class CriminalCasesController {
     @Query('search') search?: string,
     @Query('district_id') district_id?: string,
     @Query('crime_id') crime_id?: string,
+    @Query('crime_method_id') crime_method_id?: string,
+    @Query('procedural_stage') procedural_stage?: string,
+    @Query('platform') platform?: string,
+    @Query('has_data_quality_warning') has_data_quality_warning?: string,
     @Query('link_state') link_state?: 'all' | 'linked' | 'unlinked',
     @Query('is_solved') is_solved?: string,
     @Query('date_from') date_from?: string,
@@ -112,6 +118,10 @@ export class CriminalCasesController {
         search,
         district_id,
         crime_id,
+        crime_method_id,
+        procedural_stage,
+        platform,
+        has_data_quality_warning,
         link_state,
         is_solved,
         date_from,
@@ -141,6 +151,12 @@ export class CriminalCasesController {
   ) {
     const buffer = assertValidXlsxBuffer(file);
     return this.importService.importExcel(buffer, currentUser);
+  }
+
+  @Post('reanalyze')
+  @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  reanalyzeAll() {
+    return this.enrichmentService.reanalyzeAll();
   }
 
   @Post('bulk-delete')

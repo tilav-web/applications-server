@@ -28,17 +28,55 @@ const KNOWN_POSITIONS: Array<{ pattern: RegExp; canonical: string }> = [
     pattern: /^o'ta\s+muhim\s+ishlar\s+bo'yicha\s+tergovchi\b/i,
     canonical: "O'ta muhim ishlar bo'yicha tergovchi",
   },
+  {
+    pattern: /^tuman\s*\/\s*shahar\s+iib\s+boshlig'i\s+o'rinbosari\b/i,
+    canonical: "Tuman/shahar IIB boshlig'i o'rinbosari",
+  },
+  {
+    pattern: /^(?:tuman|shahar)\s+iib\s+boshlig'i\s+o'rinbosari\b/i,
+    canonical: "Tuman/shahar IIB boshlig'i o'rinbosari",
+  },
+  {
+    pattern: /^iio\s+fmb\s+boshlig'i\s+o'rinbosari\b/i,
+    canonical: "IIO FMB boshlig'i o'rinbosari",
+  },
+  {
+    pattern: /^tergov\s+bo'limi\s+boshlig'i\s+o'rinbosari\b/i,
+    canonical: "Tergov bo'limi boshlig'i o'rinbosari",
+  },
+  {
+    pattern: /^tergov\s+bo'limi\s+boshlig'i\b/i,
+    canonical: "Tergov bo'limi boshlig'i",
+  },
+  {
+    pattern: /^tergov\s+bo'linmasi\s+boshlig'i\b/i,
+    canonical: "Tergov bo'linmasi boshlig'i",
+  },
+  {
+    pattern: /^bo'lim\s+boshlig'i\s+o'rinbosari\b/i,
+    canonical: "Bo'lim boshlig'i o'rinbosari",
+  },
+  {
+    pattern: /^bo'linma\s+boshlig'i\s+o'rinbosari\b/i,
+    canonical: "Bo'linma boshlig'i o'rinbosari",
+  },
+  { pattern: /^bo'lim\s+boshlig'i\b/i, canonical: "Bo'lim boshlig'i" },
+  { pattern: /^bo'linma\s+boshlig'i\b/i, canonical: "Bo'linma boshlig'i" },
+  { pattern: /^tergov\s+guruhi\s+rahbari\b/i, canonical: 'Tergov guruhi rahbari' },
+  { pattern: /^guruh\s+rahbari\b/i, canonical: 'Guruh rahbari' },
   { pattern: /^katta\s+tergovchi\b/i, canonical: 'Katta tergovchi' },
   { pattern: /^katta\s+surishtiruvchi\b/i, canonical: 'Katta surishtiruvchi' },
-  { pattern: /^tergov\s+bo'linmasi\s+boshlig'i\b/i, canonical: "Tergov bo'linmasi boshlig'i" },
-  { pattern: /^tergov\s+guruhi\s+rahbari\b/i, canonical: 'Tergov guruhi rahbari' },
+  { pattern: /^katta\s+inspektor\b/i, canonical: 'Katta inspektor' },
+  { pattern: /^profilaktika\s+inspektori\b/i, canonical: 'Profilaktika inspektori' },
+  { pattern: /^tezkor\s+vakil\b/i, canonical: 'Tezkor vakil' },
   { pattern: /^tergovchi\b/i, canonical: 'Tergovchi' },
   { pattern: /^surishtiruvchi\b/i, canonical: 'Surishtiruvchi' },
 ];
 
 /**
  * 1-Shakl T ustunidagi «Суриштирувчи TILOVMURODOVA DINORA NUSRAT QIZI»
- * yoki «Терговчи BOTIROV BEKZOD AVAZ O‘G‘LI» satrini lavozim va F.I.SH. ga ajratadi.
+ * yoki «Бўлинма бошлиғи ISLOMOV FARRUXJON...» satrini lavozim va F.I.SH. ga ajratadi.
+ * Agar faqat umumiy lavozim bo'lib shaxs ismi bo'lmasa (`Surishtiruvchi`), `fullName: ''` qaytaradi.
  */
 export function parseInvestigatorRawLabel(raw: string): {
   fullName: string;
@@ -64,6 +102,8 @@ export function parseInvestigatorRawLabel(raw: string): {
           position: canonical,
         };
       }
+      // Faqat lavozim yozilgan (masalan "Surishtiruvchi") — soxta shaxs yaratmaymiz
+      return { fullName: '', position: canonical };
     }
   }
 

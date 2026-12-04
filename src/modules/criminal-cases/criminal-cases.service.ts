@@ -45,6 +45,10 @@ export interface CriminalCaseListQuery {
   search?: string;
   district_id?: string;
   crime_id?: string;
+  crime_method_id?: string;
+  procedural_stage?: string;
+  platform?: string;
+  has_data_quality_warning?: string;
   link_state?: 'all' | 'linked' | 'unlinked';
   is_solved?: string;
   date_from?: string;
@@ -69,9 +73,26 @@ export interface CriminalCaseStatsResponse {
   linkedCases: number;
   unlinkedCases: number;
   solvedCases: number;
+  totalDamageUzs: number;
+  casesWithDamageCount: number;
+  dataQualityWarningsCount: number;
   totalApplicationsInPeriod: number;
   applicationsLinkedToCriminalCase: number;
   applicationsLinkedPercent: number;
+  byProceduralStage: Array<{
+    stage: string;
+    count: number;
+  }>;
+  byCrimeMethod: Array<{
+    crime_method_id: string | null;
+    name: string;
+    count: number;
+    total_damage: number;
+  }>;
+  byPlatform: Array<{
+    platform: string;
+    count: number;
+  }>;
   byDistrict: Array<{
     district_id: string | null;
     district_name: string;
@@ -79,6 +100,7 @@ export interface CriminalCaseStatsResponse {
     linked: number;
     unlinked: number;
     solved: number;
+    total_damage: number;
   }>;
 }
 
@@ -198,6 +220,28 @@ export class CriminalCasesService {
       qb.andWhere('cc.crime_id = :crimeId', { crimeId: query.crime_id });
     }
 
+    if (query.crime_method_id) {
+      qb.andWhere('cc.crime_method_id = :crimeMethodId', {
+        crimeMethodId: query.crime_method_id,
+      });
+    }
+
+    if (query.procedural_stage) {
+      qb.andWhere('cc.procedural_stage = :proceduralStage', {
+        proceduralStage: query.procedural_stage,
+      });
+    }
+
+    if (query.platform) {
+      qb.andWhere('cc.platform = :platform', { platform: query.platform });
+    }
+
+    if (query.has_data_quality_warning === 'true') {
+      qb.andWhere('cc.has_data_quality_warning = true');
+    } else if (query.has_data_quality_warning === 'false') {
+      qb.andWhere('cc.has_data_quality_warning = false');
+    }
+
     if (query.is_solved === 'true') {
       qb.andWhere('cc.is_solved = true');
     } else if (query.is_solved === 'false') {
@@ -243,6 +287,8 @@ export class CriminalCasesService {
         'cc.external_stat_id ILIKE :rawLike',
         'cc.fabula ILIKE :rawLike',
         'cc.fabula_search_latin ILIKE :latinLike',
+        'cc.victim_full_name ILIKE :latinLike',
+        'cc.appeal_number_raw ILIKE :rawLike',
         'CAST(cc.previous_case_numbers AS text) ILIKE :rawLike',
         'investigator.full_name ILIKE :latinLike',
         'organ.name ILIKE :latinLike',
@@ -250,6 +296,7 @@ export class CriminalCasesService {
       const params: Record<string, string> = { rawLike, latinLike };
       if (digitsOnly.length >= 4) {
         clauses.push('CAST(cc.extracted_card_numbers AS text) ILIKE :digitsLike');
+        clauses.push('CAST(cc.extracted_phone_numbers AS text) ILIKE :digitsLike');
         params.digitsLike = `%${escapeLikePattern(digitsOnly)}%`;
       }
       qb.andWhere(`(${clauses.join(' OR ')})`, params);
@@ -337,6 +384,7 @@ export class CriminalCasesService {
     const qb = this.criminalCaseRepo
       .createQueryBuilder('cc')
       .leftJoinAndSelect('cc.crime', 'crime')
+      .leftJoinAndSelect('cc.crime_method', 'crime_method')
       .leftJoinAndSelect('cc.district', 'district')
       .leftJoinAndSelect('cc.neighborhood', 'neighborhood')
       .leftJoinAndSelect('cc.cyber_district', 'cyber_district')
@@ -394,6 +442,7 @@ export class CriminalCasesService {
       where: { id, is_deleted: false },
       relations: {
         crime: true,
+        crime_method: true,
         district: true,
         neighborhood: true,
         cyber_district: true,
@@ -401,6 +450,8 @@ export class CriminalCasesService {
         investigator: true,
         created_by: true,
         updated_by: true,
+        case_cards: { card: { bank: true } },
+        case_phones: { phone: true },
       },
     });
     if (!cc) {
@@ -1148,9 +1199,15 @@ export class CriminalCasesService {
         linkedCases: 0,
         unlinkedCases: 0,
         solvedCases: 0,
+        totalDamageUzs: 0,
+        casesWithDamageCount: 0,
+        dataQualityWarningsCount: 0,
         totalApplicationsInPeriod: 0,
         applicationsLinkedToCriminalCase: 0,
         applicationsLinkedPercent: 0,
+        byProceduralStage: [],
+        byCrimeMethod: [],
+        byPlatform: [],
         byDistrict: [],
       };
     }
@@ -1161,8 +1218,16 @@ export class CriminalCasesService {
     const ccQb = this.criminalCaseRepo
       .createQueryBuilder('cc')
       .leftJoin('cc.district', 'district')
+      .leftJoin('cc.crime_method', 'crime_method')
       .select('cc.id', 'id')
       .addSelect('cc.is_solved', 'is_solved')
+      .addSelect('cc.procedural_stage', 'procedural_stage')
+      .addSelect('cc.damage_amount', 'damage_amount')
+      .addSelect('cc.damage_currency', 'damage_currency')
+      .addSelect('cc.crime_method_id', 'crime_method_id')
+      .addSelect("COALESCE(crime_method.name, 'Aniqlanmagan')", 'crime_method_name')
+      .addSelect('cc.platform', 'platform')
+      .addSelect('cc.has_data_quality_warning', 'has_dq_warning')
       .addSelect('cc.district_id', 'district_id')
       .addSelect("COALESCE(district.name, 'Aniqlanmagan')", 'district_name')
       .addSelect(
@@ -1194,6 +1259,13 @@ export class CriminalCasesService {
     const ccRows = await ccQb.getRawMany<{
       id: string;
       is_solved: boolean;
+      procedural_stage: string | null;
+      damage_amount: string | null;
+      damage_currency: string | null;
+      crime_method_id: string | null;
+      crime_method_name: string;
+      platform: string | null;
+      has_dq_warning: boolean;
       district_id: string | null;
       district_name: string;
       has_apps: boolean;
@@ -1201,6 +1273,16 @@ export class CriminalCasesService {
 
     let linkedCases = 0;
     let solvedCases = 0;
+    let totalDamageUzs = 0;
+    let casesWithDamageCount = 0;
+    let dataQualityWarningsCount = 0;
+
+    const stageMap = new Map<string, number>();
+    const platformMap = new Map<string, number>();
+    const methodMap = new Map<
+      string,
+      { crime_method_id: string | null; name: string; count: number; total_damage: number }
+    >();
     const districtMap = new Map<
       string,
       {
@@ -1210,6 +1292,7 @@ export class CriminalCasesService {
         linked: number;
         unlinked: number;
         solved: number;
+        total_damage: number;
       }
     >();
 
@@ -1218,6 +1301,33 @@ export class CriminalCasesService {
       const isSolved = Boolean(r.is_solved);
       if (isLinked) linkedCases++;
       if (isSolved) solvedCases++;
+      if (r.has_dq_warning) dataQualityWarningsCount++;
+
+      const dmgVal = r.damage_amount ? Number(r.damage_amount) : 0;
+      const isUzs = !r.damage_currency || r.damage_currency === 'UZS';
+      const uzsDmg = Number.isFinite(dmgVal) && dmgVal > 0 && isUzs ? dmgVal : 0;
+      if (dmgVal > 0) {
+        casesWithDamageCount++;
+        totalDamageUzs += uzsDmg;
+      }
+
+      const st = r.procedural_stage || (isSolved ? 'SENT_TO_COURT' : 'SUSPENDED_UNKNOWN');
+      stageMap.set(st, (stageMap.get(st) || 0) + 1);
+
+      if (r.platform) {
+        platformMap.set(r.platform, (platformMap.get(r.platform) || 0) + 1);
+      }
+
+      const mKey = r.crime_method_id || '__none__';
+      const mEntry = methodMap.get(mKey) || {
+        crime_method_id: r.crime_method_id,
+        name: r.crime_method_name || 'Aniqlanmagan',
+        count: 0,
+        total_damage: 0,
+      };
+      mEntry.count++;
+      mEntry.total_damage += uzsDmg;
+      methodMap.set(mKey, mEntry);
 
       const key = r.district_id || '__none__';
       const entry = districtMap.get(key) || {
@@ -1227,11 +1337,13 @@ export class CriminalCasesService {
         linked: 0,
         unlinked: 0,
         solved: 0,
+        total_damage: 0,
       };
       entry.total++;
       if (isLinked) entry.linked++;
       else entry.unlinked++;
       if (isSolved) entry.solved++;
+      entry.total_damage += uzsDmg;
       districtMap.set(key, entry);
     }
 
@@ -1267,15 +1379,31 @@ export class CriminalCasesService {
         : 0;
 
     const byDistrict = Array.from(districtMap.values()).sort((a, b) => b.total - a.total);
+    const byProceduralStage = Array.from(stageMap.entries())
+      .map(([stage, count]) => ({ stage, count }))
+      .sort((a, b) => b.count - a.count);
+    const byCrimeMethod = Array.from(methodMap.values())
+      .filter((m) => m.crime_method_id !== null)
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 12);
+    const byPlatform = Array.from(platformMap.entries())
+      .map(([platform, count]) => ({ platform, count }))
+      .sort((a, b) => b.count - a.count);
 
     return {
       totalCases,
       linkedCases,
       unlinkedCases,
       solvedCases,
+      totalDamageUzs: Math.round(totalDamageUzs),
+      casesWithDamageCount,
+      dataQualityWarningsCount,
       totalApplicationsInPeriod,
       applicationsLinkedToCriminalCase,
       applicationsLinkedPercent,
+      byProceduralStage,
+      byCrimeMethod,
+      byPlatform,
       byDistrict,
     };
   }

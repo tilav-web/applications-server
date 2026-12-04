@@ -221,6 +221,21 @@ export interface FullDossierResponse {
   ownedPhones: Record<string, unknown>[];
   ownedIdentifiers: Record<string, unknown>[];
   cardPhones?: Record<string, unknown>[];
+  criminalCases?: Array<{
+    id: string;
+    case_number: string | null;
+    external_stat_id: string | null;
+    role: string;
+    crime_article: string | null;
+    district_name: string | null;
+    procedural_stage: string | null;
+    is_solved: boolean;
+    damage_amount: number | null;
+    damage_currency: string | null;
+    victim_full_name: string | null;
+    initiated_at: string | null;
+    has_data_quality_warning: boolean;
+  }>;
   stats: DossierMicroStats;
   directApplications: DossierApplicationItem[];
   multiHopChains: MultiHopChainItem[];

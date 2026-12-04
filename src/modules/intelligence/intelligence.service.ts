@@ -2567,6 +2567,73 @@ export class IntelligenceService {
     });
     const financialGraph = this.buildFinancialSubgraph(allGraphCards, rawTransfers, cardSet);
 
+    let criminalCases: FullDossierResponse['criminalCases'] = [];
+    if (typeof this.cardRepo.manager?.query === 'function') {
+      try {
+        const hasDistrictScope = permCtx.isDistrictOfficer;
+        if (!hasDistrictScope || permCtx.assignedDistrictIds.length > 0) {
+          const rows = await this.cardRepo.manager.query<
+            Array<{
+              id: string;
+              case_number: string | null;
+              external_stat_id: string | null;
+              role: string;
+              crime_article: string | null;
+              district_name: string | null;
+              procedural_stage: string | null;
+              is_solved: boolean;
+              damage_amount: string | null;
+              damage_currency: string | null;
+              victim_full_name: string | null;
+              initiated_at: Date | string | null;
+              has_data_quality_warning: boolean;
+            }>
+          >(
+            `SELECT
+               cc.id,
+               cc.case_number,
+               cc.external_stat_id,
+               ccc.role,
+               COALESCE(cr.article, cc.crime_article_raw) AS crime_article,
+               d.name AS district_name,
+               cc.procedural_stage,
+               cc.is_solved,
+               cc.damage_amount,
+               cc.damage_currency,
+               cc.victim_full_name,
+               cc.initiated_at,
+               cc.has_data_quality_warning
+             FROM "criminal_case_cards" ccc
+             JOIN "criminal_cases" cc ON cc.id = ccc.criminal_case_id AND cc.is_deleted = false
+             LEFT JOIN "crimes" cr ON cr.id = cc.crime_id
+             LEFT JOIN "districts" d ON d.id = cc.district_id
+             WHERE ccc.card_id = $1
+               ${hasDistrictScope ? 'AND (cc.district_id = ANY($2::uuid[]) OR cc.cyber_district_id = ANY($2::uuid[]))' : ''}
+             ORDER BY cc.initiated_at DESC NULLS LAST
+             LIMIT 50`,
+            hasDistrictScope ? [card.id, permCtx.assignedDistrictIds] : [card.id],
+          );
+          criminalCases = rows.map((r) => ({
+            id: r.id,
+            case_number: r.case_number,
+            external_stat_id: r.external_stat_id,
+            role: r.role,
+            crime_article: r.crime_article,
+            district_name: r.district_name,
+            procedural_stage: r.procedural_stage,
+            is_solved: Boolean(r.is_solved),
+            damage_amount: r.damage_amount !== null ? Number(r.damage_amount) : null,
+            damage_currency: r.damage_currency,
+            victim_full_name: r.victim_full_name,
+            initiated_at: r.initiated_at ? new Date(r.initiated_at).toISOString() : null,
+            has_data_quality_warning: Boolean(r.has_data_quality_warning),
+          }));
+        }
+      } catch {
+        criminalCases = [];
+      }
+    }
+
     return {
       entityType: 'card',
       canMutate: permCtx.canMutate,
@@ -2579,6 +2646,7 @@ export class IntelligenceService {
       ownedPhones: ownerPhones as unknown as Record<string, unknown>[],
       ownedIdentifiers: ownerIdentifiers as unknown as Record<string, unknown>[],
       cardPhones: sortedCardPhones as unknown as Record<string, unknown>[],
+      criminalCases,
       stats,
       directApplications,
       multiHopChains,
