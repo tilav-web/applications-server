@@ -11,11 +11,13 @@ import {
   Patch,
   Post,
   Query,
+  Res,
   UploadedFile,
   UseGuards,
   UseInterceptors,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
+import type { Response } from 'express';
 import { memoryStorage } from 'multer';
 
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
@@ -28,6 +30,7 @@ import { normalizePagination } from '../../common/utils/pagination.util';
 import { CriminalCasesService } from './criminal-cases.service';
 import { CriminalCasesEnrichmentService } from './criminal-cases-enrichment.service';
 import { CriminalCasesImportService } from './criminal-cases-import.service';
+import { CriminalCasesStatisticsService } from './criminal-cases-statistics.service';
 import {
   BulkCriminalCaseIdsDto,
   BulkCriminalCaseSolvedDto,
@@ -92,6 +95,7 @@ export class CriminalCasesController {
     private readonly service: CriminalCasesService,
     private readonly importService: CriminalCasesImportService,
     private readonly enrichmentService: CriminalCasesEnrichmentService,
+    private readonly statisticsService: CriminalCasesStatisticsService,
   ) {}
 
   @Get()
@@ -140,6 +144,33 @@ export class CriminalCasesController {
     @CurrentUser() currentUser?: JwtAccessPayload,
   ) {
     return this.service.getStats({ period, startDate, endDate, district_id }, currentUser);
+  }
+
+  @Get('district-report')
+  getDistrictReport(
+    @Query('period') period?: string,
+    @Query('startDate') startDate?: string,
+    @Query('endDate') endDate?: string,
+    @CurrentUser() currentUser?: JwtAccessPayload,
+  ) {
+    return this.statisticsService.getDistrictReport(period, startDate, endDate, currentUser);
+  }
+
+  @Get('district-report/export')
+  exportDistrictReportExcel(
+    @Res() res: Response,
+    @Query('period') period?: string,
+    @Query('startDate') startDate?: string,
+    @Query('endDate') endDate?: string,
+    @CurrentUser() currentUser?: JwtAccessPayload,
+  ) {
+    return this.statisticsService.exportDistrictReportExcel({
+      period,
+      startDate,
+      endDate,
+      res,
+      currentUser,
+    });
   }
 
   @Post('import')

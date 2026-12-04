@@ -1,0 +1,742 @@
+import { Injectable } from '@nestjs/common';
+import { InjectRepository } from '@nestjs/typeorm';
+import * as ExcelJS from 'exceljs';
+import type { Response } from 'express';
+import { Repository } from 'typeorm';
+
+import type { JwtAccessPayload } from '../../common/types/jwt-payload.interface';
+import { getAllowedDistrictIds } from '../../common/utils/district-scope.util';
+import { sanitizeExcelValue } from '../../common/utils/excel-style.util';
+import { Crime } from '../applications/crimes/crime.entity';
+import { CrimeMethod } from '../applications/crimes/methods/crime-method.entity';
+import { District } from '../applications/districts/district.entity';
+import { QASHQADARYO_ORDERED_DISTRICTS } from '../applications/reports/applications-reports.service';
+import { User } from '../users/user.entity';
+import { CriminalCase } from './entities/criminal-case.entity';
+
+const UNKNOWN_DISTRICT_ID = '__UNASSIGNED__';
+
+export interface CriminalCaseDistrictReportMethodMeta {
+  id: string;
+  name: string;
+  group_name: string | null;
+  sort_order: number;
+  count: number;
+  totalLoss: number;
+}
+
+export interface CriminalCaseDistrictReportCrimeMeta {
+  id: string;
+  article: string;
+  title: string | null;
+  label: string;
+  sort_order: number;
+  count: number;
+  totalLoss: number;
+  unspecifiedMethodCount: number;
+  methods: CriminalCaseDistrictReportMethodMeta[];
+}
+
+export interface CriminalCaseDistrictReportRow {
+  districtId: string;
+  districtName: string;
+  totalCount: number;
+  sharePercent: number;
+  solvedCount: number;
+  solvedRate: number;
+  sentToCourtCount: number;
+  inInvestigationCount: number;
+  wantedCount: number;
+  suspendedCount: number;
+  terminatedCount: number;
+  linkedCount: number;
+  unlinkedCount: number;
+  linkedPercent: number;
+  totalLoss: number;
+  resolvedLoss: number;
+  avgLoss: number;
+  unspecifiedCrimeCount: number;
+  crimeCounts: Record<string, number>;
+  crimeLoss: Record<string, number>;
+  methodCounts: Record<string, Record<string, number>>;
+}
+
+export interface CriminalCaseDistrictReportResponse {
+  period: string;
+  startDate: string;
+  endDate: string;
+  summary: Omit<CriminalCaseDistrictReportRow, 'districtId' | 'districtName' | 'sharePercent'>;
+  crimeCatalog: CriminalCaseDistrictReportCrimeMeta[];
+  rows: CriminalCaseDistrictReportRow[];
+}
+
+function getUzsLoss(damageAmount?: string | null, damageCurrency?: string | null): number {
+  const num = damageAmount ? Number(damageAmount) : 0;
+  if (!Number.isFinite(num) || num <= 0) return 0;
+  if (damageCurrency && damageCurrency.toUpperCase() !== 'UZS') return 0;
+  return Math.round(num);
+}
+
+@Injectable()
+export class CriminalCasesStatisticsService {
+  constructor(
+    @InjectRepository(CriminalCase)
+    private readonly criminalCaseRepo: Repository<CriminalCase>,
+    @InjectRepository(District)
+    private readonly districtRepo: Repository<District>,
+    @InjectRepository(User)
+    private readonly userRepo: Repository<User>,
+  ) {}
+
+  private resolveDateRange(
+    period = 'month',
+    startDate?: string,
+    endDate?: string,
+  ): { start: Date; end: Date } {
+    const now = new Date();
+    let start: Date;
+    let end: Date = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
+
+    if (period === 'today') {
+      start = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
+    } else if (period === 'week') {
+      start = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
+      start.setHours(0, 0, 0, 0);
+    } else if (period === 'month') {
+      start = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0);
+      end = new Date(now.getFullYear(), now.getMonth() + 1, 0, 23, 59, 59, 999);
+    } else if (period === 'year') {
+      start = new Date(now.getFullYear(), 0, 1, 0, 0, 0, 0);
+      end = new Date(now.getFullYear(), 11, 31, 23, 59, 59, 999);
+    } else if (period === 'custom' && startDate) {
+      start = new Date(`${startDate.slice(0, 10)}T00:00:00+05:00`);
+      if (Number.isNaN(start.getTime())) {
+        start = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0);
+      }
+      if (endDate) {
+        const parsedEnd = new Date(`${endDate.slice(0, 10)}T23:59:59.999+05:00`);
+        if (!Number.isNaN(parsedEnd.getTime())) {
+          end = parsedEnd;
+        }
+      }
+      const maxSpanMs = 5 * 366 * 24 * 60 * 60 * 1000;
+      if (end.getTime() < start.getTime()) {
+        const tmp = start;
+        start = new Date(end.getTime());
+        start.setHours(0, 0, 0, 0);
+        end = new Date(tmp.getTime());
+        end.setHours(23, 59, 59, 999);
+      }
+      if (end.getTime() - start.getTime() > maxSpanMs) {
+        start = new Date(end.getTime() - maxSpanMs);
+      }
+    } else if (period === 'all') {
+      start = new Date(2020, 0, 1, 0, 0, 0, 0);
+    } else {
+      start = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0);
+    }
+
+    return { start, end };
+  }
+
+  async getDistrictReport(
+    period = 'month',
+    startDate?: string,
+    endDate?: string,
+    currentUser?: JwtAccessPayload,
+  ): Promise<CriminalCaseDistrictReportResponse> {
+    const { start, end } = this.resolveDateRange(period, startDate, endDate);
+    const assignedDistrictIds = await getAllowedDistrictIds(this.userRepo, currentUser);
+
+    const ccQb = this.criminalCaseRepo
+      .createQueryBuilder('cc')
+      .leftJoin('cc.district', 'district')
+      .leftJoin('cc.cyber_district', 'cyber_district')
+      .leftJoin('cc.crime', 'crime')
+      .leftJoin('cc.crime_method', 'crime_method')
+      .select('cc.id', 'id')
+      .addSelect('cc.district_id', 'district_id')
+      .addSelect('district.name', 'district_name')
+      .addSelect('cc.cyber_district_id', 'cyber_district_id')
+      .addSelect('cyber_district.name', 'cyber_district_name')
+      .addSelect('cc.crime_id', 'crime_id')
+      .addSelect('crime.article', 'crime_article')
+      .addSelect('crime.title', 'crime_title')
+      .addSelect('crime.sort_order', 'crime_sort_order')
+      .addSelect('cc.crime_method_id', 'crime_method_id')
+      .addSelect('crime_method.name', 'crime_method_name')
+      .addSelect('crime_method.group_name', 'crime_method_group')
+      .addSelect('crime_method.sort_order', 'crime_method_sort_order')
+      .addSelect('cc.is_solved', 'is_solved')
+      .addSelect('cc.procedural_stage', 'procedural_stage')
+      .addSelect('cc.damage_amount', 'damage_amount')
+      .addSelect('cc.damage_currency', 'damage_currency')
+      .addSelect(
+        `EXISTS (SELECT 1 FROM "applications" a WHERE a."criminal_case_id" = cc."id" AND a."is_deleted" = false)`,
+        'has_apps',
+      )
+      .where('cc.is_deleted = false');
+
+    if (period !== 'all') {
+      ccQb.andWhere(
+        'COALESCE(cc.initiated_at, cc.registered_at, cc.created_at) BETWEEN :start AND :end',
+        {
+          start,
+          end,
+        },
+      );
+    }
+
+    if (assignedDistrictIds !== null) {
+      if (assignedDistrictIds.length > 0) {
+        ccQb.andWhere(
+          '(cc.district_id IN (:...userDistricts) OR cc.cyber_district_id IN (:...userDistricts))',
+          { userDistricts: assignedDistrictIds },
+        );
+      } else {
+        ccQb.andWhere('1 = 0');
+      }
+    }
+
+    const cases = await ccQb.getRawMany<{
+      id: string;
+      district_id: string | null;
+      district_name: string | null;
+      cyber_district_id: string | null;
+      cyber_district_name: string | null;
+      crime_id: string | null;
+      crime_article: string | null;
+      crime_title: string | null;
+      crime_sort_order: number | null;
+      crime_method_id: string | null;
+      crime_method_name: string | null;
+      crime_method_group: string | null;
+      crime_method_sort_order: number | null;
+      is_solved: boolean;
+      procedural_stage: string | null;
+      damage_amount: string | null;
+      damage_currency: string | null;
+      has_apps: boolean;
+    }>();
+
+    // 1. JK moddalari va faol usullar katalogini tayyorlash
+    interface CrimeCatalogAcc {
+      id: string;
+      article: string;
+      title: string | null;
+      label: string;
+      sort_order: number;
+      count: number;
+      totalLoss: number;
+      unspecifiedMethodCount: number;
+      methods: Map<string, CriminalCaseDistrictReportMethodMeta>;
+    }
+    const crimeCatalogMap = new Map<string, CrimeCatalogAcc>();
+
+    if (typeof this.criminalCaseRepo.manager?.getRepository === 'function') {
+      const [dbCrimes, dbMethods] = await Promise.all([
+        this.criminalCaseRepo.manager.getRepository(Crime).find({
+          where: { scope: 'CRIMINAL_CODE' },
+          order: { sort_order: 'ASC', article: 'ASC' },
+        }),
+        this.criminalCaseRepo.manager.getRepository(CrimeMethod).find({
+          where: { is_active: true },
+          relations: { crimes: true },
+          order: { sort_order: 'ASC', name: 'ASC' },
+        }),
+      ]);
+
+      for (const c of dbCrimes) {
+        const label = (c.article || c.title || 'Noma‘lum').trim();
+        crimeCatalogMap.set(c.id, {
+          id: c.id,
+          article: c.article || label,
+          title: c.title || null,
+          label,
+          sort_order: c.sort_order ?? 999,
+          count: 0,
+          totalLoss: 0,
+          unspecifiedMethodCount: 0,
+          methods: new Map(),
+        });
+      }
+
+      for (const m of dbMethods) {
+        const linkedCrimes = Array.isArray(m.crimes) && m.crimes.length > 0 ? m.crimes : [];
+        for (const c of linkedCrimes) {
+          const grp = crimeCatalogMap.get(c.id);
+          if (!grp) continue;
+          if (!grp.methods.has(m.id)) {
+            grp.methods.set(m.id, {
+              id: m.id,
+              name: m.name,
+              group_name: m.group_name || null,
+              sort_order: m.sort_order ?? 999,
+              count: 0,
+              totalLoss: 0,
+            });
+          }
+        }
+      }
+    }
+
+    // 2. Barcha Qashqadaryo tumanlarini oldindan 0 bilan tayyorlash
+    const allDbDistrictsRaw = await this.districtRepo.find({
+      relations: { region: true },
+      order: { name: 'ASC' },
+    });
+    const qashqadaryoDistricts = allDbDistrictsRaw.filter(
+      (d) => !d.region || d.region.code === 'QASHQADARYO',
+    );
+    const scopedDistricts =
+      assignedDistrictIds !== null
+        ? qashqadaryoDistricts.filter((d) => assignedDistrictIds.includes(d.id))
+        : qashqadaryoDistricts;
+
+    const createEmptyRow = (
+      districtId: string,
+      districtName: string,
+    ): CriminalCaseDistrictReportRow => ({
+      districtId,
+      districtName,
+      totalCount: 0,
+      sharePercent: 0,
+      solvedCount: 0,
+      solvedRate: 0,
+      sentToCourtCount: 0,
+      inInvestigationCount: 0,
+      wantedCount: 0,
+      suspendedCount: 0,
+      terminatedCount: 0,
+      linkedCount: 0,
+      unlinkedCount: 0,
+      linkedPercent: 0,
+      totalLoss: 0,
+      resolvedLoss: 0,
+      avgLoss: 0,
+      unspecifiedCrimeCount: 0,
+      crimeCounts: {},
+      crimeLoss: {},
+      methodCounts: {},
+    });
+
+    const rowMap = new Map<string, CriminalCaseDistrictReportRow>();
+    for (const d of scopedDistricts) {
+      rowMap.set(d.id, createEmptyRow(d.id, d.name || 'Noma‘lum tuman'));
+    }
+
+    const summary = createEmptyRow('__SUMMARY__', 'Jami');
+
+    const accumulateRow = (
+      target: CriminalCaseDistrictReportRow,
+      c: (typeof cases)[number],
+      amount: number,
+      isSolved: boolean,
+      isLinked: boolean,
+      stage: string,
+    ) => {
+      target.totalCount += 1;
+      if (isSolved) target.solvedCount += 1;
+      if (isLinked) target.linkedCount += 1;
+      else target.unlinkedCount += 1;
+
+      if (stage === 'SENT_TO_COURT') target.sentToCourtCount += 1;
+      else if (stage === 'IN_INVESTIGATION') target.inInvestigationCount += 1;
+      else if (stage === 'WANTED') target.wantedCount += 1;
+      else if (stage === 'TERMINATED') target.terminatedCount += 1;
+      else target.suspendedCount += 1;
+
+      target.totalLoss += amount;
+      if (isSolved) target.resolvedLoss += amount;
+
+      if (!c.crime_id) {
+        target.unspecifiedCrimeCount += 1;
+      } else {
+        const cid = c.crime_id;
+        target.crimeCounts[cid] = (target.crimeCounts[cid] || 0) + 1;
+        target.crimeLoss[cid] = (target.crimeLoss[cid] || 0) + amount;
+        if (!target.methodCounts[cid]) target.methodCounts[cid] = {};
+        const methodKey = c.crime_method_id || '__unspecified';
+        target.methodCounts[cid][methodKey] = (target.methodCounts[cid][methodKey] || 0) + 1;
+      }
+    };
+
+    for (const c of cases) {
+      const amount = getUzsLoss(c.damage_amount, c.damage_currency);
+      const isSolved = Boolean(c.is_solved);
+      const isLinked = Boolean(c.has_apps);
+      const stage = c.procedural_stage || (isSolved ? 'SENT_TO_COURT' : 'SUSPENDED_UNKNOWN');
+
+      const dId = c.district_id || c.cyber_district_id || UNKNOWN_DISTRICT_ID;
+      const dName = c.district_name || c.cyber_district_name || 'Hudud ko‘rsatilmagan';
+
+      let row = rowMap.get(dId);
+      if (!row) {
+        row = createEmptyRow(dId, dName);
+        rowMap.set(dId, row);
+      }
+
+      if (c.crime_id) {
+        let grp = crimeCatalogMap.get(c.crime_id);
+        if (!grp) {
+          const label = (c.crime_article || c.crime_title || 'Noma‘lum').trim();
+          grp = {
+            id: c.crime_id,
+            article: c.crime_article || label,
+            title: c.crime_title || null,
+            label,
+            sort_order: c.crime_sort_order ?? 999,
+            count: 0,
+            totalLoss: 0,
+            unspecifiedMethodCount: 0,
+            methods: new Map(),
+          };
+          crimeCatalogMap.set(c.crime_id, grp);
+        }
+        grp.count += 1;
+        grp.totalLoss += amount;
+        if (c.crime_method_id && c.crime_method_name) {
+          let mAcc = grp.methods.get(c.crime_method_id);
+          if (!mAcc) {
+            mAcc = {
+              id: c.crime_method_id,
+              name: c.crime_method_name,
+              group_name: c.crime_method_group || null,
+              sort_order: c.crime_method_sort_order ?? 999,
+              count: 0,
+              totalLoss: 0,
+            };
+            grp.methods.set(c.crime_method_id, mAcc);
+          }
+          mAcc.count += 1;
+          mAcc.totalLoss += amount;
+        } else {
+          grp.unspecifiedMethodCount += 1;
+        }
+      }
+
+      accumulateRow(row, c, amount, isSolved, isLinked, stage);
+      accumulateRow(summary, c, amount, isSolved, isLinked, stage);
+    }
+
+    const districtOrderIndex = new Map<string, number>();
+    QASHQADARYO_ORDERED_DISTRICTS.forEach((name, idx) =>
+      districtOrderIndex.set(name.toLowerCase(), idx),
+    );
+
+    const finalizeRates = (r: CriminalCaseDistrictReportRow) => {
+      r.sharePercent =
+        summary.totalCount > 0 ? Math.round((r.totalCount / summary.totalCount) * 1000) / 10 : 0;
+      r.solvedRate = r.totalCount > 0 ? Math.round((r.solvedCount / r.totalCount) * 100) : 0;
+      r.linkedPercent = r.totalCount > 0 ? Math.round((r.linkedCount / r.totalCount) * 100) : 0;
+      r.avgLoss = r.totalCount > 0 ? Math.round(r.totalLoss / r.totalCount) : 0;
+    };
+
+    finalizeRates(summary);
+    const rows = Array.from(rowMap.values())
+      .map((r) => {
+        finalizeRates(r);
+        return r;
+      })
+      .sort((a, b) => {
+        if (a.districtId === UNKNOWN_DISTRICT_ID) return 1;
+        if (b.districtId === UNKNOWN_DISTRICT_ID) return -1;
+        const ia = districtOrderIndex.get(a.districtName.toLowerCase()) ?? 999;
+        const ib = districtOrderIndex.get(b.districtName.toLowerCase()) ?? 999;
+        if (ia !== ib) return ia - ib;
+        return b.totalCount - a.totalCount || a.districtName.localeCompare(b.districtName);
+      });
+
+    // Faqat amalda ishi bor moddalarni jadval ustuni sifatida chiqaramiz (ortiqcha bo'sh ustunlar bo'lmasligi uchun)
+    const activeCrimes = Array.from(crimeCatalogMap.values()).filter((c) => c.count > 0);
+    const catalogPool =
+      activeCrimes.length > 0 ? activeCrimes : Array.from(crimeCatalogMap.values()).slice(0, 4);
+
+    const crimeCatalog: CriminalCaseDistrictReportCrimeMeta[] = catalogPool
+      .sort((a, b) => b.count - a.count || a.sort_order - b.sort_order)
+      .map((grp) => ({
+        id: grp.id,
+        article: grp.article,
+        title: grp.title,
+        label: grp.label,
+        sort_order: grp.sort_order,
+        count: grp.count,
+        totalLoss: grp.totalLoss,
+        unspecifiedMethodCount: grp.unspecifiedMethodCount,
+        methods: Array.from(grp.methods.values()).sort(
+          (a, b) =>
+            b.count - a.count || a.sort_order - b.sort_order || a.name.localeCompare(b.name),
+        ),
+      }));
+
+    const {
+      districtId: _sumId,
+      districtName: _sumName,
+      sharePercent: _sumShare,
+      ...summaryRest
+    } = summary;
+
+    return {
+      period,
+      startDate: start.toISOString(),
+      endDate: end.toISOString(),
+      summary: summaryRest,
+      crimeCatalog,
+      rows,
+    };
+  }
+
+  async exportDistrictReportExcel(params: {
+    period?: string;
+    startDate?: string;
+    endDate?: string;
+    res: Response;
+    currentUser?: JwtAccessPayload;
+  }): Promise<void> {
+    const report = await this.getDistrictReport(
+      params.period || 'month',
+      params.startDate,
+      params.endDate,
+      params.currentUser,
+    );
+
+    const wb = new ExcelJS.Workbook();
+    wb.creator = 'E-cyber';
+    wb.created = new Date();
+
+    const ws1 = wb.addWorksheet('Tumanlar Statistikasi', {
+      views: [{ state: 'frozen', xSplit: 2, ySplit: 1 }],
+    });
+
+    interface ColSpec {
+      header: string;
+      key: string;
+      width: number;
+      numFmt?: string;
+      getVal: (
+        row:
+          | CriminalCaseDistrictReportRow
+          | (CriminalCaseDistrictReportResponse['summary'] & {
+              districtName: string;
+              sharePercent: number;
+            }),
+        idx: number,
+      ) => string | number;
+    }
+
+    const cols: ColSpec[] = [
+      { header: '№', key: 'num', width: 6, getVal: (_r, idx) => (idx === -1 ? '' : idx + 1) },
+      { header: 'Shahar / Tuman', key: 'districtName', width: 22, getVal: (r) => r.districtName },
+      {
+        header: 'Jami J/I',
+        key: 'totalCount',
+        width: 12,
+        numFmt: '#,##0',
+        getVal: (r) => r.totalCount,
+      },
+      {
+        header: 'Ulush (%)',
+        key: 'sharePercent',
+        width: 11,
+        numFmt: '0.0',
+        getVal: (r) => r.sharePercent,
+      },
+    ];
+
+    for (const c of report.crimeCatalog) {
+      cols.push({
+        header: c.label,
+        key: `crime_${c.id}`,
+        width: 14,
+        numFmt: '#,##0',
+        getVal: (r) => r.crimeCounts[c.id] || 0,
+      });
+    }
+
+    if (report.summary.unspecifiedCrimeCount > 0) {
+      cols.push({
+        header: 'Belgilanmagan',
+        key: 'unspecifiedCrimeCount',
+        width: 14,
+        numFmt: '#,##0',
+        getVal: (r) => r.unspecifiedCrimeCount,
+      });
+    }
+
+    cols.push(
+      {
+        header: 'Fosh etilgan',
+        key: 'solvedCount',
+        width: 13,
+        numFmt: '#,##0',
+        getVal: (r) => r.solvedCount,
+      },
+      {
+        header: 'Fosh (%)',
+        key: 'solvedRate',
+        width: 10,
+        numFmt: '0',
+        getVal: (r) => r.solvedRate,
+      },
+      {
+        header: 'Sudga yuborildi',
+        key: 'sentToCourtCount',
+        width: 15,
+        numFmt: '#,##0',
+        getVal: (r) => r.sentToCourtCount,
+      },
+      {
+        header: 'Tergovda',
+        key: 'inInvestigationCount',
+        width: 12,
+        numFmt: '#,##0',
+        getVal: (r) => r.inInvestigationCount,
+      },
+      {
+        header: 'To‘xtatilgan',
+        key: 'suspendedCount',
+        width: 13,
+        numFmt: '#,##0',
+        getVal: (r) => r.suspendedCount,
+      },
+      {
+        header: 'Ariza bog‘langan',
+        key: 'linkedCount',
+        width: 16,
+        numFmt: '#,##0',
+        getVal: (r) => r.linkedCount,
+      },
+      {
+        header: 'Jami zarar (UZS)',
+        key: 'totalLoss',
+        width: 20,
+        numFmt: '#,##0',
+        getVal: (r) => r.totalLoss,
+      },
+      {
+        header: 'Fosh etilgan zarar',
+        key: 'resolvedLoss',
+        width: 20,
+        numFmt: '#,##0',
+        getVal: (r) => r.resolvedLoss,
+      },
+      {
+        header: 'O‘rtacha zarar',
+        key: 'avgLoss',
+        width: 18,
+        numFmt: '#,##0',
+        getVal: (r) => r.avgLoss,
+      },
+    );
+
+    ws1.columns = cols.map((c) => ({ header: c.header, key: c.key, width: c.width }));
+    const headerRow = ws1.getRow(1);
+    headerRow.height = 28;
+    headerRow.eachCell((cell) => {
+      cell.font = { bold: true, color: { argb: 'FFFFFFFF' }, size: 10 };
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1E3A5F' } };
+      cell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
+    });
+
+    report.rows.forEach((row, idx) => {
+      const record: Record<string, string | number> = {};
+      for (const col of cols) {
+        const val = col.getVal(row, idx);
+        record[col.key] = typeof val === 'string' ? sanitizeExcelValue(val) : val;
+      }
+      const xlRow = ws1.addRow(record);
+      xlRow.eachCell((cell, colNumber) => {
+        const spec = cols[colNumber - 1];
+        if (spec?.numFmt) cell.numFmt = spec.numFmt;
+        cell.alignment = {
+          vertical: 'middle',
+          horizontal: colNumber === 2 ? 'left' : 'center',
+        };
+        if (colNumber === 2) cell.font = { bold: true };
+      });
+    });
+
+    const summaryRecord: Record<string, string | number> = {};
+    const summaryWithMeta = {
+      ...report.summary,
+      districtName: 'JAMI (Viloyat)',
+      sharePercent: 100,
+    };
+    for (const col of cols) {
+      const val = col.getVal(summaryWithMeta, -1);
+      summaryRecord[col.key] = typeof val === 'string' ? sanitizeExcelValue(val) : val;
+    }
+    const totalXlRow = ws1.addRow(summaryRecord);
+    totalXlRow.eachCell((cell, colNumber) => {
+      const spec = cols[colNumber - 1];
+      if (spec?.numFmt) cell.numFmt = spec.numFmt;
+      cell.font = { bold: true, size: 10 };
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE2E8F0' } };
+      cell.alignment = {
+        vertical: 'middle',
+        horizontal: colNumber === 2 ? 'left' : 'center',
+      };
+    });
+
+    const ws2 = wb.addWorksheet('Usullar Kesimi', {
+      views: [{ state: 'frozen', xSplit: 2, ySplit: 1 }],
+    });
+    const methodCols: Array<{ header: string; key: string; crimeId: string; methodId: string }> =
+      [];
+    for (const c of report.crimeCatalog) {
+      for (const m of c.methods) {
+        methodCols.push({
+          header: `${c.label}: ${m.name}`,
+          key: `m_${c.id}_${m.id}`,
+          crimeId: c.id,
+          methodId: m.id,
+        });
+      }
+    }
+    ws2.columns = [
+      { header: '№', key: 'num', width: 6 },
+      { header: 'Shahar / Tuman', key: 'districtName', width: 22 },
+      { header: 'Jami', key: 'totalCount', width: 12 },
+      ...methodCols.map((mc) => ({ header: mc.header, key: mc.key, width: 18 })),
+    ];
+    ws2.getRow(1).eachCell((cell) => {
+      cell.font = { bold: true, color: { argb: 'FFFFFFFF' }, size: 10 };
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0F4C81' } };
+      cell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
+    });
+    report.rows.forEach((row, idx) => {
+      const rec: Record<string, string | number> = {
+        num: idx + 1,
+        districtName: sanitizeExcelValue(row.districtName),
+        totalCount: row.totalCount,
+      };
+      for (const mc of methodCols) {
+        rec[mc.key] = row.methodCounts[mc.crimeId]?.[mc.methodId] || 0;
+      }
+      ws2.addRow(rec);
+    });
+    const totalMethodRec: Record<string, string | number> = {
+      num: '',
+      districtName: 'JAMI',
+      totalCount: report.summary.totalCount,
+    };
+    for (const mc of methodCols) {
+      totalMethodRec[mc.key] = report.summary.methodCounts[mc.crimeId]?.[mc.methodId] || 0;
+    }
+    const ws2Total = ws2.addRow(totalMethodRec);
+    ws2Total.eachCell((cell) => {
+      cell.font = { bold: true };
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE2E8F0' } };
+    });
+
+    const dateTag = new Date().toISOString().slice(0, 10);
+    const fileName = `Jinoyat_Ishlari_Tumanlar_Statistikasi_${report.period}_${dateTag}.xlsx`;
+    params.res.setHeader(
+      'Content-Type',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    );
+    params.res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
+    await wb.xlsx.write(params.res);
+    params.res.end();
+  }
+}

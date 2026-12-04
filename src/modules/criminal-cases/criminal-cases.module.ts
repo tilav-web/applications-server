@@ -20,6 +20,7 @@ import { CriminalCasesController } from './criminal-cases.controller';
 import { CriminalCasesService } from './criminal-cases.service';
 import { CriminalCasesEnrichmentService } from './criminal-cases-enrichment.service';
 import { CriminalCasesImportService } from './criminal-cases-import.service';
+import { CriminalCasesStatisticsService } from './criminal-cases-statistics.service';
 import { CriminalCase } from './entities/criminal-case.entity';
 import { CriminalCaseCard } from './entities/criminal-case-card.entity';
 import { CriminalCasePhone } from './entities/criminal-case-phone.entity';
@@ -48,7 +49,17 @@ import { CriminalCasePhone } from './entities/criminal-case-phone.entity';
     DetectedCrimesModule,
   ],
   controllers: [CriminalCasesController],
-  providers: [CriminalCasesService, CriminalCasesImportService, CriminalCasesEnrichmentService],
-  exports: [CriminalCasesService, CriminalCasesImportService, CriminalCasesEnrichmentService],
+  providers: [
+    CriminalCasesService,
+    CriminalCasesImportService,
+    CriminalCasesEnrichmentService,
+    CriminalCasesStatisticsService,
+  ],
+  exports: [
+    CriminalCasesService,
+    CriminalCasesImportService,
+    CriminalCasesEnrichmentService,
+    CriminalCasesStatisticsService,
+  ],
 })
 export class CriminalCasesModule {}
