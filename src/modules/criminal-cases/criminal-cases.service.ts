@@ -176,14 +176,31 @@ export class CriminalCasesService {
     currentUser?: JwtAccessPayload,
   ): Promise<{
     items: CriminalCase[];
-    meta: { total: number; page: number; limit: number; totalPages: number };
+    meta: {
+      total: number;
+      page: number;
+      limit: number;
+      totalPages: number;
+      hasNextPage: boolean;
+      hasPreviousPage: boolean;
+    };
   }> {
     const page = Math.max(1, Number(query.page) || 1);
-    const limit = Math.min(200, Math.max(1, Number(query.limit) || 25));
+    const limit = Math.min(10000, Math.max(1, Number(query.limit) || 25));
 
     const allowedDistrictIds = await getAllowedDistrictIds(this.userRepo, currentUser);
     if (allowedDistrictIds !== null && allowedDistrictIds.length === 0) {
-      return { items: [], meta: { total: 0, page, limit, totalPages: 0 } };
+      return {
+        items: [],
+        meta: {
+          total: 0,
+          page,
+          limit,
+          totalPages: 0,
+          hasNextPage: false,
+          hasPreviousPage: false,
+        },
+      };
     }
 
     const qb = this.criminalCaseRepo
@@ -298,13 +315,17 @@ export class CriminalCasesService {
       }
     }
 
+    const totalPages = Math.ceil(total / limit);
+
     return {
       items,
       meta: {
         total,
         page,
         limit,
-        totalPages: Math.ceil(total / limit),
+        totalPages,
+        hasNextPage: page < totalPages,
+        hasPreviousPage: page > 1,
       },
     };
   }

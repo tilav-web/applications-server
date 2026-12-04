@@ -105,7 +105,7 @@ export class CriminalCasesController {
     @Query('date_to') date_to?: string,
     @CurrentUser() currentUser?: JwtAccessPayload,
   ) {
-    const pagination = normalizePagination(page, limit, 25, 200);
+    const pagination = normalizePagination(page, limit, 25, 10000);
     return this.service.findAll(
       {
         ...pagination,
