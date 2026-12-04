@@ -129,7 +129,10 @@ export class DetectedCrimesImportTemplateService {
             relations: { district: true },
             order: { name: 'ASC' },
           }),
-      this.crimeRepo.find({ order: { sort_order: 'ASC', article: 'ASC' } }),
+      this.crimeRepo.find({
+        where: { scope: 'CRIMINAL_CODE' },
+        order: { sort_order: 'ASC', article: 'ASC' },
+      }),
       this.crimeMethodRepo.find({
         where: { is_active: true },
         order: { sort_order: 'ASC', name: 'ASC' },

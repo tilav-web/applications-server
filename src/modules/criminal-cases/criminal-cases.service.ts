@@ -84,6 +84,15 @@ export interface CriminalCaseStatsResponse {
   totalApplicationsInPeriod: number;
   applicationsLinkedToCriminalCase: number;
   applicationsLinkedPercent: number;
+  byArticle: Array<{
+    crime_id: string | null;
+    article: string;
+    count: number;
+    solved: number;
+    linked: number;
+    total_damage: number;
+    parts: Array<{ part: string; count: number }>;
+  }>;
   byProceduralStage: Array<{
     stage: string;
     count: number;
@@ -1211,6 +1220,7 @@ export class CriminalCasesService {
         totalApplicationsInPeriod: 0,
         applicationsLinkedToCriminalCase: 0,
         applicationsLinkedPercent: 0,
+        byArticle: [],
         byProceduralStage: [],
         byCrimeMethod: [],
         byPlatform: [],
@@ -1224,8 +1234,13 @@ export class CriminalCasesService {
     const ccQb = this.criminalCaseRepo
       .createQueryBuilder('cc')
       .leftJoin('cc.district', 'district')
+      .leftJoin('cc.crime', 'crime')
       .leftJoin('cc.crime_method', 'crime_method')
       .select('cc.id', 'id')
+      .addSelect('cc.crime_id', 'crime_id')
+      .addSelect("COALESCE(crime.article, cc.crime_article_raw, 'Ko‘rsatilmagan')", 'crime_article')
+      .addSelect('cc.crime_part', 'crime_part')
+      .addSelect('cc.crime_band', 'crime_band')
       .addSelect('cc.is_solved', 'is_solved')
       .addSelect('cc.procedural_stage', 'procedural_stage')
       .addSelect('cc.damage_amount', 'damage_amount')
@@ -1264,6 +1279,10 @@ export class CriminalCasesService {
 
     const ccRows = await ccQb.getRawMany<{
       id: string;
+      crime_id: string | null;
+      crime_article: string;
+      crime_part: string | null;
+      crime_band: string | null;
       is_solved: boolean;
       procedural_stage: string | null;
       damage_amount: string | null;
@@ -1285,6 +1304,18 @@ export class CriminalCasesService {
 
     const stageMap = new Map<string, number>();
     const platformMap = new Map<string, number>();
+    const articleMap = new Map<
+      string,
+      {
+        crime_id: string | null;
+        article: string;
+        count: number;
+        solved: number;
+        linked: number;
+        total_damage: number;
+        partsMap: Map<string, number>;
+      }
+    >();
     const methodMap = new Map<
       string,
       { crime_method_id: string | null; name: string; count: number; total_damage: number }
@@ -1319,6 +1350,29 @@ export class CriminalCasesService {
 
       const st = r.procedural_stage || (isSolved ? 'SENT_TO_COURT' : 'SUSPENDED_UNKNOWN');
       stageMap.set(st, (stageMap.get(st) || 0) + 1);
+
+      const artLabel = (r.crime_article || 'Ko‘rsatilmagan').trim();
+      const artKey = r.crime_id || artLabel.toLowerCase();
+      const artEntry = articleMap.get(artKey) || {
+        crime_id: r.crime_id,
+        article: artLabel,
+        count: 0,
+        solved: 0,
+        linked: 0,
+        total_damage: 0,
+        partsMap: new Map<string, number>(),
+      };
+      artEntry.count++;
+      if (isSolved) artEntry.solved++;
+      if (isLinked) artEntry.linked++;
+      artEntry.total_damage += uzsDmg;
+      const partClean = (r.crime_part || '').trim();
+      const bandClean = (r.crime_band || '').trim();
+      if (partClean) {
+        const partLabel = bandClean ? `${partClean}-q. "${bandClean}"-b.` : `${partClean}-qism`;
+        artEntry.partsMap.set(partLabel, (artEntry.partsMap.get(partLabel) || 0) + 1);
+      }
+      articleMap.set(artKey, artEntry);
 
       if (r.platform) {
         platformMap.set(r.platform, (platformMap.get(r.platform) || 0) + 1);
@@ -1384,6 +1438,15 @@ export class CriminalCasesService {
         ? Math.round((applicationsLinkedToCriminalCase / totalApplicationsInPeriod) * 1000) / 10
         : 0;
 
+    const byArticle = Array.from(articleMap.values())
+      .map(({ partsMap, ...rest }) => ({
+        ...rest,
+        parts: Array.from(partsMap.entries())
+          .map(([part, count]) => ({ part, count }))
+          .sort((a, b) => b.count - a.count)
+          .slice(0, 6),
+      }))
+      .sort((a, b) => b.count - a.count);
     const byDistrict = Array.from(districtMap.values()).sort((a, b) => b.total - a.total);
     const byProceduralStage = Array.from(stageMap.entries())
       .map(([stage, count]) => ({ stage, count }))
@@ -1407,6 +1470,7 @@ export class CriminalCasesService {
       totalApplicationsInPeriod,
       applicationsLinkedToCriminalCase,
       applicationsLinkedPercent,
+      byArticle,
       byProceduralStage,
       byCrimeMethod,
       byPlatform,

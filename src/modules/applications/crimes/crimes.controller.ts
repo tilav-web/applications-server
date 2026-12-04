@@ -35,9 +35,10 @@ export class CrimesController {
     @Query('page') page?: number,
     @Query('limit') limit?: number,
     @Query('search') search?: string,
+    @Query('scope') scope?: string,
   ) {
     const pagination = normalizePagination(page, limit, 50);
-    return this.crimesService.findAll(pagination.page, pagination.limit, search);
+    return this.crimesService.findAll(pagination.page, pagination.limit, search, scope);
   }
 
   @Get(':id')

@@ -2130,11 +2130,12 @@ export class DetectedCrimesImportService {
           title: articleRaw,
           gravity: gravity || CrimeGravity.OGIR,
           category: categoryLabel || null,
+          scope: 'CRIMINAL_CODE',
         }),
       );
     } catch (err) {
       if (isPgUniqueViolation(err)) {
-        const all = await this.crimeRepo.find();
+        const all = await this.crimeRepo.find({ where: { scope: 'CRIMINAL_CODE' } });
         for (const c of all) {
           if (c.article) crimesCache.set(c.article.toLowerCase().trim(), c);
         }
@@ -2503,7 +2504,7 @@ export class DetectedCrimesImportService {
       allUsers,
     ] = await Promise.all([
       this.districtRepo.find({ relations: { region: true } }),
-      this.crimeRepo.find(),
+      this.crimeRepo.find({ where: { scope: 'CRIMINAL_CODE' } }),
       this.decisionTypeRepo.find(),
       this.crimeStatusRepo.find({ order: { sort_order: 'ASC' } }),
       this.detectionSourceRepo.find({ order: { sort_order: 'ASC' } }),

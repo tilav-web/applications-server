@@ -49,20 +49,29 @@ describe('CrimesService', () => {
     );
   });
 
-  it('orders findAll results by sort_order ASC then article ASC', async () => {
-    const mockItems = [{ id: 'c1', article: 'Firibgarlik', sort_order: 1 }];
+  it('orders findAll results by sort_order ASC then article ASC and scopes APPLICATION by default', async () => {
+    const mockItems = [{ id: 'c1', article: 'Firibgarlik', sort_order: 1, scope: 'APPLICATION' }];
     repo.findAndCount.mockResolvedValueOnce([mockItems, 1]);
 
     const res = await service.findAll(1, 50);
 
     expect(repo.findAndCount).toHaveBeenCalledWith({
-      where: {},
+      where: { scope: 'APPLICATION' },
       order: { sort_order: 'ASC', article: 'ASC' },
       skip: 0,
       take: 50,
     });
     expect(res.items).toEqual(mockItems);
     expect(res.meta.total).toBe(1);
+
+    repo.findAndCount.mockResolvedValueOnce([[], 0]);
+    await service.findAll(1, 50, undefined, 'CRIMINAL_CODE');
+    expect(repo.findAndCount).toHaveBeenLastCalledWith({
+      where: { scope: 'CRIMINAL_CODE' },
+      order: { sort_order: 'ASC', article: 'ASC' },
+      skip: 0,
+      take: 50,
+    });
   });
 
   it('persists sort_order on create and defaults to 0 when omitted', async () => {

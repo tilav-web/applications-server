@@ -12,7 +12,7 @@ import {
   normalizeApostrophes,
 } from '../../../common/utils/normalization.util';
 import { cyrillicToLatinNormalized } from '../../../common/utils/uzbek-latin.util';
-import { Crime } from './crime.entity';
+import { Crime, type CrimeScope } from './crime.entity';
 import type { CreateCrimeDto } from './dto/create-crime.dto';
 import type { UpdateCrimeDto } from './dto/update-crime.dto';
 
@@ -26,13 +26,16 @@ export class CrimesService implements OnModuleInit {
   ) {}
 
   async onModuleInit() {
-    const count = await this.crimeRepo.count();
+    const count = await this.crimeRepo.count({ where: { scope: 'APPLICATION' } });
     if (count > 0) return;
 
     for (let i = 0; i < DEFAULT_CRIMES.length; i++) {
       const name = DEFAULT_CRIMES[i];
       const existing = await this.crimeRepo.findOne({
-        where: [{ article: ILike(name) }, { title: ILike(name) }],
+        where: [
+          { article: ILike(name), scope: 'APPLICATION' },
+          { title: ILike(name), scope: 'APPLICATION' },
+        ],
       });
       if (!existing) {
         await this.crimeRepo.save(
@@ -40,6 +43,7 @@ export class CrimesService implements OnModuleInit {
             article: name,
             title: name,
             sort_order: i + 1,
+            scope: 'APPLICATION',
           }),
         );
       }
@@ -51,10 +55,11 @@ export class CrimesService implements OnModuleInit {
       ? formatTitleCase(normalizeApostrophes(cyrillicToLatinNormalized(dto.article)).trim())
       : '';
     if (!article) throw new BadRequestException('Jinoyat moddasi kiritilishi shart');
+    const scope: CrimeScope = dto.scope === 'CRIMINAL_CODE' ? 'CRIMINAL_CODE' : 'APPLICATION';
     const variants = getApostropheVariants(article);
     const findExisting = () =>
       this.crimeRepo.findOne({
-        where: variants.map((v) => ({ article: ILike(escapeLikePattern(v)) })),
+        where: variants.map((v) => ({ article: ILike(escapeLikePattern(v)), scope })),
       });
     const existing = await findExisting();
     if (existing) return existing;
@@ -67,6 +72,7 @@ export class CrimesService implements OnModuleInit {
         : article,
       sort_order:
         dto.sort_order !== undefined && dto.sort_order !== null ? Number(dto.sort_order) : 0,
+      scope,
     });
     try {
       return await this.crimeRepo.save(crime);
@@ -79,15 +85,35 @@ export class CrimesService implements OnModuleInit {
     }
   }
 
-  async findAll(page = 1, limit = 50, search?: string): Promise<PaginatedResult<Crime>> {
+  async findAll(
+    page = 1,
+    limit = 50,
+    search?: string,
+    scope?: string,
+  ): Promise<PaginatedResult<Crime>> {
     const take = limit;
     const skip = (page - 1) * limit;
 
-    let where: FindOptionsWhere<Crime> | FindOptionsWhere<Crime>[] = {};
+    const normalizedScope = scope?.trim().toUpperCase();
+    const scopeFilter: CrimeScope | null =
+      normalizedScope === 'ALL'
+        ? null
+        : normalizedScope === 'CRIMINAL_CODE'
+          ? 'CRIMINAL_CODE'
+          : 'APPLICATION';
+
+    let where: FindOptionsWhere<Crime> | FindOptionsWhere<Crime>[] = scopeFilter
+      ? { scope: scopeFilter }
+      : {};
     if (search && search.trim()) {
       const latinSearch = normalizeApostrophes(cyrillicToLatinNormalized(search.trim()));
       const q = `%${escapeLikePattern(latinSearch)}%`;
-      where = [{ article: ILike(q) }, { title: ILike(q) }, { category: ILike(q) }];
+      const base = scopeFilter ? { scope: scopeFilter } : {};
+      where = [
+        { ...base, article: ILike(q) },
+        { ...base, title: ILike(q) },
+        { ...base, category: ILike(q) },
+      ];
     }
 
     const [items, total] = await this.crimeRepo.findAndCount({
@@ -128,14 +154,15 @@ export class CrimesService implements OnModuleInit {
   async update(id: string, dto: UpdateCrimeDto): Promise<Crime> {
     const crime = await this.findOne(id);
     const updatedData: Partial<Crime> = { ...dto };
+    const nextScope: CrimeScope = dto.scope || crime.scope || 'APPLICATION';
     if (dto.article !== undefined) {
       const nextArticle = dto.article
-        ? formatTitleCase(normalizeApostrophes(dto.article).trim())
+        ? formatTitleCase(normalizeApostrophes(cyrillicToLatinNormalized(dto.article)).trim())
         : '';
       if (!nextArticle) throw new BadRequestException("Jinoyat moddasi bo'sh bo'lishi mumkin emas");
       const variants = getApostropheVariants(nextArticle);
       const existing = await this.crimeRepo.findOne({
-        where: variants.map((v) => ({ article: ILike(escapeLikePattern(v)) })),
+        where: variants.map((v) => ({ article: ILike(escapeLikePattern(v)), scope: nextScope })),
       });
       if (existing && existing.id !== id) {
         throw new BadRequestException(`"${nextArticle}" jinoyat moddasi allaqachon mavjud`);
@@ -144,7 +171,7 @@ export class CrimesService implements OnModuleInit {
     }
     if (dto.title !== undefined) {
       updatedData.title = dto.title
-        ? formatTitleCase(normalizeApostrophes(dto.title).trim())
+        ? formatTitleCase(normalizeApostrophes(cyrillicToLatinNormalized(dto.title)).trim())
         : updatedData.article || crime.article;
     }
     Object.assign(crime, updatedData);

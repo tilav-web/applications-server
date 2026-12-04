@@ -4,11 +4,14 @@ import { BaseEntity } from '../../../common/database/base.entity';
 import { CrimeGravity } from '../../../common/enums/crime-gravity.enum';
 import type { Application } from '../application.entity';
 
+export type CrimeScope = 'APPLICATION' | 'CRIMINAL_CODE';
+
 @Entity('crimes')
-@Index('UQ_crimes_article_not_null', ['article'], {
+@Index('UQ_crimes_article_scope_not_null', ['article', 'scope'], {
   unique: true,
   where: '"article" IS NOT NULL AND "article" <> \'\'',
 })
+@Index('IDX_crimes_scope', ['scope'])
 export class Crime extends BaseEntity {
   @Column({
     name: 'article',
@@ -56,6 +59,18 @@ export class Crime extends BaseEntity {
     default: 0,
   })
   sort_order: number;
+
+  /**
+   * 'APPLICATION'   — 1-bosqich: Arizalar tezkor jinoyat turlari (Firibgarlik, O'g'rilik, Boshqa...)
+   * 'CRIMINAL_CODE' — 2-bosqich: Qo'zg'atilgan / Aniqlangan jinoyatlar JK moddalari (168-modda, 169-modda...)
+   */
+  @Column({
+    name: 'scope',
+    type: 'varchar',
+    length: 30,
+    default: 'APPLICATION',
+  })
+  scope: CrimeScope;
 
   @OneToMany('Application', 'crime')
   applications: Application[];

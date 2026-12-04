@@ -854,6 +854,7 @@ export class ApplicationsStatisticsService {
     if (typeof this.applicationRepo.manager?.getRepository === 'function') {
       const [dbCrimes, dbMethods] = await Promise.all([
         this.applicationRepo.manager.getRepository(Crime).find({
+          where: { scope: 'APPLICATION' },
           order: { sort_order: 'ASC', article: 'ASC' },
         }),
         this.applicationRepo.manager.getRepository(CrimeMethod).find({

@@ -681,7 +681,7 @@ export class ApplicationsImportService {
       this.districtRepo.find(),
       this.neighborhoodRepo.find({ relations: { district: true } }),
       this.statusRepo.find({ order: { sort_order: 'ASC' } }),
-      this.crimeRepo.find(),
+      this.crimeRepo.find({ where: { scope: 'APPLICATION' } }),
       this.crimeMethodRepo.find({ where: { is_active: true } }),
       this.sourceRepo.find({ where: { is_active: true } }),
       this.deptServiceRepo.find({ where: { is_active: true } }),

@@ -252,7 +252,7 @@ export class CriminalCasesImportService {
 
     // Master jadvallar keshlari (import davomida N+1 so'rov va dublikat yaratilishining oldini oladi)
     const allDistricts = await this.districtRepo.find();
-    const allCrimes = await this.crimeRepo.find();
+    const allCrimes = await this.crimeRepo.find({ where: { scope: 'CRIMINAL_CODE' } });
     const crimeMethodCodeMap = this.enrichmentService
       ? await this.enrichmentService.getCrimeMethodCodeMap()
       : new Map<string, string>();
@@ -823,6 +823,7 @@ export class CriminalCasesImportService {
     const entity = this.crimeRepo.create({
       article: clean,
       title: clean,
+      scope: 'CRIMINAL_CODE',
     });
     try {
       const saved = await this.crimeRepo.save(entity);
@@ -831,7 +832,7 @@ export class CriminalCasesImportService {
     } catch (err) {
       if (isPgUniqueViolation(err)) {
         const existing = await this.crimeRepo.findOne({
-          where: { article: ILike(escapeLikePattern(clean)) },
+          where: { article: ILike(escapeLikePattern(clean)), scope: 'CRIMINAL_CODE' },
         });
         if (existing) {
           cache.push(existing);

@@ -209,8 +209,14 @@ export class ApplicationsResolverService {
     const findExisting = () =>
       crimeRepo.findOne({
         where: [
-          ...variants.map((v) => ({ article: ILike(escapeLikePattern(v)) })),
-          ...variants.map((v) => ({ title: ILike(escapeLikePattern(v)) })),
+          ...variants.map((v) => ({
+            article: ILike(escapeLikePattern(v)),
+            scope: 'APPLICATION' as const,
+          })),
+          ...variants.map((v) => ({
+            title: ILike(escapeLikePattern(v)),
+            scope: 'APPLICATION' as const,
+          })),
         ],
       });
     let cr = await findExisting();
@@ -220,10 +226,11 @@ export class ApplicationsResolverService {
           crimeRepo.create({
             article: cleanArt,
             title: rawTitle?.trim()
-              ? formatTitleCase(normalizeApostrophes(rawTitle).trim())
+              ? formatTitleCase(normalizeApostrophes(cyrillicToLatinNormalized(rawTitle)).trim())
               : cleanArt,
             category: category || null,
             description: description || null,
+            scope: 'APPLICATION',
           }),
         );
       } catch (err) {

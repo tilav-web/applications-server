@@ -1,7 +1,8 @@
 import { Type } from 'class-transformer';
-import { IsEnum, IsInt, IsOptional, IsString, Min } from 'class-validator';
+import { IsEnum, IsIn, IsInt, IsOptional, IsString, Min } from 'class-validator';
 
 import { CrimeGravity } from '../../../../common/enums/crime-gravity.enum';
+import type { CrimeScope } from '../crime.entity';
 
 export class CreateCrimeDto {
   @IsOptional()
@@ -32,4 +33,8 @@ export class CreateCrimeDto {
   @IsInt()
   @Min(0)
   sort_order?: number;
+
+  @IsOptional()
+  @IsIn(['APPLICATION', 'CRIMINAL_CODE'])
+  scope?: CrimeScope;
 }
