@@ -103,6 +103,7 @@ function createMockRepo<T>(rows: T[] = []) {
       leftJoinAndSelect: jest.fn().mockReturnThis(),
       where: jest.fn().mockReturnThis(),
       andWhere: jest.fn().mockReturnThis(),
+      getOne: jest.fn().mockResolvedValue(null),
       getMany: jest.fn().mockResolvedValue([]),
       getRawOne: jest.fn().mockResolvedValue({ maxSeq: 1 }),
     })),
@@ -338,7 +339,7 @@ describe('ApplicationsImportService & ApplicationsImportTemplateService', () => 
     const first = preview.rows[0];
     expect(first.status).toBe('READY');
     expect(first.districtName).toBe('Qarshi sh.');
-    expect(first.citizenFullName).toBe("Karimov Sardor Olim o'g'li");
+    expect(first.citizenFullName).toBe('Каримов Сардор Олим ўғли');
     expect(first.transfersCount).toBe(2); // 1 asosiy + 1 qo'shimcha
     expect(first.totalAmount).toBe(3000000);
     expect(first.suspectCluesCount).toBe(1);
@@ -424,7 +425,7 @@ describe('ApplicationsImportService & ApplicationsImportTemplateService', () => 
     const wb = await templateService.generateTemplateWorkbook();
     const appWs = wb.getWorksheet(SHEET_NAMES.APPLICATIONS)!;
 
-    // 3-qator: Tayyor (yangi) ariza (Krillda F.I.SH, fabula va izoh -> Lotinga o'girilib saqlanishi shart)
+    // 3-qator: Tayyor (yangi) ariza (Master tuman Lotinga bog'lanadi, F.I.SH, fabula va izoh asl Krill alifbosida saqlanadi)
     const r3 = appWs.getRow(3);
     r3.getCell(findColIdx(appWs, 'link_code')).value = 'A1';
     r3.getCell(findColIdx(appWs, 'application_number')).value = 'M0110224/2026-70001';
@@ -473,10 +474,10 @@ describe('ApplicationsImportService & ApplicationsImportTemplateService', () => 
     expect(commitRes.createdCount).toBe(1);
     expect(commitRes.failedCount).toBe(1);
     expect(commitRes.createdApplications[0].application_number).toBe('M0110224/2026-70001');
-    expect(commitRes.createdApplications[0].citizen_name).toBe("Rahimov Dilshod G'ani o'g'li");
+    expect(commitRes.createdApplications[0].citizen_name).toBe('Раҳимов Дилшод Ғани ўғли');
     const savedAppPayload = txAppRepo.create.mock.calls[0][0];
-    expect(savedAppPayload.description).toBe("Fuqaroni kartasidan pul o'g'irlangan");
-    expect(savedAppPayload.officer_notes).toBe("Qo'shimcha izoh matni");
+    expect(savedAppPayload.description).toBe('Фуқарони картасидан пул ўғирланган');
+    expect(savedAppPayload.officer_notes).toBe('Қўшимча изоҳ матни');
     expect(savedAppPayload.application_number).toBe('M0110224/2026-70001');
     expect(txDamageRepo.save).toHaveBeenCalledTimes(1);
     const savedDamages = txDamageRepo.save.mock.calls[0][0] as unknown as Array<
@@ -484,7 +485,7 @@ describe('ApplicationsImportService & ApplicationsImportTemplateService', () => 
     >;
     expect(savedDamages).toHaveLength(2);
     expect(savedDamages[0].organization_name).toBe('Uzum Nasiya');
-    expect(savedDamages[0].description).toBe('Ayfon 15 Pro');
+    expect(savedDamages[0].description).toBe('Айфон 15 Про');
     expect(savedDamages[1].amount).toBe(20000000);
     expect(intelligenceSync.syncApplicationById).toHaveBeenCalledTimes(1);
     expect(slaQueueService.scheduleForApplication).toHaveBeenCalledTimes(1);

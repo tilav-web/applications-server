@@ -15,6 +15,11 @@ import { TransferDestinationType } from '../../common/enums/transfer-destination
 import { TransferStatus } from '../../common/enums/transfer-status.enum';
 import type { JwtAccessPayload } from '../../common/types/jwt-payload.interface';
 import { isDistrictScopedRole } from '../../common/utils/district-scope.util';
+import {
+  buildDualScriptLikeParam,
+  normalizeForDualScriptSearch,
+  sqlDualScriptLike,
+} from '../../common/utils/dual-script-search.util';
 import { formatTitleCase, formatUzbekName } from '../../common/utils/name-formatter.util';
 import {
   escapeLikePattern,
@@ -315,6 +320,8 @@ export class IntelligenceService {
       .replace(/^@+/, '')
       .trim();
     const ilikeQ = `%${escapeLikePattern(q)}%`;
+    const hasDualQ = normalizeForDualScriptSearch(q).length > 0;
+    const dualQ = buildDualScriptLikeParam(q);
     const digitsQ = `%${escapeLikePattern(digits)}%`;
     const handleQ = `%${escapeLikePattern(handleClean.toLowerCase())}%`;
     const perCategoryLimit = Math.min(Math.max(Number(limit) || 25, 10), 50);
@@ -330,9 +337,10 @@ export class IntelligenceService {
           OR c.passport ILIKE :ilikeQ
           OR c.pinfl ILIKE :ilikeQ
           OR c.address ILIKE :ilikeQ
+          ${hasDualQ ? `OR ${sqlDualScriptLike('c.full_name', 'dualQ')} OR ${sqlDualScriptLike('c.address', 'dualQ')}` : ''}
           ${digits.length >= 3 ? 'OR c.phone_number ILIKE :digitsQ OR c.pinfl ILIKE :digitsQ' : ''}
         )`,
-        { ilikeQ, digitsQ },
+        { ilikeQ, dualQ, digitsQ },
       )
       .orderBy('c.created_at', 'DESC')
       .take(perCategoryLimit);
@@ -347,9 +355,10 @@ export class IntelligenceService {
           card.card_number ILIKE :ilikeQ
           OR card.masked_number ILIKE :ilikeQ
           OR card.full_name ILIKE :ilikeQ
+          ${hasDualQ ? `OR ${sqlDualScriptLike('card.full_name', 'dualQ')}` : ''}
           ${digits.length >= 3 ? 'OR card.card_number ILIKE :digitsQ OR card.masked_number ILIKE :digitsQ' : ''}
         )`,
-        { ilikeQ, digitsQ },
+        { ilikeQ, dualQ, digitsQ },
       )
       .orderBy('card.created_at', 'DESC')
       .take(perCategoryLimit);
@@ -364,9 +373,10 @@ export class IntelligenceService {
           OR p.formatted_number ILIKE :ilikeQ
           OR p.label ILIKE :ilikeQ
           OR p.operator ILIKE :ilikeQ
+          ${hasDualQ ? `OR ${sqlDualScriptLike('p.label', 'dualQ')} OR ${sqlDualScriptLike('p.operator', 'dualQ')}` : ''}
           ${digits.length >= 3 ? 'OR p.phone_number ILIKE :digitsQ' : ''}
         )`,
-        { ilikeQ, digitsQ },
+        { ilikeQ, dualQ, digitsQ },
       )
       .orderBy('p.created_at', 'DESC')
       .take(perCategoryLimit);
@@ -381,8 +391,9 @@ export class IntelligenceService {
           OR d.normalized_value ILIKE :handleQ
           OR d.type_label ILIKE :ilikeQ
           OR d.notes ILIKE :ilikeQ
+          ${hasDualQ ? `OR ${sqlDualScriptLike('d.type_label', 'dualQ')} OR ${sqlDualScriptLike('d.notes', 'dualQ')}` : ''}
         )`,
-        { ilikeQ, handleQ },
+        { ilikeQ, dualQ, handleQ },
       )
       .orderBy('d.created_at', 'DESC')
       .take(perCategoryLimit);
@@ -400,8 +411,9 @@ export class IntelligenceService {
           a.application_number ILIKE :ilikeQ
           OR a.description ILIKE :ilikeQ
           OR a.officer_notes ILIKE :ilikeQ
+          ${hasDualQ ? `OR ${sqlDualScriptLike('a.application_number', 'dualQ')} OR ${sqlDualScriptLike('a.description', 'dualQ')} OR ${sqlDualScriptLike('a.officer_notes', 'dualQ')}` : ''}
         )`,
-        { ilikeQ },
+        { ilikeQ, dualQ },
       )
       .orderBy('a.created_at', 'DESC')
       .take(perCategoryLimit);
@@ -2421,15 +2433,23 @@ export class IntelligenceService {
         .split(/\s+/)
         .filter((w) => w.length >= 3);
       if (parts.length >= 2) {
-        const candidateCitizens = await this.citizenRepo
-          .createQueryBuilder('c')
-          .leftJoinAndSelect('c.district', 'district')
-          .where('c.full_name ILIKE :p0 AND c.full_name ILIKE :p1', {
-            p0: `%${parts[0]}%`,
-            p1: `%${parts[1]}%`,
-          })
-          .take(10)
-          .getMany();
+        const p0Norm = normalizeForDualScriptSearch(parts[0]);
+        const p1Norm = normalizeForDualScriptSearch(parts[1]);
+        const candidateCitizens =
+          p0Norm && p1Norm
+            ? await this.citizenRepo
+                .createQueryBuilder('c')
+                .leftJoinAndSelect('c.district', 'district')
+                .where(
+                  `(${sqlDualScriptLike('c.full_name', 'p0Dual')} AND ${sqlDualScriptLike('c.full_name', 'p1Dual')})`,
+                  {
+                    p0Dual: buildDualScriptLikeParam(parts[0]),
+                    p1Dual: buildDualScriptLikeParam(parts[1]),
+                  },
+                )
+                .take(10)
+                .getMany()
+            : [];
 
         for (const cand of candidateCitizens) {
           probableMatches.push({
@@ -4555,14 +4575,20 @@ export class IntelligenceService {
         .split(/\s+/)
         .filter((w) => w.length >= 3);
       if (parts.length < 2) continue;
+      const p0Norm = normalizeForDualScriptSearch(parts[0]);
+      const p1Norm = normalizeForDualScriptSearch(parts[1]);
+      if (!p0Norm || !p1Norm) continue;
 
       const candidateCitizens = await this.citizenRepo
         .createQueryBuilder('c')
         .leftJoinAndSelect('c.district', 'district')
-        .where('c.full_name ILIKE :p0 AND c.full_name ILIKE :p1', {
-          p0: `%${parts[0]}%`,
-          p1: `%${parts[1]}%`,
-        })
+        .where(
+          `(${sqlDualScriptLike('c.full_name', 'p0Dual')} AND ${sqlDualScriptLike('c.full_name', 'p1Dual')})`,
+          {
+            p0Dual: buildDualScriptLikeParam(parts[0]),
+            p1Dual: buildDualScriptLikeParam(parts[1]),
+          },
+        )
         .take(5)
         .getMany();
 

@@ -4,6 +4,7 @@ import { type EntityManager, ILike, Repository } from 'typeorm';
 
 import { TransferCustomFieldType } from '../../common/enums/transfer-custom-field-type.enum';
 import { TransferDestinationType } from '../../common/enums/transfer-destination-type.enum';
+import { normalizeForDualScriptSearch } from '../../common/utils/dual-script-search.util';
 import { formatTitleCase, formatUzbekName } from '../../common/utils/name-formatter.util';
 import {
   escapeLikePattern,
@@ -16,6 +17,7 @@ import {
   normalizePinfl,
   normalizeUzPhone,
 } from '../../common/utils/normalization.util';
+import { cyrillicToLatinNormalized } from '../../common/utils/uzbek-latin.util';
 import { DigitalIdentifierEntity } from '../intelligence/entities/digital-identifier.entity';
 import {
   getIdentifierTypeLabel,
@@ -79,7 +81,7 @@ export class ApplicationsResolverService {
     districtRepo: Repository<District>,
     rawName?: string | null,
   ): Promise<string | null> {
-    const clean = rawName ? normalizeApostrophes(rawName).trim() : '';
+    const clean = rawName ? normalizeApostrophes(cyrillicToLatinNormalized(rawName)).trim() : '';
     if (!clean) return null;
     const variants = getApostropheVariants(clean);
     const existing = await districtRepo.findOne({
@@ -93,7 +95,9 @@ export class ApplicationsResolverService {
     districtId: string,
     rawName?: string | null,
   ): Promise<string | null> {
-    const clean = rawName ? formatTitleCase(normalizeApostrophes(rawName).trim()) : '';
+    const clean = rawName
+      ? formatTitleCase(normalizeApostrophes(cyrillicToLatinNormalized(rawName)).trim())
+      : '';
     if (!clean) return null;
     const variants = getApostropheVariants(clean);
     const findExisting = () =>
@@ -126,7 +130,9 @@ export class ApplicationsResolverService {
     rawName?: string | null,
     mfo?: string | null,
   ): Promise<string | null> {
-    const clean = rawName ? formatTitleCase(normalizeApostrophes(rawName).trim()) : '';
+    const clean = rawName
+      ? formatTitleCase(normalizeApostrophes(cyrillicToLatinNormalized(rawName)).trim())
+      : '';
     if (!clean) return null;
     const variants = getApostropheVariants(clean);
     const findExisting = () =>
@@ -153,7 +159,9 @@ export class ApplicationsResolverService {
     paymentProviderRepo: Repository<PaymentProvider>,
     rawName?: string | null,
   ): Promise<string | null> {
-    const clean = rawName ? formatTitleCase(normalizeApostrophes(rawName).trim()) : '';
+    const clean = rawName
+      ? formatTitleCase(normalizeApostrophes(cyrillicToLatinNormalized(rawName)).trim())
+      : '';
     if (!clean) return null;
     const code = clean
       .toLowerCase()
@@ -193,7 +201,9 @@ export class ApplicationsResolverService {
     category?: string | null,
     description?: string | null,
   ): Promise<string | null> {
-    const cleanArt = rawArticle ? formatTitleCase(normalizeApostrophes(rawArticle).trim()) : '';
+    const cleanArt = rawArticle
+      ? formatTitleCase(normalizeApostrophes(cyrillicToLatinNormalized(rawArticle)).trim())
+      : '';
     if (!cleanArt) return null;
     const variants = getApostropheVariants(cleanArt);
     const findExisting = () =>
@@ -265,8 +275,8 @@ export class ApplicationsResolverService {
       if (cleanPassport && cand.passport && cand.passport !== cleanPassport) continue;
       if (cleanPinfl && cand.pinfl && cand.pinfl !== cleanPinfl) continue;
       if (fullName && cand.full_name) {
-        const n1 = normalizeApostrophes(fullName).toLowerCase().trim();
-        const n2 = normalizeApostrophes(cand.full_name).toLowerCase().trim();
+        const n1 = normalizeForDualScriptSearch(fullName);
+        const n2 = normalizeForDualScriptSearch(cand.full_name);
         if (n1 !== n2) continue;
       }
       return cand;
@@ -761,6 +771,37 @@ export class ApplicationsResolverService {
               pass,
               pinfl,
             );
+          }
+          if (
+            !existingCitizen &&
+            fullName &&
+            fullName.split(/\s+/).length >= 3 &&
+            typeof citizenRepo.createQueryBuilder === 'function'
+          ) {
+            const targetNorm = normalizeForDualScriptSearch(fullName);
+            if (targetNorm) {
+              const byNameQb = citizenRepo
+                .createQueryBuilder('c')
+                .where('uz_search_norm(c.full_name) = :targetNorm', { targetNorm });
+              if (cData.birth_date) {
+                byNameQb.andWhere('(c.birth_date = :bDate OR c.birth_date IS NULL)', {
+                  bDate: cData.birth_date,
+                });
+              }
+              if (citDistrictId) {
+                byNameQb.andWhere('(c.district_id = :dId OR c.district_id IS NULL)', {
+                  dId: citDistrictId,
+                });
+              }
+              const matchedByName = await byNameQb.getOne();
+              if (
+                matchedByName &&
+                (!pass || !matchedByName.passport || matchedByName.passport === pass) &&
+                (!pinfl || !matchedByName.pinfl || matchedByName.pinfl === pinfl)
+              ) {
+                existingCitizen = matchedByName;
+              }
+            }
           }
 
           if (existingCitizen) {

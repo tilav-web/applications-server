@@ -77,7 +77,7 @@ describe('criminal-cases.utils & investigator normalizer', () => {
     expect(insights.crimeMethodCode).toBe('1');
     expect(insights.appealChannel).toBe('112');
     expect(insights.appealNumberRaw).toBe('E№-37390');
-    expect(insights.victimFullName).toBe('Sattorova Soxiba Pirnazarovna');
+    expect(insights.victimFullName).toBe('Сатторова Сохиба Пирназаровна');
     expect(insights.victimBirthDate).toBe('1981-06-26');
     expect(insights.phoneNumbers).toEqual(['998901234567']);
     expect(insights.cards).toEqual([

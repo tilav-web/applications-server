@@ -24,17 +24,19 @@ import { Role } from '../../../common/enums/role.enum';
 import { TransferDestinationType } from '../../../common/enums/transfer-destination-type.enum';
 import type { JwtAccessPayload } from '../../../common/types/jwt-payload.interface';
 import { getAllowedDistrictIds } from '../../../common/utils/district-scope.util';
+import {
+  normalizeForDualScriptSearch,
+  sqlDualScriptEquals,
+} from '../../../common/utils/dual-script-search.util';
 import { DESTINATION_TYPE_LABELS } from '../../../common/utils/excel-style.util';
 import { formatUzbekName } from '../../../common/utils/name-formatter.util';
 import {
   isPgUniqueViolation,
-  normalizeApostrophes,
   normalizeCardNumber,
   normalizePassport,
   normalizePinfl,
   normalizeUzPhone,
 } from '../../../common/utils/normalization.util';
-import { cyrillicToLatinNormalized } from '../../../common/utils/uzbek-latin.util';
 import type { ImportProgressCallback } from '../../import-jobs/import-job.types';
 import { IntelligenceSyncService } from '../../intelligence/intelligence-sync.service';
 import { SlaQueueService } from '../../notifications/sla-queue.service';
@@ -631,13 +633,10 @@ export class ApplicationsImportService {
   }
 
   private toLatinText(raw: string | null): string | null {
+    // Operatsion matnlar (fabula, izoh, manzil va b.) asl alifbosida saqlanadi (dual-script search DB funksiyasi orqali ishlaydi).
     if (!raw) return null;
     const trimmed = raw.trim();
-    if (!trimmed) return null;
-    if (/^https?:\/\//i.test(trimmed) || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)) {
-      return trimmed;
-    }
-    return cyrillicToLatinNormalized(trimmed);
+    return trimmed || null;
   }
 
   private splitUzbekFullName(raw: string): {
@@ -645,11 +644,11 @@ export class ApplicationsImportService {
     firstName: string | null;
     middleName: string | null;
   } {
-    const latin = cyrillicToLatinNormalized(raw).replace(/\s+/g, ' ').trim();
-    if (!latin) {
+    const cleaned = raw.replace(/\s+/g, ' ').trim();
+    if (!cleaned) {
       return { lastName: null, firstName: null, middleName: null };
     }
-    const parts = latin.split(' ').filter(Boolean);
+    const parts = cleaned.split(' ').filter(Boolean);
     if (parts.length === 1) {
       return { lastName: formatUzbekName(parts[0]), firstName: null, middleName: null };
     }
@@ -1272,15 +1271,9 @@ export class ApplicationsImportService {
         const rawLastName = this.extractText(getCellVal('citizen_last_name'));
         const rawFirstName = this.extractText(getCellVal('citizen_first_name'));
         const rawMiddleName = this.extractText(getCellVal('citizen_middle_name'));
-        citizenLastName = rawLastName
-          ? formatUzbekName(cyrillicToLatinNormalized(rawLastName))
-          : null;
-        citizenFirstName = rawFirstName
-          ? formatUzbekName(cyrillicToLatinNormalized(rawFirstName))
-          : null;
-        citizenMiddleName = rawMiddleName
-          ? formatUzbekName(cyrillicToLatinNormalized(rawMiddleName))
-          : null;
+        citizenLastName = rawLastName ? formatUzbekName(rawLastName) : null;
+        citizenFirstName = rawFirstName ? formatUzbekName(rawFirstName) : null;
+        citizenMiddleName = rawMiddleName ? formatUzbekName(rawMiddleName) : null;
         if (!citizenLastName) {
           this.addCellError(
             cellErrors,
@@ -1746,9 +1739,7 @@ export class ApplicationsImportService {
       const rawOfficerNotes = this.toLatinText(this.extractText(getCellVal('officer_notes')));
       const officerNotesParts: string[] = [];
       if (rawEMaterialOfficer) {
-        officerNotesParts.push(
-          `E-material ijrochisi: ${formatUzbekName(cyrillicToLatinNormalized(rawEMaterialOfficer))}`,
-        );
+        officerNotesParts.push(`E-material ijrochisi: ${formatUzbekName(rawEMaterialOfficer)}`);
       }
       if (rawOfficerNotes) {
         officerNotesParts.push(rawOfficerNotes);
@@ -1798,18 +1789,14 @@ export class ApplicationsImportService {
         workPosition,
         victimCardNumber: victimCardParsed.value,
         victimBankId,
-        victimCardFullName: victimCardFullName
-          ? formatUzbekName(cyrillicToLatinNormalized(victimCardFullName))
-          : null,
+        victimCardFullName: victimCardFullName ? formatUzbekName(victimCardFullName) : null,
         transferAmount: amountParsed.value,
         transferCurrency,
         paymentProviderId,
         destinationType,
         receiverCardNumber: receiverCardParsed.value,
         receiverBankId,
-        receiverCardFullName: receiverCardFullName
-          ? formatUzbekName(cyrillicToLatinNormalized(receiverCardFullName))
-          : null,
+        receiverCardFullName: receiverCardFullName ? formatUzbekName(receiverCardFullName) : null,
         destinationLabel,
         transferDate: transferDateParsed.value,
         transferTime: transferTimeParsed.value,
@@ -2006,9 +1993,7 @@ export class ApplicationsImportService {
           destinationType,
           receiverCardNumber: recCard.value,
           receiverBankId,
-          receiverCardFullName: recFullName
-            ? formatUzbekName(cyrillicToLatinNormalized(recFullName))
-            : null,
+          receiverCardFullName: recFullName ? formatUzbekName(recFullName) : null,
           destinationLabel,
           transferDate: tDate.value,
           transferTime: tTime.value,
@@ -2895,14 +2880,38 @@ export class ApplicationsImportService {
         const sameOrEmptyName =
           !rowFullName ||
           !byPhone.full_name ||
-          normalizeApostrophes(rowFullName).toLowerCase() ===
-            normalizeApostrophes(byPhone.full_name).toLowerCase();
+          normalizeForDualScriptSearch(rowFullName) ===
+            normalizeForDualScriptSearch(byPhone.full_name);
         const noPassportConflict =
           !row.citizenPassport || !byPhone.passport || byPhone.passport === row.citizenPassport;
         const noPinflConflict =
           !row.citizenPinfl || !byPhone.pinfl || byPhone.pinfl === row.citizenPinfl;
         if (sameOrEmptyName && noPassportConflict && noPinflConflict) {
           existing = byPhone;
+        }
+      }
+    }
+    if (!existing && rowFullName) {
+      const normName = normalizeForDualScriptSearch(rowFullName);
+      if (normName.split(' ').filter(Boolean).length >= 3) {
+        const byExactName = await citizenRepo
+          .createQueryBuilder('c')
+          .where(sqlDualScriptEquals('c.full_name', 'normName'), { normName })
+          .getOne();
+        if (byExactName) {
+          const noPassportConflict =
+            !row.citizenPassport ||
+            !byExactName.passport ||
+            byExactName.passport === row.citizenPassport;
+          const noPinflConflict =
+            !row.citizenPinfl || !byExactName.pinfl || byExactName.pinfl === row.citizenPinfl;
+          const noPhoneConflict =
+            !row.citizenPhone ||
+            !byExactName.phone_number ||
+            byExactName.phone_number === row.citizenPhone;
+          if (noPassportConflict && noPinflConflict && noPhoneConflict) {
+            existing = byExactName;
+          }
         }
       }
     }

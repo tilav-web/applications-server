@@ -13,7 +13,9 @@ import type { PaginatedResult } from '../../../../common/interfaces/pagination.i
 import {
   escapeLikePattern,
   isPgUniqueViolation,
+  normalizeApostrophes,
 } from '../../../../common/utils/normalization.util';
+import { cyrillicToLatinNormalized } from '../../../../common/utils/uzbek-latin.util';
 import type { CreatePaymentProviderDto } from './dto/create-payment-provider.dto';
 import type { UpdatePaymentProviderDto } from './dto/update-payment-provider.dto';
 import { PaymentProvider } from './payment_provider.entity';
@@ -87,7 +89,9 @@ export class PaymentProvidersService implements OnModuleInit {
   }
 
   async create(dto: CreatePaymentProviderDto): Promise<PaymentProvider> {
-    const cleanName = dto.name?.trim().replace(/\s+/g, ' ') || '';
+    const cleanName = dto.name
+      ? normalizeApostrophes(cyrillicToLatinNormalized(dto.name)).trim().replace(/\s+/g, ' ')
+      : '';
     if (!cleanName) throw new BadRequestException("To'lov provayderi nomi kiritilishi shart");
     const effectiveCode =
       dto.code?.trim().toLowerCase() || cleanName.toLowerCase().replace(/\s+/g, '_').slice(0, 50);
@@ -124,7 +128,8 @@ export class PaymentProvidersService implements OnModuleInit {
 
     let where: FindOptionsWhere<PaymentProvider> | FindOptionsWhere<PaymentProvider>[] = {};
     if (search?.trim()) {
-      const q = `%${escapeLikePattern(search.trim())}%`;
+      const latinSearch = normalizeApostrophes(cyrillicToLatinNormalized(search.trim()));
+      const q = `%${escapeLikePattern(latinSearch)}%`;
       where = [{ name: ILike(q) }, { code: ILike(q) }];
     }
 

@@ -6,6 +6,7 @@ import type { Repository } from 'typeorm';
 
 import { Role } from '../../common/enums/role.enum';
 import type { JwtAccessPayload } from '../../common/types/jwt-payload.interface';
+import { normalizeForDualScriptSearch } from '../../common/utils/dual-script-search.util';
 import type { Citizen } from '../applications/citizens/citizen.entity';
 import type { Crime } from '../applications/crimes/crime.entity';
 import type { CrimeMethod } from '../applications/crimes/methods/crime-method.entity';
@@ -369,6 +370,35 @@ describe('DetectedCrimesImportService (1-Shakl / tahliliy_hisobot & Bulk JI Upda
             (where.phone_number && c.phone_number === where.phone_number),
         );
         return Promise.resolve(found || null);
+      }),
+      createQueryBuilder: jest.fn(() => {
+        let params: Record<string, string> = {};
+        const qb = {
+          where: jest.fn((_sql: string, p?: Record<string, string>) => {
+            if (p) params = { ...params, ...p };
+            return qb;
+          }),
+          andWhere: jest.fn((_sql: string, p?: Record<string, string>) => {
+            if (p) params = { ...params, ...p };
+            return qb;
+          }),
+          getOne: jest.fn(() => {
+            const found = storedCitizens.find((c) => {
+              if (
+                params.normName &&
+                normalizeForDualScriptSearch(c.full_name || '') !== params.normName
+              ) {
+                return false;
+              }
+              if (params.birthDate && String(c.birth_date || '') !== params.birthDate) {
+                return false;
+              }
+              return Boolean(params.normName);
+            });
+            return Promise.resolve(found || null);
+          }),
+        };
+        return qb;
       }),
       create: jest.fn((d: Partial<Citizen>) => ({ ...d }) as Citizen),
       save: jest.fn((c: Citizen) => {

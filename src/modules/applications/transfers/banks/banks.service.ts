@@ -15,7 +15,9 @@ import {
   escapeLikePattern,
   getApostropheVariants,
   isPgUniqueViolation,
+  normalizeApostrophes,
 } from '../../../../common/utils/normalization.util';
+import { cyrillicToLatinNormalized } from '../../../../common/utils/uzbek-latin.util';
 import { Bank } from './bank.entity';
 import type { CreateBankDto } from './dto/create-bank.dto';
 import type { UpdateBankDto } from './dto/update-bank.dto';
@@ -105,7 +107,9 @@ export class BanksService implements OnModuleInit {
   }
 
   async create(dto: CreateBankDto): Promise<Bank> {
-    const cleanName = dto.name ? formatTitleCase(dto.name.trim()) : '';
+    const cleanName = dto.name
+      ? formatTitleCase(normalizeApostrophes(cyrillicToLatinNormalized(dto.name)).trim())
+      : '';
     const cleanMfo = dto.mfo?.trim() || null;
     if (!cleanName) throw new BadRequestException('Bank nomi kiritilishi shart');
 
@@ -145,7 +149,8 @@ export class BanksService implements OnModuleInit {
 
     let where: FindOptionsWhere<Bank> | FindOptionsWhere<Bank>[] = {};
     if (search?.trim()) {
-      const q = `%${escapeLikePattern(search.trim())}%`;
+      const latinSearch = normalizeApostrophes(cyrillicToLatinNormalized(search.trim()));
+      const q = `%${escapeLikePattern(latinSearch)}%`;
       where = [{ name: ILike(q) }, { code: ILike(q) }, { mfo: ILike(q) }];
     }
 
@@ -191,7 +196,9 @@ export class BanksService implements OnModuleInit {
     }
     const updatedData: Partial<Bank> = { ...dto };
     if (dto.name !== undefined) {
-      const nextName = dto.name ? formatTitleCase(dto.name.trim()) : '';
+      const nextName = dto.name
+        ? formatTitleCase(normalizeApostrophes(cyrillicToLatinNormalized(dto.name)).trim())
+        : '';
       if (!nextName) throw new BadRequestException("Bank nomi bo'sh bo'lishi mumkin emas");
       const existing = await this.bankRepo.findOne({
         where: { name: ILike(escapeLikePattern(nextName)) },

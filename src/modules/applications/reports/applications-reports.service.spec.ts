@@ -274,6 +274,7 @@ describe('ApplicationsReportsService', () => {
       expect(res.limit).toBe(500);
       expect(qb.andWhere).toHaveBeenCalledWith(expect.stringContaining('ILIKE :s'), {
         s: '%100\\%\\_test%',
+        sNorm: '%100\\%\\_test%',
       });
       expect(res.items[0].loss_amount).toBe(1_500_000);
       expect(res.items[0].card_numbers).toBe('8600111122223333, 9860444455556666');

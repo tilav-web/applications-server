@@ -13,6 +13,11 @@ import { Role } from '../../../common/enums/role.enum';
 import type { PaginatedResult } from '../../../common/interfaces/pagination.interface';
 import type { JwtAccessPayload } from '../../../common/types/jwt-payload.interface';
 import { getAllowedDistrictIds } from '../../../common/utils/district-scope.util';
+import {
+  buildDualScriptLikeParam,
+  normalizeForDualScriptSearch,
+  sqlDualScriptLike,
+} from '../../../common/utils/dual-script-search.util';
 import { formatUzbekName } from '../../../common/utils/name-formatter.util';
 import {
   escapeLikePattern,
@@ -80,13 +85,48 @@ export class CitizensService {
         return byPinfl;
       }
       if (cleanPhone && cleanPhone.length >= 7 && formattedFullName) {
-        const existing = await this.citizenRepo.findOne({
+        const targetNorm = normalizeForDualScriptSearch(formattedFullName);
+        const samePhone =
+          typeof this.citizenRepo.find === 'function'
+            ? await this.citizenRepo.find({ where: { phone_number: cleanPhone } })
+            : [];
+        const matched = samePhone.find(
+          (c) => c.full_name && normalizeForDualScriptSearch(c.full_name) === targetNorm,
+        );
+        if (matched) return matched;
+        const exact = await this.citizenRepo.findOne({
           where: {
             phone_number: cleanPhone,
             full_name: formattedFullName,
           },
         });
-        if (existing) return existing;
+        if (exact) return exact;
+      }
+      if (formattedFullName && formattedFullName.split(/\s+/).length >= 3) {
+        const targetNorm = normalizeForDualScriptSearch(formattedFullName);
+        if (targetNorm && typeof this.citizenRepo.createQueryBuilder === 'function') {
+          const byNameQb = this.citizenRepo
+            .createQueryBuilder('c')
+            .where('uz_search_norm(c.full_name) = :targetNorm', { targetNorm });
+          if (dto.birth_date) {
+            byNameQb.andWhere('(c.birth_date = :bDate OR c.birth_date IS NULL)', {
+              bDate: dto.birth_date,
+            });
+          }
+          if (dto.district_id) {
+            byNameQb.andWhere('(c.district_id = :dId OR c.district_id IS NULL)', {
+              dId: dto.district_id,
+            });
+          }
+          const byName = await byNameQb.getOne();
+          if (
+            byName &&
+            (!cleanPassport || !byName.passport || byName.passport === cleanPassport) &&
+            (!cleanPinfl || !byName.pinfl || byName.pinfl === cleanPinfl)
+          ) {
+            return byName;
+          }
+        }
       }
       return null;
     };
@@ -142,31 +182,48 @@ export class CitizensService {
 
     if (search?.trim()) {
       const q = `%${escapeLikePattern(search.trim())}%`;
+      const qNorm = buildDualScriptLikeParam(search.trim());
       qb.andWhere(
-        '(citizen.full_name ILIKE :q OR citizen.passport ILIKE :q OR citizen.pinfl ILIKE :q OR citizen.phone_number ILIKE :q)',
-        { q },
+        `(citizen.full_name ILIKE :q OR ${sqlDualScriptLike('citizen.full_name', 'qNorm')} OR citizen.passport ILIKE :q OR citizen.pinfl ILIKE :q OR citizen.phone_number ILIKE :q)`,
+        { q, qNorm },
       );
     }
 
     if (filters?.fullName?.trim()) {
-      qb.andWhere('citizen.full_name ILIKE :fullName', {
-        fullName: `%${escapeLikePattern(filters.fullName.trim())}%`,
-      });
+      qb.andWhere(
+        `(citizen.full_name ILIKE :fullName OR ${sqlDualScriptLike('citizen.full_name', 'fullNameNorm')})`,
+        {
+          fullName: `%${escapeLikePattern(filters.fullName.trim())}%`,
+          fullNameNorm: buildDualScriptLikeParam(filters.fullName.trim()),
+        },
+      );
     }
     if (filters?.firstName?.trim()) {
-      qb.andWhere('citizen.full_name ILIKE :firstName', {
-        firstName: `%${escapeLikePattern(filters.firstName.trim())}%`,
-      });
+      qb.andWhere(
+        `(citizen.full_name ILIKE :firstName OR ${sqlDualScriptLike('citizen.full_name', 'firstNameNorm')})`,
+        {
+          firstName: `%${escapeLikePattern(filters.firstName.trim())}%`,
+          firstNameNorm: buildDualScriptLikeParam(filters.firstName.trim()),
+        },
+      );
     }
     if (filters?.lastName?.trim()) {
-      qb.andWhere('citizen.full_name ILIKE :lastName', {
-        lastName: `%${escapeLikePattern(filters.lastName.trim())}%`,
-      });
+      qb.andWhere(
+        `(citizen.full_name ILIKE :lastName OR ${sqlDualScriptLike('citizen.full_name', 'lastNameNorm')})`,
+        {
+          lastName: `%${escapeLikePattern(filters.lastName.trim())}%`,
+          lastNameNorm: buildDualScriptLikeParam(filters.lastName.trim()),
+        },
+      );
     }
     if (filters?.middleName?.trim()) {
-      qb.andWhere('citizen.full_name ILIKE :middleName', {
-        middleName: `%${escapeLikePattern(filters.middleName.trim())}%`,
-      });
+      qb.andWhere(
+        `(citizen.full_name ILIKE :middleName OR ${sqlDualScriptLike('citizen.full_name', 'middleNameNorm')})`,
+        {
+          middleName: `%${escapeLikePattern(filters.middleName.trim())}%`,
+          middleNameNorm: buildDualScriptLikeParam(filters.middleName.trim()),
+        },
+      );
     }
     if (filters?.passport?.trim()) {
       qb.andWhere('citizen.passport ILIKE :passport', {

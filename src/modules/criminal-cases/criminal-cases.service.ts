@@ -15,6 +15,11 @@ import {
   getAllowedDistrictIds,
   maskCardNumberForAlert,
 } from '../../common/utils/district-scope.util';
+import {
+  buildDualScriptLikeParam,
+  normalizeForDualScriptSearch,
+  sqlDualScriptLike,
+} from '../../common/utils/dual-script-search.util';
 import { escapeLikePattern, normalizeApostrophes } from '../../common/utils/normalization.util';
 import { cyrillicToLatinNormalized } from '../../common/utils/uzbek-latin.util';
 import { Application } from '../applications/application.entity';
@@ -281,19 +286,22 @@ export class CriminalCasesService {
       const digitsOnly = rawSearch.replace(/\D/g, '');
       const rawLike = `%${escapeLikePattern(rawSearch)}%`;
       const latinLike = `%${escapeLikePattern(latinSearch)}%`;
+      const normLike = buildDualScriptLikeParam(rawSearch);
 
       const clauses = [
         'cc.case_number ILIKE :rawLike',
+        sqlDualScriptLike('cc.case_number', 'normLike'),
         'cc.external_stat_id ILIKE :rawLike',
         'cc.fabula ILIKE :rawLike',
+        sqlDualScriptLike('cc.fabula', 'normLike'),
         'cc.fabula_search_latin ILIKE :latinLike',
-        'cc.victim_full_name ILIKE :latinLike',
+        sqlDualScriptLike('cc.victim_full_name', 'normLike'),
         'cc.appeal_number_raw ILIKE :rawLike',
         'CAST(cc.previous_case_numbers AS text) ILIKE :rawLike',
-        'investigator.full_name ILIKE :latinLike',
-        'organ.name ILIKE :latinLike',
+        sqlDualScriptLike('investigator.full_name', 'normLike'),
+        sqlDualScriptLike('organ.name', 'normLike'),
       ];
-      const params: Record<string, string> = { rawLike, latinLike };
+      const params: Record<string, string> = { rawLike, latinLike, normLike };
       if (digitsOnly.length >= 4) {
         clauses.push('CAST(cc.extracted_card_numbers AS text) ILIKE :digitsLike');
         clauses.push('CAST(cc.extracted_phone_numbers AS text) ILIKE :digitsLike');
@@ -1036,9 +1044,7 @@ export class CriminalCasesService {
     qb.orderBy('app.date', 'DESC', 'NULLS LAST').take(300);
     const candidates = await qb.getMany();
 
-    const fabulaLatinLower = (
-      cc.fabula_search_latin || normalizeApostrophes(cyrillicToLatinNormalized(cc.fabula || ''))
-    ).toLowerCase();
+    const fabulaSearchNorm = normalizeForDualScriptSearch(cc.fabula || cc.fabula_search_latin);
     const refDate = cc.committed_at || cc.initiated_at || cc.registered_at;
 
     const scored: SuggestedApplicationItem[] = [];
@@ -1069,17 +1075,15 @@ export class CriminalCasesService {
         }
       }
 
-      // 2. Jabrlanuvchi F.I.O (Kirill <-> Lotin) mosligi
-      if (app.citizen?.full_name && fabulaLatinLower) {
-        const fullLatin = normalizeApostrophes(cyrillicToLatinNormalized(app.citizen.full_name))
-          .trim()
-          .toLowerCase();
-        const tokens = fullLatin.split(/\s+/).filter((t) => t.length >= 3);
+      // 2. Jabrlanuvchi F.I.O (Kirill <-> Lotin + X<->H) mosligi
+      if (app.citizen?.full_name && fabulaSearchNorm) {
+        const fullNorm = normalizeForDualScriptSearch(app.citizen.full_name);
+        const tokens = fullNorm.split(/\s+/).filter((t) => t.length >= 3);
         const surname = tokens[0] || '';
         const givenName = tokens[1] || '';
 
-        const hasSurname = surname.length >= 4 && fabulaLatinLower.includes(surname);
-        const hasGiven = givenName.length >= 3 && fabulaLatinLower.includes(givenName);
+        const hasSurname = surname.length >= 4 && fabulaSearchNorm.includes(surname);
+        const hasGiven = givenName.length >= 3 && fabulaSearchNorm.includes(givenName);
 
         if (hasSurname && hasGiven) {
           score += 65;
@@ -1157,16 +1161,18 @@ export class CriminalCasesService {
       const digits = trimmed.replace(/\D/g, '');
       const rawLike = `%${escapeLikePattern(trimmed)}%`;
       const latinLike = `%${escapeLikePattern(latin)}%`;
+      const normLike = buildDualScriptLikeParam(trimmed);
 
       const clauses = [
         'app.application_number ILIKE :rawLike',
+        sqlDualScriptLike('app.application_number', 'normLike'),
         'app.description ILIKE :rawLike',
-        'app.description ILIKE :latinLike',
+        sqlDualScriptLike('app.description', 'normLike'),
         'citizen.full_name ILIKE :rawLike',
-        'citizen.full_name ILIKE :latinLike',
+        sqlDualScriptLike('citizen.full_name', 'normLike'),
         'citizen.phone_number ILIKE :rawLike',
       ];
-      const params: Record<string, string> = { rawLike, latinLike };
+      const params: Record<string, string> = { rawLike, latinLike, normLike };
       if (digits.length >= 4) {
         clauses.push(
           'card.card_number ILIKE :digitsLike',

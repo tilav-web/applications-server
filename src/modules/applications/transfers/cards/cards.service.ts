@@ -15,6 +15,10 @@ import { Role } from '../../../../common/enums/role.enum';
 import type { PaginatedResult } from '../../../../common/interfaces/pagination.interface';
 import type { JwtAccessPayload } from '../../../../common/types/jwt-payload.interface';
 import { getAllowedDistrictIds } from '../../../../common/utils/district-scope.util';
+import {
+  buildDualScriptLikeParam,
+  sqlDualScriptLike,
+} from '../../../../common/utils/dual-script-search.util';
 import { formatUzbekName } from '../../../../common/utils/name-formatter.util';
 import {
   escapeLikePattern,
@@ -316,7 +320,11 @@ export class CardsService {
     }
     if (filters?.ownerName?.trim()) {
       const ownerQ = `%${escapeLikePattern(filters.ownerName.trim())}%`;
-      qb.andWhere('(card.full_name ILIKE :ownerQ OR citizen.full_name ILIKE :ownerQ)', { ownerQ });
+      const ownerNorm = buildDualScriptLikeParam(filters.ownerName.trim());
+      qb.andWhere(
+        `(card.full_name ILIKE :ownerQ OR ${sqlDualScriptLike('card.full_name', 'ownerNorm')} OR citizen.full_name ILIKE :ownerQ OR ${sqlDualScriptLike('citizen.full_name', 'ownerNorm')})`,
+        { ownerQ, ownerNorm },
+      );
     }
     if (filters?.phoneNumber?.trim()) {
       const cleanedPhone = filters.phoneNumber.replace(/\D/g, '') || filters.phoneNumber.trim();
@@ -344,16 +352,17 @@ export class CardsService {
     }
     if (search?.trim()) {
       const q = `%${escapeLikePattern(search.trim())}%`;
+      const qNorm = buildDualScriptLikeParam(search.trim());
       const digits = search.replace(/\D/g, '');
       if (digits.length >= 3) {
         qb.andWhere(
-          '(card.card_number ILIKE :q OR card.masked_number ILIKE :q OR card.full_name ILIKE :q OR card.card_number ILIKE :digitsQ OR citizen.full_name ILIKE :q)',
-          { q, digitsQ: `%${escapeLikePattern(digits)}%` },
+          `(card.card_number ILIKE :q OR card.masked_number ILIKE :q OR card.full_name ILIKE :q OR ${sqlDualScriptLike('card.full_name', 'qNorm')} OR card.card_number ILIKE :digitsQ OR citizen.full_name ILIKE :q OR ${sqlDualScriptLike('citizen.full_name', 'qNorm')})`,
+          { q, qNorm, digitsQ: `%${escapeLikePattern(digits)}%` },
         );
       } else {
         qb.andWhere(
-          '(card.card_number ILIKE :q OR card.masked_number ILIKE :q OR card.full_name ILIKE :q OR citizen.full_name ILIKE :q)',
-          { q },
+          `(card.card_number ILIKE :q OR card.masked_number ILIKE :q OR card.full_name ILIKE :q OR ${sqlDualScriptLike('card.full_name', 'qNorm')} OR citizen.full_name ILIKE :q OR ${sqlDualScriptLike('citizen.full_name', 'qNorm')})`,
+          { q, qNorm },
         );
       }
     }

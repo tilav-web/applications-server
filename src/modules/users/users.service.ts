@@ -11,6 +11,11 @@ import { DataSource, In, Repository } from 'typeorm';
 import { Role } from '../../common/enums/role.enum';
 import type { PaginatedResult } from '../../common/interfaces/pagination.interface';
 import type { JwtAccessPayload } from '../../common/types/jwt-payload.interface';
+import {
+  buildDualScriptLikeParam,
+  normalizeForDualScriptSearch,
+  sqlDualScriptLike,
+} from '../../common/utils/dual-script-search.util';
 import { escapeLikePattern, isPgUniqueViolation } from '../../common/utils/normalization.util';
 import { normalizePagination } from '../../common/utils/pagination.util';
 import { CrimeMethod } from '../applications/crimes/methods/crime-method.entity';
@@ -151,9 +156,18 @@ export class UsersService {
       query.andWhere('auth.role = :role', { role: filters.role.trim() });
     }
     if (filters?.fullName?.trim()) {
-      query.andWhere("CONCAT_WS(' ', user.last_name, user.first_name) ILIKE :fullName", {
-        fullName: `%${escapeLikePattern(filters.fullName.trim())}%`,
-      });
+      const hasDual = normalizeForDualScriptSearch(filters.fullName.trim()).length > 0;
+      query.andWhere(
+        `(CONCAT_WS(' ', user.last_name, user.first_name) ILIKE :fullName${
+          hasDual
+            ? ` OR ${sqlDualScriptLike("CONCAT_WS(' ', user.last_name, user.first_name)", 'fullNameDual')}`
+            : ''
+        })`,
+        {
+          fullName: `%${escapeLikePattern(filters.fullName.trim())}%`,
+          fullNameDual: buildDualScriptLikeParam(filters.fullName.trim()),
+        },
+      );
     }
     if (filters?.username?.trim()) {
       const cleanU = filters.username.trim().replace(/^@/, '');
@@ -188,9 +202,15 @@ export class UsersService {
 
     if (search && search.trim()) {
       const q = `%${escapeLikePattern(search.trim())}%`;
+      const hasDual = normalizeForDualScriptSearch(search.trim()).length > 0;
+      const qDual = buildDualScriptLikeParam(search.trim());
       query.andWhere(
-        '(auth.username ILIKE :q OR user.first_name ILIKE :q OR user.last_name ILIKE :q OR user.phone_number ILIKE :q)',
-        { q },
+        `(auth.username ILIKE :q OR user.first_name ILIKE :q OR user.last_name ILIKE :q OR user.phone_number ILIKE :q${
+          hasDual
+            ? ` OR ${sqlDualScriptLike('user.first_name', 'qDual')} OR ${sqlDualScriptLike('user.last_name', 'qDual')} OR ${sqlDualScriptLike("CONCAT_WS(' ', user.last_name, user.first_name)", 'qDual')}`
+            : ''
+        })`,
+        { q, qDual },
       );
     }
 

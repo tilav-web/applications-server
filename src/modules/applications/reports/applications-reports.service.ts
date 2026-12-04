@@ -5,6 +5,10 @@ import { In, Repository } from 'typeorm';
 
 import type { JwtAccessPayload } from '../../../common/types/jwt-payload.interface';
 import { getAllowedDistrictIds } from '../../../common/utils/district-scope.util';
+import {
+  buildDualScriptLikeParam,
+  sqlDualScriptLike,
+} from '../../../common/utils/dual-script-search.util';
 import { sanitizeExcelValue } from '../../../common/utils/excel-style.util';
 import { escapeLikePattern } from '../../../common/utils/normalization.util';
 import { User } from '../../users/user.entity';
@@ -906,22 +910,31 @@ export class ApplicationsReportsService {
 
     if (dto.search?.trim()) {
       const s = `%${escapeLikePattern(dto.search.trim())}%`;
+      const sNorm = buildDualScriptLikeParam(dto.search.trim());
       qb.andWhere(
-        '(app.application_number ILIKE :s OR app.description ILIKE :s OR citizen.full_name ILIKE :s OR citizen.phone_number ILIKE :s)',
-        { s },
+        `(app.application_number ILIKE :s OR ${sqlDualScriptLike('app.application_number', 'sNorm')} OR app.description ILIKE :s OR ${sqlDualScriptLike('app.description', 'sNorm')} OR citizen.full_name ILIKE :s OR ${sqlDualScriptLike('citizen.full_name', 'sNorm')} OR citizen.phone_number ILIKE :s)`,
+        { s, sNorm },
       );
     }
 
     if (dto.applicationNumber?.trim()) {
-      qb.andWhere('app.application_number ILIKE :regAppNum', {
-        regAppNum: `%${escapeLikePattern(dto.applicationNumber.trim())}%`,
-      });
+      qb.andWhere(
+        `(app.application_number ILIKE :regAppNum OR ${sqlDualScriptLike('app.application_number', 'regAppNumNorm')})`,
+        {
+          regAppNum: `%${escapeLikePattern(dto.applicationNumber.trim())}%`,
+          regAppNumNorm: buildDualScriptLikeParam(dto.applicationNumber.trim()),
+        },
+      );
     }
 
     if (dto.citizenName?.trim()) {
-      qb.andWhere('citizen.full_name ILIKE :regCitName', {
-        regCitName: `%${escapeLikePattern(dto.citizenName.trim())}%`,
-      });
+      qb.andWhere(
+        `(citizen.full_name ILIKE :regCitName OR ${sqlDualScriptLike('citizen.full_name', 'regCitNameNorm')})`,
+        {
+          regCitName: `%${escapeLikePattern(dto.citizenName.trim())}%`,
+          regCitNameNorm: buildDualScriptLikeParam(dto.citizenName.trim()),
+        },
+      );
     }
 
     if (dto.cardNumber?.trim()) {
@@ -955,9 +968,13 @@ export class ApplicationsReportsService {
     }
 
     if (dto.description?.trim()) {
-      qb.andWhere('(app.description ILIKE :regDesc OR app.officer_notes ILIKE :regDesc)', {
-        regDesc: `%${escapeLikePattern(dto.description.trim())}%`,
-      });
+      qb.andWhere(
+        `(app.description ILIKE :regDesc OR ${sqlDualScriptLike('app.description', 'regDescNorm')} OR app.officer_notes ILIKE :regDesc OR ${sqlDualScriptLike('app.officer_notes', 'regDescNorm')})`,
+        {
+          regDesc: `%${escapeLikePattern(dto.description.trim())}%`,
+          regDescNorm: buildDualScriptLikeParam(dto.description.trim()),
+        },
+      );
     }
 
     if (dto.districtId) {

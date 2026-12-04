@@ -9,12 +9,16 @@ import {
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import * as ExcelJS from 'exceljs';
-import { ILike, Repository } from 'typeorm';
+import { Repository } from 'typeorm';
 
 import { CrimeGravity } from '../../common/enums/crime-gravity.enum';
 import { Role } from '../../common/enums/role.enum';
 import type { JwtAccessPayload } from '../../common/types/jwt-payload.interface';
 import { getAllowedDistrictIds } from '../../common/utils/district-scope.util';
+import {
+  normalizeForDualScriptSearch,
+  sqlDualScriptEquals,
+} from '../../common/utils/dual-script-search.util';
 import { formatUzbekName } from '../../common/utils/name-formatter.util';
 import {
   isPgUniqueViolation,
@@ -1106,7 +1110,7 @@ export class DetectedCrimesImportService {
             sheet: ws.name,
             rowNumber: r,
             crimeRef: normalizeApostrophes(cyrillicToLatinNormalized(refRaw)).trim(),
-            fullName: formatUzbekName(cyrillicToLatinNormalized(nameRaw)),
+            fullName: formatUzbekName(nameRaw),
             phone: normalizeUzPhone(phoneRaw),
             passport: normalizePassport(passRaw),
             pinfl: normalizePinfl(pinflRaw),
@@ -1356,6 +1360,12 @@ export class DetectedCrimesImportService {
       return clean || null;
     };
 
+    const toCleanOriginal = (raw: string | null): string | null => {
+      if (!raw) return null;
+      const clean = raw.replace(/\s+/g, ' ').trim();
+      return clean || null;
+    };
+
     const parsedRows: ParsedStatCrimeRow[] = [];
     const seenStatIdsInFile = new Set<string>();
     const maxRow = Math.min(ws.rowCount, headerRowNumber + 2500);
@@ -1410,8 +1420,8 @@ export class DetectedCrimesImportService {
         }
       }
 
-      const jiNumber = toCleanLatin(jiRaw);
-      const caseNumberOverride = toCleanLatin(caseNumRaw);
+      const jiNumber = toCleanOriginal(jiRaw);
+      const caseNumberOverride = toCleanOriginal(caseNumRaw);
       if (!jiNumber && !descRaw && !titleRaw && !caseNumberOverride && !externalStatId) {
         errors.push(
           "Kamida «ЖИ рақами», «Жиноят матни» yoki «Sarlavha» to'ldirilgan bo'lishi shart",
@@ -1444,7 +1454,7 @@ export class DetectedCrimesImportService {
       const detectedParsed = this.parseUzDate(getCell(row, 'detected_at'));
       const reportDateParsed = this.parseUzDate(getCell(row, 'report_date'));
 
-      const description = toCleanLatin(descRaw);
+      const description = toCleanOriginal(descRaw);
       const fabulaHash = computeFabulaHash(description);
 
       const jk25Raw = getStr(row, 'jk25');
@@ -1461,7 +1471,7 @@ export class DetectedCrimesImportService {
           sheet: ws.name,
           rowNumber: r,
           crimeRef: linkCodeRaw || jiNumber || externalStatId,
-          fullName: formatUzbekName(cyrillicToLatinNormalized(inlineSuspectName)),
+          fullName: formatUzbekName(inlineSuspectName),
           phone: normalizeUzPhone(getStr(row, 'suspect_phone')),
           passport: normalizePassport(getStr(row, 'suspect_passport')),
           pinfl: normalizePinfl(getStr(row, 'suspect_pinfl')),
@@ -1541,7 +1551,7 @@ export class DetectedCrimesImportService {
         committedTimeNote: toCleanLatin(getStr(row, 'committed_time_note')),
         isSolved: parseSolvedFlag(getStr(row, 'is_solved')),
         statFlags,
-        titleOverride: toCleanLatin(titleRaw),
+        titleOverride: toCleanOriginal(titleRaw),
         caseNumberOverride,
         detectedAtOverride: detectedParsed.date,
         qualificationTypeOverride: parseQualificationType(getStr(row, 'qualification_type')),
@@ -1557,9 +1567,9 @@ export class DetectedCrimesImportService {
         channelUrl: getStr(row, 'channel_or_source_url')?.trim() || null,
         estimatedDamage: parseAmount(getStr(row, 'estimated_damage')),
         slaDays,
-        detectedByRaw: toCleanLatin(getStr(row, 'detected_by')),
-        officerNotes: toCleanLatin(getStr(row, 'officer_notes')),
-        decisionNote: toCleanLatin(getStr(row, 'decision_note')),
+        detectedByRaw: toCleanOriginal(getStr(row, 'detected_by')),
+        officerNotes: toCleanOriginal(getStr(row, 'officer_notes')),
+        decisionNote: toCleanOriginal(getStr(row, 'decision_note')),
         extraSuspects: inlineSuspects,
         extraClues: inlineClues,
         extraMeasures: [],
@@ -1595,14 +1605,17 @@ export class DetectedCrimesImportService {
       }
       if (ex.case_number) {
         byCaseNumber.set(ex.case_number.trim().toLowerCase(), ex);
+        byCaseNumber.set(normalizeForDualScriptSearch(ex.case_number), ex);
       }
       if (ex.decision_number) {
         byDecisionNumber.set(ex.decision_number.trim().toLowerCase(), ex);
+        byDecisionNumber.set(normalizeForDualScriptSearch(ex.decision_number), ex);
       }
       if (Array.isArray(ex.previous_decision_numbers)) {
         for (const prev of ex.previous_decision_numbers) {
           if (prev?.number) {
             byDecisionNumber.set(prev.number.trim().toLowerCase(), ex);
+            byDecisionNumber.set(normalizeForDualScriptSearch(prev.number), ex);
           }
         }
       }
@@ -2172,9 +2185,36 @@ export class DetectedCrimesImportService {
       existing = await this.citizenRepo.findOne({ where: { phone_number: s.phone } });
     }
     if (!existing && s.birthDate) {
-      existing = await this.citizenRepo.findOne({
-        where: { full_name: ILike(s.fullName), birth_date: s.birthDate },
-      });
+      const normName = normalizeForDualScriptSearch(s.fullName);
+      if (normName) {
+        existing = await this.citizenRepo
+          .createQueryBuilder('c')
+          .where(
+            `${sqlDualScriptEquals('c.full_name', 'normName')} AND c.birth_date = :birthDate`,
+            {
+              normName,
+              birthDate: s.birthDate,
+            },
+          )
+          .getOne();
+      }
+    }
+    if (!existing && s.fullName) {
+      const normName = normalizeForDualScriptSearch(s.fullName);
+      if (normName.split(' ').filter(Boolean).length >= 3) {
+        const byExactName = await this.citizenRepo
+          .createQueryBuilder('c')
+          .where(sqlDualScriptEquals('c.full_name', 'normName'), { normName })
+          .getOne();
+        if (
+          byExactName &&
+          (!s.pinfl || !byExactName.pinfl || byExactName.pinfl === s.pinfl) &&
+          (!s.passport || !byExactName.passport || byExactName.passport === s.passport) &&
+          (!s.phone || !byExactName.phone_number || byExactName.phone_number === s.phone)
+        ) {
+          existing = byExactName;
+        }
+      }
     }
 
     const citizenDistrict = resolveDistrict(s.districtRaw);

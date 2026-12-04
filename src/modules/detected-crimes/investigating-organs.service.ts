@@ -9,6 +9,11 @@ import { type EntityManager, ILike, Repository } from 'typeorm';
 
 import { assertNoDependencies } from '../../common/database/dependency-guard.util';
 import {
+  buildDualScriptLikeParam,
+  normalizeForDualScriptSearch,
+  sqlDualScriptLike,
+} from '../../common/utils/dual-script-search.util';
+import {
   escapeLikePattern,
   getApostropheVariants,
   isPgUniqueViolation,
@@ -49,7 +54,16 @@ export class InvestigatingOrgansService {
     if (params?.search?.trim()) {
       const clean = this.normalizeOrganName(params.search);
       const q = `%${escapeLikePattern(clean)}%`;
-      qb.andWhere('(io.name ILIKE :q OR io.short_name ILIKE :q)', { q });
+      const hasDual = normalizeForDualScriptSearch(params.search.trim()).length > 0;
+      const qDual = buildDualScriptLikeParam(params.search.trim());
+      qb.andWhere(
+        `(io.name ILIKE :q OR io.short_name ILIKE :q${
+          hasDual
+            ? ` OR ${sqlDualScriptLike('io.name', 'qDual')} OR ${sqlDualScriptLike('io.short_name', 'qDual')}`
+            : ''
+        })`,
+        { q, qDual },
+      );
     }
     return qb.getMany();
   }

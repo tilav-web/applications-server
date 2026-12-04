@@ -33,11 +33,13 @@ function createMockQb(overrides?: Partial<MockQueryBuilder>): MockQueryBuilder {
     innerJoin: jest.fn(),
     andWhere: jest.fn(),
     groupBy: jest.fn(),
+    where: jest.fn(),
     addGroupBy: jest.fn(),
     orderBy: jest.fn(),
     skip: jest.fn(),
     take: jest.fn(),
     limit: jest.fn(),
+    getOne: jest.fn().mockResolvedValue(null),
     getMany: jest.fn().mockResolvedValue([]),
     getManyAndCount: jest.fn().mockResolvedValue([[], 0]),
     getRawOne: jest.fn().mockResolvedValue(null),
@@ -48,6 +50,7 @@ function createMockQb(overrides?: Partial<MockQueryBuilder>): MockQueryBuilder {
     'select',
     'addSelect',
     'innerJoin',
+    'where',
     'andWhere',
     'groupBy',
     'addGroupBy',
@@ -94,11 +97,13 @@ describe('CitizensService', () => {
   beforeEach(() => {
     citizenRepo = {
       findOne: jest.fn(),
-      find: jest.fn(),
+      find: jest.fn().mockResolvedValue([]),
       create: jest.fn((data: Partial<Citizen>) => ({ ...data })),
       save: jest.fn((entity: Partial<Citizen>) => Promise.resolve({ id: 'cit-1', ...entity })),
       remove: jest.fn().mockResolvedValue(undefined),
-      createQueryBuilder: jest.fn(),
+      createQueryBuilder: jest.fn(() =>
+        createMockQb({ getOne: jest.fn().mockResolvedValue(null) }),
+      ),
       manager: { query: jest.fn().mockResolvedValue([{ cnt: 0 }]) },
     };
     userRepo = { findOne: jest.fn() };
@@ -207,13 +212,13 @@ describe('CitizensService', () => {
       expect(citizenRepo.save).not.toHaveBeenCalled();
     });
 
-    it('returns existing citizen by phone + formatted full_name when phone has >= 7 digits', async () => {
+    it('returns existing citizen by phone + cross-script formatted full_name when phone has >= 7 digits', async () => {
       const existing = {
         id: 'cit-phone',
         phone_number: '998901112233',
-        full_name: 'Karimov Jasur',
+        full_name: 'Каримов Жасур',
       } as Citizen;
-      citizenRepo.findOne.mockResolvedValueOnce(existing);
+      citizenRepo.find.mockResolvedValueOnce([existing]);
 
       const res = await service.create({
         full_name: 'KARIMOV JASUR',
@@ -221,9 +226,26 @@ describe('CitizensService', () => {
       });
 
       expect(res).toBe(existing);
-      expect(citizenRepo.findOne).toHaveBeenCalledWith({
-        where: { phone_number: '998901112233', full_name: 'Karimov Jasur' },
+      expect(citizenRepo.find).toHaveBeenCalledWith({
+        where: { phone_number: '998901112233' },
       });
+      expect(citizenRepo.save).not.toHaveBeenCalled();
+    });
+
+    it('deduplicates 3-part citizen full_name across Cyrillic and Latin scripts', async () => {
+      const existing = {
+        id: 'cit-cyr',
+        full_name: 'Сафарова Шахло Фахриддин қизи',
+      } as Citizen;
+      citizenRepo.createQueryBuilder.mockReturnValueOnce(
+        createMockQb({ getOne: jest.fn().mockResolvedValue(existing) }),
+      );
+
+      const res = await service.create({
+        full_name: 'Safarova Shahlo Faxriddin qizi',
+      });
+
+      expect(res).toBe(existing);
       expect(citizenRepo.save).not.toHaveBeenCalled();
     });
 
@@ -298,6 +320,7 @@ describe('CitizensService', () => {
       expect(qb.take).toHaveBeenCalledWith(1);
       expect(qb.andWhere).toHaveBeenCalledWith(expect.stringContaining('ILIKE :q'), {
         q: '%100\\%\\_test\\\\name%',
+        qNorm: '%100\\%\\_test\\\\name%',
       });
       expect(qb.andWhere).toHaveBeenCalledWith('citizen.passport ILIKE :passport', {
         passport: '%AB\\_12\\%%',

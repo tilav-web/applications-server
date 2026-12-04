@@ -10,6 +10,16 @@ import { ILike, In, Repository } from 'typeorm';
 
 import { assertNoDependencies } from '../../../../common/database/dependency-guard.util';
 import type { PaginatedResult } from '../../../../common/interfaces/pagination.interface';
+import {
+  buildDualScriptLikeParam,
+  normalizeForDualScriptSearch,
+  sqlDualScriptLike,
+} from '../../../../common/utils/dual-script-search.util';
+import {
+  escapeLikePattern,
+  normalizeApostrophes,
+} from '../../../../common/utils/normalization.util';
+import { cyrillicToLatinNormalized } from '../../../../common/utils/uzbek-latin.util';
 import { Crime } from '../crime.entity';
 import { CrimeMethod } from './crime-method.entity';
 import { CrimeMethodField } from './crime-method-field.entity';
@@ -466,8 +476,17 @@ export class CrimeMethodsService implements OnApplicationBootstrap {
       .addOrderBy('field.sort_order', 'ASC');
 
     if (search && search.trim()) {
-      const q = `%${search.trim()}%`;
-      qb.andWhere('(cm.name ILIKE :q OR cm.group_name ILIKE :q OR cm.description ILIKE :q)', { q });
+      const q = `%${escapeLikePattern(search.trim())}%`;
+      const hasDual = normalizeForDualScriptSearch(search.trim()).length > 0;
+      const qDual = buildDualScriptLikeParam(search.trim());
+      qb.andWhere(
+        `(cm.name ILIKE :q OR cm.group_name ILIKE :q OR cm.description ILIKE :q${
+          hasDual
+            ? ` OR ${sqlDualScriptLike('cm.name', 'qDual')} OR ${sqlDualScriptLike('cm.group_name', 'qDual')} OR ${sqlDualScriptLike('cm.description', 'qDual')}`
+            : ''
+        })`,
+        { q, qDual },
+      );
     }
 
     if (crimeId && crimeId.trim()) {
@@ -570,7 +589,9 @@ export class CrimeMethodsService implements OnApplicationBootstrap {
   }
 
   async create(dto: CreateCrimeMethodDto): Promise<CrimeMethod> {
-    const cleanName = dto.name.trim();
+    const cleanName = normalizeApostrophes(cyrillicToLatinNormalized(dto.name || ''))
+      .replace(/\s+/g, ' ')
+      .trim();
     const existing = await this.repo.findOne({ where: { name: ILike(cleanName) } });
     if (existing) {
       throw new BadRequestException(`"${cleanName}" usuli allaqachon mavjud`);
@@ -583,7 +604,11 @@ export class CrimeMethodsService implements OnApplicationBootstrap {
 
     const entity = this.repo.create({
       name: cleanName,
-      group_name: (dto.group_name || 'Boshqa holatlar').trim(),
+      group_name: normalizeApostrophes(
+        cyrillicToLatinNormalized(dto.group_name || 'Boshqa holatlar'),
+      )
+        .replace(/\s+/g, ' ')
+        .trim(),
       code: dto.code ?? null,
       description: dto.description ?? null,
       sort_order: dto.sort_order ?? 0,
@@ -604,7 +629,9 @@ export class CrimeMethodsService implements OnApplicationBootstrap {
     const item = await this.findOne(id);
 
     if (dto.name) {
-      const cleanName = dto.name.trim();
+      const cleanName = normalizeApostrophes(cyrillicToLatinNormalized(dto.name))
+        .replace(/\s+/g, ' ')
+        .trim();
       if (cleanName !== item.name) {
         const existing = await this.repo.findOne({ where: { name: ILike(cleanName) } });
         if (existing && existing.id !== id) {
@@ -614,7 +641,11 @@ export class CrimeMethodsService implements OnApplicationBootstrap {
       }
     }
 
-    if (dto.group_name !== undefined) item.group_name = dto.group_name.trim();
+    if (dto.group_name !== undefined) {
+      item.group_name = normalizeApostrophes(cyrillicToLatinNormalized(dto.group_name))
+        .replace(/\s+/g, ' ')
+        .trim();
+    }
     if (dto.code !== undefined) item.code = dto.code;
     if (dto.description !== undefined) item.description = dto.description;
     if (dto.sort_order !== undefined) item.sort_order = dto.sort_order;

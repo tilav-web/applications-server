@@ -21,6 +21,10 @@ import {
   assertDistrictAccess,
   getAllowedDistrictIds,
 } from '../../common/utils/district-scope.util';
+import {
+  buildDualScriptLikeParam,
+  sqlDualScriptLike,
+} from '../../common/utils/dual-script-search.util';
 import { sanitizeExcelRow } from '../../common/utils/excel-style.util';
 import {
   escapeLikePattern,
@@ -254,26 +258,31 @@ export class DetectedCrimesService {
       const cleanQ = normalizeApostrophes(cyrillicToLatinNormalized(params.search.trim()));
       const q = `%${escapeLikePattern(cleanQ)}%`;
       const rawQ = `%${escapeLikePattern(params.search.trim())}%`;
+      const normQ = buildDualScriptLikeParam(params.search.trim());
       qb.andWhere(
         `(
           dc.case_number ILIKE :q OR
+          ${sqlDualScriptLike('dc.case_number', 'normQ')} OR
           dc.external_stat_id ILIKE :q OR
           dc.decision_number ILIKE :q OR
+          ${sqlDualScriptLike('dc.decision_number', 'normQ')} OR
           CAST(dc.previous_decision_numbers AS TEXT) ILIKE :q OR
           dc.title ILIKE :q OR
           dc.title ILIKE :rawQ OR
+          ${sqlDualScriptLike('dc.title', 'normQ')} OR
           dc.description ILIKE :q OR
           dc.description ILIKE :rawQ OR
+          ${sqlDualScriptLike('dc.description', 'normQ')} OR
           dc.report_number ILIKE :q OR
           dc.kusp_number ILIKE :q OR
           dc.platform ILIKE :q OR
           dc.channel_or_source_url ILIKE :q OR
           dc.mjtk_article ILIKE :q OR
-          investigator.full_name ILIKE :q OR
-          organ.name ILIKE :q OR
-          neighborhood.name ILIKE :q
+          ${sqlDualScriptLike('investigator.full_name', 'normQ')} OR
+          ${sqlDualScriptLike('organ.name', 'normQ')} OR
+          ${sqlDualScriptLike('neighborhood.name', 'normQ')}
         )`,
-        { q, rawQ },
+        { q, rawQ, normQ },
       );
     }
 

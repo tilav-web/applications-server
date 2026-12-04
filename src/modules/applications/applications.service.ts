@@ -24,6 +24,10 @@ import {
   assertDistrictAccess,
   getAllowedDistrictIds,
 } from '../../common/utils/district-scope.util';
+import {
+  buildDualScriptLikeParam,
+  sqlDualScriptLike,
+} from '../../common/utils/dual-script-search.util';
 import { escapeLikePattern } from '../../common/utils/normalization.util';
 import { IntelligenceSyncService } from '../intelligence/intelligence-sync.service';
 import { NotificationsService } from '../notifications/notifications.service';
@@ -668,9 +672,10 @@ export class ApplicationsService {
 
     if (search && search.trim()) {
       const q = `%${escapeLikePattern(search.trim())}%`;
+      const qNorm = buildDualScriptLikeParam(search.trim());
       qb.andWhere(
-        '(app.application_number ILIKE :q OR app.description ILIKE :q OR app.officer_notes ILIKE :q OR citizen.full_name ILIKE :q OR citizen.phone_number ILIKE :q OR citizen.passport ILIKE :q)',
-        { q },
+        `(app.application_number ILIKE :q OR ${sqlDualScriptLike('app.application_number', 'qNorm')} OR app.description ILIKE :q OR ${sqlDualScriptLike('app.description', 'qNorm')} OR app.officer_notes ILIKE :q OR ${sqlDualScriptLike('app.officer_notes', 'qNorm')} OR citizen.full_name ILIKE :q OR ${sqlDualScriptLike('citizen.full_name', 'qNorm')} OR citizen.phone_number ILIKE :q OR citizen.passport ILIKE :q)`,
+        { q, qNorm },
       );
     }
 
@@ -733,14 +738,22 @@ export class ApplicationsService {
     }
 
     if (application_number && application_number.trim()) {
-      qb.andWhere('app.application_number ILIKE :appNum', {
-        appNum: `%${escapeLikePattern(application_number.trim())}%`,
-      });
+      qb.andWhere(
+        `(app.application_number ILIKE :appNum OR ${sqlDualScriptLike('app.application_number', 'appNumNorm')})`,
+        {
+          appNum: `%${escapeLikePattern(application_number.trim())}%`,
+          appNumNorm: buildDualScriptLikeParam(application_number.trim()),
+        },
+      );
     }
 
     if (citizen_name && citizen_name.trim()) {
       const cName = `%${escapeLikePattern(citizen_name.trim())}%`;
-      qb.andWhere('citizen.full_name ILIKE :cName', { cName });
+      const cNameNorm = buildDualScriptLikeParam(citizen_name.trim());
+      qb.andWhere(
+        `(citizen.full_name ILIKE :cName OR ${sqlDualScriptLike('citizen.full_name', 'cNameNorm')})`,
+        { cName, cNameNorm },
+      );
     }
 
     if (card_number && card_number.trim()) {
@@ -789,7 +802,11 @@ export class ApplicationsService {
 
     if (description && description.trim()) {
       const desc = `%${escapeLikePattern(description.trim())}%`;
-      qb.andWhere('(app.description ILIKE :desc OR app.officer_notes ILIKE :desc)', { desc });
+      const descNorm = buildDualScriptLikeParam(description.trim());
+      qb.andWhere(
+        `(app.description ILIKE :desc OR ${sqlDualScriptLike('app.description', 'descNorm')} OR app.officer_notes ILIKE :desc OR ${sqlDualScriptLike('app.officer_notes', 'descNorm')})`,
+        { desc, descNorm },
+      );
     }
 
     if (date && date.trim()) {

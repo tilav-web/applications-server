@@ -287,10 +287,12 @@ describe('CardsService', () => {
       expect(qb.andWhere).toHaveBeenCalledWith('card.citizen_id IS NULL');
       expect(qb.andWhere).toHaveBeenCalledWith(expect.stringContaining('digitsQ'), {
         q: '%8600\\_12\\%%',
+        qNorm: '%8600\\_12\\%%',
         digitsQ: '%860012%',
       });
       expect(qb.andWhere).toHaveBeenCalledWith(expect.stringContaining('ownerQ'), {
         ownerQ: '%Ali\\_\\%%',
+        ownerNorm: '%ali\\_\\%%',
       });
       expect(res.items.map((c) => c.id)).toEqual(['c2', 'c1']);
       expect(res.meta.page).toBe(1);

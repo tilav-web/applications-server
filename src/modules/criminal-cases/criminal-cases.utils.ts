@@ -473,17 +473,16 @@ export function extractVictimFromText(text: string | null | undefined): {
   );
   const fioMatch = fioRegex.exec(text.slice(0, 450));
   if (fioMatch) {
-    const candidate = normalizeApostrophes(cyrillicToLatinNormalized(fioMatch[1]))
-      .replace(/\s+/g, ' ')
-      .trim();
+    const rawCandidate = fioMatch[1].replace(/\s+/g, ' ').trim();
+    const checkLatin = normalizeApostrophes(cyrillicToLatinNormalized(rawCandidate));
     // "Viloyat IIB" yoki "Qarshi Shahar" kabi joy nomlarini F.I.O sifatida olmaslik
     if (
-      candidate.length >= 6 &&
+      checkLatin.length >= 6 &&
       !/\b(viloyat|tuman|shahar|iib|iiv|mfy|ko'cha|qishloq|respublika|bank|karta|murojaat)\b/i.test(
-        candidate,
+        checkLatin,
       )
     ) {
-      victimFullName = candidate;
+      victimFullName = rawCandidate;
     }
   }
 

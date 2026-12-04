@@ -15,6 +15,10 @@ import { gzipSync } from 'zlib';
 
 import type { JwtAccessPayload } from '../../common/types/jwt-payload.interface';
 import {
+  buildDualScriptLikeParam,
+  sqlDualScriptLike,
+} from '../../common/utils/dual-script-search.util';
+import {
   applyExcelAutoFilter,
   sanitizeExcelRow,
   styleExcelDataRow,
@@ -338,9 +342,10 @@ export class AuditService implements OnModuleInit, OnModuleDestroy {
     }
     if (q.search?.trim()) {
       const term = `%${escapeLikePattern(q.search.trim())}%`;
+      const termNorm = buildDualScriptLikeParam(q.search.trim());
       qb.andWhere(
-        '(log.username ILIKE :term OR log.summary ILIKE :term OR log.path ILIKE :term OR log.ip ILIKE :term OR log.action ILIKE :term OR log.entity_id ILIKE :term)',
-        { term },
+        `(log.username ILIKE :term OR log.summary ILIKE :term OR ${sqlDualScriptLike('log.summary', 'termNorm')} OR log.path ILIKE :term OR log.ip ILIKE :term OR log.action ILIKE :term OR log.entity_id ILIKE :term)`,
+        { term, termNorm },
       );
     }
 

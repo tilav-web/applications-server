@@ -16,6 +16,7 @@ import {
   isPgUniqueViolation,
   normalizeApostrophes,
 } from '../../../common/utils/normalization.util';
+import { cyrillicToLatinNormalized } from '../../../common/utils/uzbek-latin.util';
 import { DEFAULT_QASHQADARYO_REGION } from '../seeds/qashqadaryo-geo-coords';
 import type { CreateRegionDto } from './dto/create-region.dto';
 import type { UpdateRegionDto } from './dto/update-region.dto';
@@ -82,7 +83,9 @@ export class RegionsService implements OnApplicationBootstrap {
   }
 
   async create(dto: CreateRegionDto): Promise<Region> {
-    const cleanName = dto.name ? normalizeApostrophes(dto.name).trim() : '';
+    const cleanName = dto.name
+      ? normalizeApostrophes(cyrillicToLatinNormalized(dto.name)).trim()
+      : '';
     if (!cleanName) {
       throw new BadRequestException('Viloyat nomi kiritilishi shart');
     }

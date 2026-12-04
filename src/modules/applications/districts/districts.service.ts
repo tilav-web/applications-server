@@ -16,6 +16,7 @@ import {
   isPgUniqueViolation,
   normalizeApostrophes,
 } from '../../../common/utils/normalization.util';
+import { cyrillicToLatinNormalized } from '../../../common/utils/uzbek-latin.util';
 import { RegionsService } from '../regions/regions.service';
 import { DEFAULT_QASHQADARYO_DISTRICTS } from '../seeds/qashqadaryo-data';
 import { DEFAULT_QASHQADARYO_DISTRICT_COORDS } from '../seeds/qashqadaryo-geo-coords';
@@ -98,7 +99,9 @@ export class DistrictsService implements OnApplicationBootstrap {
   }
 
   async create(dto: CreateDistrictDto): Promise<District> {
-    const cleanName = dto.name ? normalizeApostrophes(dto.name).trim() : '';
+    const cleanName = dto.name
+      ? normalizeApostrophes(cyrillicToLatinNormalized(dto.name)).trim()
+      : '';
     if (!cleanName) {
       throw new BadRequestException('Tuman nomi kiritilishi shart');
     }
@@ -146,7 +149,8 @@ export class DistrictsService implements OnApplicationBootstrap {
 
     const where: FindOptionsWhere<District>[] | FindOptionsWhere<District> = (() => {
       if (search && search.trim()) {
-        const variants = getApostropheVariants(search.trim());
+        const latinSearch = normalizeApostrophes(cyrillicToLatinNormalized(search.trim()));
+        const variants = getApostropheVariants(latinSearch);
         return variants.map((v) => ({
           name: ILike(`%${escapeLikePattern(v)}%`),
           ...(regionId ? { region_id: regionId } : {}),
@@ -194,7 +198,7 @@ export class DistrictsService implements OnApplicationBootstrap {
   async update(id: string, dto: UpdateDistrictDto): Promise<District> {
     const district = await this.findOne(id);
     if (dto.name !== undefined) {
-      const cleanName = dto.name.trim();
+      const cleanName = normalizeApostrophes(cyrillicToLatinNormalized(dto.name)).trim();
       if (!cleanName) throw new BadRequestException("Tuman nomi bo'sh bo'lishi mumkin emas");
       const existing = await this.districtRepo.findOne({ where: { name: ILike(cleanName) } });
       if (existing && existing.id !== id) {

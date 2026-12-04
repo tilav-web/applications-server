@@ -448,6 +448,7 @@ describe('ApplicationsService', () => {
       expect(qb.take).toHaveBeenCalledWith(1);
       expect(qb.andWhere).toHaveBeenCalledWith(expect.stringContaining('ILIKE :q'), {
         q: '%2026\\_001\\%%',
+        qNorm: '%2026\\_001\\%%',
       });
       expect(qb.andWhere).not.toHaveBeenCalledWith(
         expect.stringContaining(':date_from'),

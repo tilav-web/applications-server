@@ -16,6 +16,7 @@ import {
   isPgUniqueViolation,
   normalizeApostrophes,
 } from '../../../common/utils/normalization.util';
+import { cyrillicToLatinNormalized } from '../../../common/utils/uzbek-latin.util';
 import { District } from '../districts/district.entity';
 import { DEFAULT_QASHQADARYO_NEIGHBORHOODS } from '../seeds/qashqadaryo-data';
 import { DEFAULT_QASHQADARYO_NEIGHBORHOOD_COORDS } from '../seeds/qashqadaryo-geo-coords';
@@ -137,7 +138,7 @@ export class NeighborhoodsService implements OnApplicationBootstrap {
   }
 
   async create(dto: CreateNeighborhoodDto): Promise<Neighborhood> {
-    const cleanName = normalizeApostrophes(dto.name || '').trim();
+    const cleanName = normalizeApostrophes(cyrillicToLatinNormalized(dto.name || '')).trim();
     if (!cleanName) throw new BadRequestException('Mahalla nomi kiritilishi shart');
     const variants = getApostropheVariants(cleanName);
     const findExisting = () =>
@@ -182,7 +183,9 @@ export class NeighborhoodsService implements OnApplicationBootstrap {
     let where: FindOptionsWhere<Neighborhood> | FindOptionsWhere<Neighborhood>[] = {};
 
     if (districtId && search && search.trim()) {
-      const variants = getApostropheVariants(normalizeApostrophes(search.trim()));
+      const variants = getApostropheVariants(
+        normalizeApostrophes(cyrillicToLatinNormalized(search.trim())),
+      );
       where = variants.map((v) => ({
         district_id: districtId,
         name: ILike(`%${escapeLikePattern(v)}%`),
@@ -192,7 +195,9 @@ export class NeighborhoodsService implements OnApplicationBootstrap {
         district_id: districtId,
       };
     } else if (search && search.trim()) {
-      const variants = getApostropheVariants(normalizeApostrophes(search.trim()));
+      const variants = getApostropheVariants(
+        normalizeApostrophes(cyrillicToLatinNormalized(search.trim())),
+      );
       where = variants.map((v) => ({
         name: ILike(`%${escapeLikePattern(v)}%`),
       }));
@@ -239,7 +244,9 @@ export class NeighborhoodsService implements OnApplicationBootstrap {
   async update(id: string, dto: UpdateNeighborhoodDto): Promise<Neighborhood> {
     const neighborhood = await this.findOne(id);
     const nextName =
-      dto.name !== undefined ? normalizeApostrophes(dto.name).trim() : neighborhood.name;
+      dto.name !== undefined
+        ? normalizeApostrophes(cyrillicToLatinNormalized(dto.name)).trim()
+        : neighborhood.name;
     const nextDistrictId =
       dto.district_id !== undefined ? dto.district_id : neighborhood.district_id;
     if (!nextName) throw new BadRequestException("Mahalla nomi bo'sh bo'lishi mumkin emas");

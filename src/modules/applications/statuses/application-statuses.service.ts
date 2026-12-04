@@ -6,10 +6,17 @@ import {
   OnApplicationBootstrap,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { FindOptionsWhere, ILike, IsNull, Repository } from 'typeorm';
+import { ILike, IsNull, Repository } from 'typeorm';
 
 import { assertNoDependencies } from '../../../common/database/dependency-guard.util';
 import type { PaginatedResult } from '../../../common/interfaces/pagination.interface';
+import {
+  buildDualScriptLikeParam,
+  normalizeForDualScriptSearch,
+  sqlDualScriptLike,
+} from '../../../common/utils/dual-script-search.util';
+import { escapeLikePattern, normalizeApostrophes } from '../../../common/utils/normalization.util';
+import { cyrillicToLatinNormalized } from '../../../common/utils/uzbek-latin.util';
 import { Application } from '../application.entity';
 import { ApplicationStatus, ApplicationStatusCategory } from './application-status.entity';
 import type { CreateApplicationStatusDto } from './dto/create-application-status.dto';
@@ -274,7 +281,9 @@ export class ApplicationStatusesService implements OnApplicationBootstrap {
   }
 
   async create(dto: CreateApplicationStatusDto): Promise<ApplicationStatus> {
-    const trimmedName = dto.name.trim();
+    const trimmedName = normalizeApostrophes(cyrillicToLatinNormalized(dto.name || ''))
+      .replace(/\s+/g, ' ')
+      .trim();
     const existing = await this.statusRepo.findOne({
       where: [
         { name: ILike(trimmedName) },
@@ -331,18 +340,28 @@ export class ApplicationStatusesService implements OnApplicationBootstrap {
     const take = limit;
     const skip = (page - 1) * limit;
 
-    let where: FindOptionsWhere<ApplicationStatus> | FindOptionsWhere<ApplicationStatus>[] = {};
+    const qb = this.statusRepo
+      .createQueryBuilder('s')
+      .orderBy('s.sort_order', 'ASC')
+      .addOrderBy('s.created_at', 'ASC')
+      .skip(skip)
+      .take(take);
+
     if (search && search.trim()) {
-      const q = `%${search.trim()}%`;
-      where = [{ name: ILike(q) }, { code: ILike(q) }, { legal_article: ILike(q) }];
+      const q = `%${escapeLikePattern(search.trim())}%`;
+      const hasDual = normalizeForDualScriptSearch(search.trim()).length > 0;
+      const qDual = buildDualScriptLikeParam(search.trim());
+      qb.andWhere(
+        `(s.name ILIKE :q OR s.code ILIKE :q OR s.legal_article ILIKE :q${
+          hasDual
+            ? ` OR ${sqlDualScriptLike('s.name', 'qDual')} OR ${sqlDualScriptLike('s.legal_article', 'qDual')}`
+            : ''
+        })`,
+        { q, qDual },
+      );
     }
 
-    const [items, total] = await this.statusRepo.findAndCount({
-      where,
-      order: { sort_order: 'ASC', created_at: 'ASC' },
-      skip,
-      take,
-    });
+    const [items, total] = await qb.getManyAndCount();
 
     const totalPages = Math.ceil(total / limit) || 1;
 
@@ -370,14 +389,19 @@ export class ApplicationStatusesService implements OnApplicationBootstrap {
   async update(id: string, dto: UpdateApplicationStatusDto): Promise<ApplicationStatus> {
     const status = await this.findOne(id);
 
-    if (dto.name && dto.name.trim() !== status.name) {
-      const existing = await this.statusRepo.findOne({
-        where: { name: ILike(dto.name.trim()) },
-      });
-      if (existing && existing.id !== id) {
-        throw new BadRequestException(`"${dto.name.trim()}" nomli status allaqachon mavjud`);
+    if (dto.name) {
+      const cleanName = normalizeApostrophes(cyrillicToLatinNormalized(dto.name))
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (cleanName !== status.name) {
+        const existing = await this.statusRepo.findOne({
+          where: { name: ILike(cleanName) },
+        });
+        if (existing && existing.id !== id) {
+          throw new BadRequestException(`"${cleanName}" nomli status allaqachon mavjud`);
+        }
+        status.name = cleanName;
       }
-      status.name = dto.name.trim();
     }
 
     if (dto.code !== undefined) {

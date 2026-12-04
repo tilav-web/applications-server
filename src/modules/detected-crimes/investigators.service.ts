@@ -8,6 +8,11 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { type EntityManager, ILike, Repository } from 'typeorm';
 
 import { assertNoDependencies } from '../../common/database/dependency-guard.util';
+import {
+  buildDualScriptLikeParam,
+  normalizeForDualScriptSearch,
+  sqlDualScriptLike,
+} from '../../common/utils/dual-script-search.util';
 import { formatUzbekName } from '../../common/utils/name-formatter.util';
 import {
   escapeLikePattern,
@@ -144,11 +149,15 @@ export class InvestigatorsService {
     if (params?.search?.trim()) {
       const clean = normalizeApostrophes(cyrillicToLatinNormalized(params.search)).trim();
       const q = `%${escapeLikePattern(clean)}%`;
+      const hasDual = normalizeForDualScriptSearch(params.search.trim()).length > 0;
+      const qDual = buildDualScriptLikeParam(params.search.trim());
       qb.andWhere(
-        '(inv.full_name ILIKE :q OR inv.position ILIKE :q OR inv.phone_number ILIKE :q)',
-        {
-          q,
-        },
+        `(inv.full_name ILIKE :q OR inv.position ILIKE :q OR inv.phone_number ILIKE :q${
+          hasDual
+            ? ` OR ${sqlDualScriptLike('inv.full_name', 'qDual')} OR ${sqlDualScriptLike('inv.position', 'qDual')}`
+            : ''
+        })`,
+        { q, qDual },
       );
     }
     return qb.getMany();

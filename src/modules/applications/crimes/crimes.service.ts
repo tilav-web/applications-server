@@ -11,6 +11,7 @@ import {
   isPgUniqueViolation,
   normalizeApostrophes,
 } from '../../../common/utils/normalization.util';
+import { cyrillicToLatinNormalized } from '../../../common/utils/uzbek-latin.util';
 import { Crime } from './crime.entity';
 import type { CreateCrimeDto } from './dto/create-crime.dto';
 import type { UpdateCrimeDto } from './dto/update-crime.dto';
@@ -46,7 +47,9 @@ export class CrimesService implements OnModuleInit {
   }
 
   async create(dto: CreateCrimeDto): Promise<Crime> {
-    const article = dto.article ? formatTitleCase(normalizeApostrophes(dto.article).trim()) : '';
+    const article = dto.article
+      ? formatTitleCase(normalizeApostrophes(cyrillicToLatinNormalized(dto.article)).trim())
+      : '';
     if (!article) throw new BadRequestException('Jinoyat moddasi kiritilishi shart');
     const variants = getApostropheVariants(article);
     const findExisting = () =>
@@ -59,7 +62,9 @@ export class CrimesService implements OnModuleInit {
     const crime = this.crimeRepo.create({
       ...dto,
       article,
-      title: dto.title ? formatTitleCase(normalizeApostrophes(dto.title).trim()) : article,
+      title: dto.title
+        ? formatTitleCase(normalizeApostrophes(cyrillicToLatinNormalized(dto.title)).trim())
+        : article,
       sort_order:
         dto.sort_order !== undefined && dto.sort_order !== null ? Number(dto.sort_order) : 0,
     });
@@ -80,7 +85,8 @@ export class CrimesService implements OnModuleInit {
 
     let where: FindOptionsWhere<Crime> | FindOptionsWhere<Crime>[] = {};
     if (search && search.trim()) {
-      const q = `%${escapeLikePattern(normalizeApostrophes(search.trim()))}%`;
+      const latinSearch = normalizeApostrophes(cyrillicToLatinNormalized(search.trim()));
+      const q = `%${escapeLikePattern(latinSearch)}%`;
       where = [{ article: ILike(q) }, { title: ILike(q) }, { category: ILike(q) }];
     }
 

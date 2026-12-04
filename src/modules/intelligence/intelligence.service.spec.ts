@@ -207,6 +207,7 @@ describe('IntelligenceService', () => {
 
       expect(identQb.where).toHaveBeenCalledWith(expect.stringContaining('ILIKE :handleQ'), {
         ilikeQ: '%t.me/@scam\\_100\\%%',
+        dualQ: '%t.me/@scam\\_100\\%%',
         handleQ: '%scam\\_100\\%%',
       });
       expect(res.items).toHaveLength(1);

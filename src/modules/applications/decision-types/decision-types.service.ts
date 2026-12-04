@@ -3,6 +3,8 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 
 import { assertNoDependencies } from '../../../common/database/dependency-guard.util';
+import { normalizeApostrophes } from '../../../common/utils/normalization.util';
+import { cyrillicToLatinNormalized } from '../../../common/utils/uzbek-latin.util';
 import { DecisionType } from './decision-type.entity';
 
 @Injectable()
@@ -31,7 +33,9 @@ export class DecisionTypesService implements OnModuleInit {
   }
 
   async create(data: { name: string; is_active?: boolean }): Promise<DecisionType> {
-    const cleanName = data.name.trim();
+    const cleanName = normalizeApostrophes(cyrillicToLatinNormalized(data.name || ''))
+      .replace(/\s+/g, ' ')
+      .trim();
     if (!cleanName) throw new BadRequestException('Nom kiritilishi shart');
 
     const existing = await this.repo
@@ -52,7 +56,9 @@ export class DecisionTypesService implements OnModuleInit {
   async update(id: string, data: { name?: string; is_active?: boolean }): Promise<DecisionType> {
     const dt = await this.findOne(id);
     if (data.name !== undefined) {
-      const cleanName = data.name.trim();
+      const cleanName = normalizeApostrophes(cyrillicToLatinNormalized(data.name || ''))
+        .replace(/\s+/g, ' ')
+        .trim();
       const existing = await this.repo
         .createQueryBuilder('d')
         .where('LOWER(d.name) = LOWER(:name) AND d.id != :id', { name: cleanName, id })
