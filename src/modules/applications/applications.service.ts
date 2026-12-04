@@ -46,6 +46,7 @@ import { ApplicationsResolverService } from './applications-resolver.service';
 import { ApplicationsStatisticsService } from './applications-statistics.service';
 import { ApplicationCustomField } from './custom-fields/application-custom-field.entity';
 import { ApplicationDamage } from './damages/application-damage.entity';
+import { DecisionType } from './decision-types/decision-type.entity';
 import type {
   CreateApplicationDamageDto,
   CreateApplicationDto,
@@ -1556,6 +1557,52 @@ export class ApplicationsService {
     return this.statisticsService.getSlaOverview(currentUser);
   }
 
+  private async resolveAutoDecisionTypeForStatus(
+    txDecisionTypeRepo: Repository<DecisionType> | undefined,
+    statusObj: ApplicationStatusEntity,
+  ): Promise<DecisionType | null> {
+    if (!txDecisionTypeRepo?.find) return null;
+    const allDecisionTypes = await txDecisionTypeRepo.find({ where: { is_active: true } });
+    if (!allDecisionTypes.length) return null;
+
+    const norm = (v?: string | null) =>
+      (v || '')
+        .toLowerCase()
+        .replace(/[‘’`ʼ']/g, "'")
+        .trim();
+
+    const code = (statusObj.code || '').toUpperCase().trim();
+    const statusName = norm(statusObj.name);
+
+    const findByKeyword = (keywords: string[]) =>
+      allDecisionTypes.find((dt) => {
+        const dtName = norm(dt.name);
+        return keywords.some((kw) => dtName.includes(kw));
+      }) || null;
+
+    if (code === 'RAD_ETILDI' || statusName.includes('rad etil')) {
+      return findByKeyword(['rad etil']);
+    }
+    if (
+      code === 'TEGISHLILIGI_BOYICHA' ||
+      statusName.includes('tegishliligi') ||
+      statusName.includes('hududiy')
+    ) {
+      return findByKeyword(['hududiy', 'tegishliligi']);
+    }
+    if (code === 'JINOYAT_ISHI_QOZGATILDI' || statusName.includes('jinoyat ishi qo')) {
+      return findByKeyword(['jinoyat ishi qo']);
+    }
+
+    // Boshqa statuslar uchun nom bo'yicha aniq moslik bo'lsa avtomatik bog'lanadi
+    return (
+      allDecisionTypes.find((dt) => {
+        const dtName = norm(dt.name);
+        return dtName === statusName || (statusName.length >= 6 && dtName.includes(statusName));
+      }) || null
+    );
+  }
+
   async update(
     id: string,
     dto: UpdateApplicationDto,
@@ -1615,6 +1662,7 @@ export class ApplicationsService {
       await this.applicationRepo.manager.transaction(async (manager) => {
         const txAppRepo = manager.getRepository(Application);
         const txStatusRepo = manager.getRepository(ApplicationStatusEntity);
+        const txDecisionTypeRepo = manager.getRepository(DecisionType);
         const txHistoryRepo = manager.getRepository(ApplicationStatusHistory);
         const txCustomFieldRepo = manager.getRepository(ApplicationCustomField);
 
@@ -1629,32 +1677,24 @@ export class ApplicationsService {
           );
         }
 
-        // Status o'zgarayotgan bo'lsa, dinamik status qoidalarini tekshiramiz
+        // Status o'zgarayotgan bo'lsa va foydalanuvchi alohida qaror turi bermagan bo'lsa,
+        // mos qaror turini avtomatik bog'lab ketamiz (takroriy kiritish va xatolikni oldini olish uchun)
         const nextStatusId = resolved.status_id || application.status_id;
         const nextStatusObj = nextStatusId
           ? await txStatusRepo.findOne({ where: { id: nextStatusId } })
           : null;
         const isStatusChanged = Boolean(nextStatusId && nextStatusId !== oldStatusId);
 
-        const effectiveDecisionTypeId =
-          resolved.decision_type_id !== undefined
-            ? resolved.decision_type_id
-            : application.decision_type_id;
-        const effectiveRejectionReasonId =
-          resolved.rejection_reason_id !== undefined
-            ? resolved.rejection_reason_id
-            : application.rejection_reason_id;
-
-        if (isStatusChanged && nextStatusObj) {
-          if (nextStatusObj.requires_decision && !effectiveDecisionTypeId) {
-            throw new BadRequestException(
-              `«${nextStatusObj.name}» holatiga o‘tkazish uchun yakuniy qaror turini tanlash majburiy`,
-            );
-          }
-          if (nextStatusObj.requires_rejection_reason && !effectiveRejectionReasonId) {
-            throw new BadRequestException(
-              `«${nextStatusObj.name}» holatiga o‘tkazish uchun rad etish sababini tanlash majburiy`,
-            );
+        if (isStatusChanged && nextStatusObj && dto.decision_type_id === undefined) {
+          const autoDecisionType = await this.resolveAutoDecisionTypeForStatus(
+            txDecisionTypeRepo,
+            nextStatusObj,
+          );
+          if (autoDecisionType) {
+            resolved.decision_type_id = autoDecisionType.id;
+            if (!application.decision_date && !dto.decision_date) {
+              application.decision_date = new Date();
+            }
           }
         }
 
