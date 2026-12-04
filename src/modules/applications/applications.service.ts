@@ -906,57 +906,49 @@ export class ApplicationsService {
     const relations = {
       application_status: true,
       awareness_status: true,
-      parent_application: true,
-      root_application: true,
       documents: true,
       source: true,
       department_service: true,
       rejection_reason: true,
       decision_type: true,
-      workplace: true,
       created_by: true,
       citizen: {
         district: true,
         neighborhood: true,
-        occupation_category: true,
-        occupation: true,
-        workplace: true,
       },
       district: true,
       crime: true,
-      crime_method: { fields: true },
-      card: { bank: true, citizen: true },
-      damages: { bank: true, payment_provider: true },
+      crime_method: true,
+      card: true,
+      damages: true,
       external_systems: { external_system: true },
       transfer: {
-        payment_provider: true,
-        sender_card: { bank: true, citizen: true },
-        receiver_card: { bank: true, citizen: true },
+        sender_card: true,
+        receiver_card: true,
         receiver_identifier: true,
-        custom_fields: {
-          bank: true,
-          card: true,
-          citizen: true,
-        },
       },
       custom_fields: {
-        citizen: {
-          district: true,
-          neighborhood: true,
-          occupation_category: true,
-          occupation: true,
-          workplace: true,
-        },
-        card: { bank: true, citizen: true },
-        crime: true,
-        district: true,
-        transfer: {
-          payment_provider: true,
-          sender_card: { bank: true, citizen: true },
-          receiver_card: { bank: true, citizen: true },
-          receiver_identifier: true,
-        },
+        card: true,
+        transfer: true,
       },
+    };
+
+    const sanitizeListItems = (list: Application[]) => {
+      for (const item of list) {
+        delete (item as Partial<Application>).suspect_tree;
+        if (item.created_by) {
+          item.created_by = {
+            id: item.created_by.id,
+            first_name: item.created_by.first_name,
+            last_name: item.created_by.last_name,
+          } as User;
+        }
+        if (Array.isArray(item.documents)) {
+          item.documents = item.documents.map(
+            (doc) => ({ id: doc.id, title: doc.title }) as Application['documents'][number],
+          );
+        }
+      }
     };
 
     if (
@@ -1011,6 +1003,7 @@ export class ApplicationsService {
       const total = filtered.length;
       const skip = (page - 1) * limit;
       const paginatedItems = filtered.slice(skip, skip + limit);
+      sanitizeListItems(paginatedItems);
       const totalPages = Math.ceil(total / limit) || 1;
 
       return {
@@ -1045,6 +1038,7 @@ export class ApplicationsService {
       items.sort((a, b) => (orderMap.get(a.id) ?? 0) - (orderMap.get(b.id) ?? 0));
       await this.relationsService.attachRelationsSummaries(items, allowedDistrictIds);
       await this.attachChainCounts(items);
+      sanitizeListItems(items);
     }
 
     const totalPages = Math.ceil(total / limit) || 1;

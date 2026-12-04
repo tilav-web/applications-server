@@ -149,7 +149,7 @@ export class ApplicationsStatisticsService {
   ) {
     const now = new Date();
     let start: Date;
-    let end: Date = new Date();
+    let end: Date = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
 
     if (period === 'today') {
       start = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);

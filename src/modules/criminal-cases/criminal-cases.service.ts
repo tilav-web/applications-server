@@ -436,6 +436,14 @@ export class CriminalCasesService {
       }
       for (const item of items) {
         item.linked_applications_count = countMap.get(item.id) || 0;
+        delete (item as Partial<CriminalCase>).fabula_search_latin;
+        if (item.created_by) {
+          item.created_by = {
+            id: item.created_by.id,
+            first_name: item.created_by.first_name,
+            last_name: item.created_by.last_name,
+          } as User;
+        }
       }
     }
 
