@@ -331,4 +331,73 @@ describe('ApplicationsStatisticsService', () => {
       expect(stats.recentApplications[0].date).toBe(new Date(todayIso).toISOString());
     });
   });
+
+  describe('getDistrictReport', () => {
+    it('aggregates district rows, crime & method counts, statuses, SLA overdue, and excludes duplicate loss', async () => {
+      const now = new Date();
+      const pastDeadline = new Date(now.getTime() - 24 * 60 * 60 * 1000);
+
+      districtRepo.find.mockResolvedValue([
+        { id: 'd-qarshi', name: 'Qarshi sh.', region: { code: 'QASHQADARYO' } },
+        { id: 'd-koson', name: 'Koson t.', region: { code: 'QASHQADARYO' } },
+      ]);
+
+      const appsQb = createMockQb({
+        getMany: jest.fn().mockResolvedValue([
+          {
+            id: 'a1',
+            status: ApplicationStatus.HAL_QILINDI,
+            repeat_type: ApplicationRepeatType.PRIMARY,
+            date: now,
+            created_at: now,
+            closed_at: now,
+            deadline_at: pastDeadline,
+            district: { id: 'd-qarshi', name: 'Qarshi sh.' },
+            crime: { id: 'c-fraud', article: 'Firibgarlik', title: 'Firibgarlik', sort_order: 1 },
+            crime_method: { id: 'm-tg', name: 'Telegram', sort_order: 1 },
+            awareness_status: { id: 'aw1', is_informed: true },
+            transfer: { id: 't1', amount: 1_500_000, currency: 'UZS', is_transit: false },
+          },
+          {
+            id: 'a2',
+            status: ApplicationStatus.JARAYONDA,
+            repeat_type: ApplicationRepeatType.DUPLICATE,
+            date: now,
+            created_at: now,
+            closed_at: null,
+            deadline_at: pastDeadline,
+            criminal_case_id: 'cc-1',
+            district: { id: 'd-qarshi', name: 'Qarshi sh.' },
+            crime: { id: 'c-theft', article: "O'g'rilik", title: "O'g'rilik", sort_order: 2 },
+            crime_method: { id: 'm-apk', name: 'Zararli APK', sort_order: 1 },
+            awareness_status: { id: 'aw2', is_informed: false },
+            transfer: { id: 't2', amount: 9_000_000, currency: 'UZS', is_transit: false },
+          },
+        ]),
+      });
+      applicationRepo.createQueryBuilder.mockReturnValueOnce(appsQb);
+
+      const report = await service.getDistrictReport('month', undefined, undefined, ADMIN_USER);
+
+      expect(report.rows).toHaveLength(2);
+      const qarshi = report.rows.find((r) => r.districtId === 'd-qarshi')!;
+      const koson = report.rows.find((r) => r.districtId === 'd-koson')!;
+
+      expect(qarshi.totalCount).toBe(2);
+      expect(qarshi.resolvedCount).toBe(1);
+      expect(qarshi.inProgressCount).toBe(1);
+      expect(qarshi.repeatCount).toBe(1);
+      expect(qarshi.slaOverdueCount).toBe(1);
+      expect(qarshi.criminalCaseCount).toBe(1);
+      expect(qarshi.informedCount).toBe(1);
+      // Duplicate a2 zarar summasiga kirmasligi kerak -> faqat 1,500,000
+      expect(qarshi.totalLoss).toBe(1_500_000);
+      expect(qarshi.crimeCounts['c-fraud']).toBe(1);
+      expect(qarshi.crimeCounts['c-theft']).toBe(1);
+      expect(qarshi.methodCounts['c-fraud']['m-tg']).toBe(1);
+      expect(koson.totalCount).toBe(0);
+      expect(report.summary.totalCount).toBe(2);
+      expect(report.crimeCatalog.map((c) => c.id)).toEqual(['c-fraud', 'c-theft']);
+    });
+  });
 });

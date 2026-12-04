@@ -2364,4 +2364,24 @@ export class ApplicationsService {
   ) {
     return this.statisticsService.getStatistics(period, startDate, endDate, currentUser);
   }
+
+  async getDistrictReport(
+    period = 'month',
+    startDate?: string,
+    endDate?: string,
+    currentUser?: JwtAccessPayload,
+  ) {
+    return this.statisticsService.getDistrictReport(period, startDate, endDate, currentUser);
+  }
+
+  async exportDistrictReportExcel(params: {
+    period?: string;
+    startDate?: string;
+    endDate?: string;
+    expandedCrimeIds?: string[];
+    res: Response;
+    currentUser?: JwtAccessPayload;
+  }) {
+    return this.statisticsService.exportDistrictReportExcel(params);
+  }
 }

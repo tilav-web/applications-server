@@ -189,6 +189,41 @@ export class ApplicationsController {
     return this.applicationsService.getStatistics(period, startDate, endDate, currentUser);
   }
 
+  @Get('district-report')
+  getDistrictReport(
+    @Query('period') period?: string,
+    @Query('startDate') startDate?: string,
+    @Query('endDate') endDate?: string,
+    @CurrentUser() currentUser?: JwtAccessPayload,
+  ) {
+    return this.applicationsService.getDistrictReport(period, startDate, endDate, currentUser);
+  }
+
+  @Get('district-report/export')
+  async exportDistrictReport(
+    @Res() res: Response,
+    @Query('period') period?: string,
+    @Query('startDate') startDate?: string,
+    @Query('endDate') endDate?: string,
+    @Query('expandedCrimeIds') expandedCrimeIds?: string,
+    @CurrentUser() currentUser?: JwtAccessPayload,
+  ) {
+    const parsedExpanded = expandedCrimeIds
+      ? expandedCrimeIds
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean)
+      : [];
+    return this.applicationsService.exportDistrictReportExcel({
+      period,
+      startDate,
+      endDate,
+      expandedCrimeIds: parsedExpanded,
+      res,
+      currentUser,
+    });
+  }
+
   @Get('by-citizen/:citizenId')
   findByCitizen(
     @Param('citizenId', ParseUUIDPipe) citizenId: string,
