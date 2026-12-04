@@ -52,6 +52,7 @@ import type {
   CreateApplicationDto,
 } from './dto/create-application.dto';
 import type { UpdateApplicationDto } from './dto/update-application.dto';
+import type { BulkApplicationSelectionDto } from './dto/update-row-color.dto';
 import { ApplicationsExcelService } from './export/applications-excel.service';
 import { CyberControlShablonExcelService } from './export/cybercontrol-shablon-excel.service';
 import { ApplicationExternalSystem } from './external-systems/application-external-system.entity';
@@ -2178,8 +2179,103 @@ export class ApplicationsService {
     };
   }
 
+  private async resolveBulkTargetApps(
+    input: string[] | BulkApplicationSelectionDto,
+    currentUser?: JwtAccessPayload,
+  ): Promise<Array<{ id: string; district_id: string | null }>> {
+    const payload: BulkApplicationSelectionDto = Array.isArray(input)
+      ? { mode: 'ids', ids: input }
+      : input;
+    const mode = payload.mode || 'ids';
+
+    if (mode === 'filter') {
+      const filters = payload.filters || {};
+      const result = await this.findAll(
+        {
+          ...(filters as Record<string, string | number | undefined>),
+          page: 1,
+          limit: 50000,
+        },
+        50000,
+        undefined,
+        undefined,
+        currentUser,
+      );
+      const excludedSet = new Set(
+        (payload.excluded_ids || []).filter((id) => typeof id === 'string' && isUUID(id)),
+      );
+      return result.items
+        .filter((a) => !excludedSet.has(a.id))
+        .map((a) => ({ id: a.id, district_id: a.district_id ?? null }));
+    }
+
+    const uniqueIds = Array.from(new Set((payload.ids || []).filter((id) => isUUID(id))));
+    if (uniqueIds.length === 0) {
+      throw new BadRequestException('Kamida bitta ariza tanlanishi shart');
+    }
+
+    const apps = await this.applicationRepo.find({
+      where: { id: In(uniqueIds), is_deleted: false },
+      select: { id: true, district_id: true },
+    });
+
+    if (currentUser && currentUser.role === Role.DISTRICT_OFFICER) {
+      const allowedDistrictIds = (await getAllowedDistrictIds(this.userRepo, currentUser)) ?? [];
+      const scoped = apps.filter(
+        (a) => a.district_id !== null && allowedDistrictIds.includes(a.district_id),
+      );
+      if (scoped.length === 0) {
+        throw new ForbiddenException(
+          "Siz faqat o'zingizga biriktirilgan tuman(lar) arizalarini boshqarishingiz mumkin",
+        );
+      }
+      return scoped;
+    }
+
+    return apps;
+  }
+
+  async bulkRemove(
+    input: string[] | BulkApplicationSelectionDto,
+    currentUser?: JwtAccessPayload,
+  ): Promise<{ success: boolean; affected: number }> {
+    if (currentUser?.role === Role.BOSS) {
+      throw new ForbiddenException(
+        "Rahbar (Boss) hisobi faqat ma'lumotlarni ko'rish (read-only) rejimida ishlaydi",
+      );
+    }
+
+    const targetApps = await this.resolveBulkTargetApps(input, currentUser);
+    if (targetApps.length === 0) {
+      return { success: true, affected: 0 };
+    }
+
+    const actor = currentUser
+      ? await this.userRepo.findOne({ where: { auth_id: currentUser.sub } })
+      : null;
+
+    const now = new Date();
+    const targetIds = targetApps.map((a) => a.id);
+    const CHUNK = 1000;
+    for (let i = 0; i < targetIds.length; i += CHUNK) {
+      const chunk = targetIds.slice(i, i + CHUNK);
+      await this.applicationRepo
+        .createQueryBuilder()
+        .update(Application)
+        .set({
+          is_deleted: true,
+          deleted_at: now,
+          deleted_by_id: actor?.id || null,
+        })
+        .where('id IN (:...chunk)', { chunk })
+        .execute();
+    }
+
+    return { success: true, affected: targetIds.length };
+  }
+
   async bulkUpdateRowColor(
-    ids: string[],
+    input: string[] | BulkApplicationSelectionDto,
     rawColor: string | null | undefined,
     currentUser?: JwtAccessPayload,
   ): Promise<{
@@ -2198,28 +2294,7 @@ export class ApplicationsService {
     }
 
     const color = await this.normalizeRowColor(rawColor);
-    const uniqueIds = Array.from(new Set((ids || []).filter((id) => isUUID(id))));
-    if (uniqueIds.length === 0) {
-      throw new BadRequestException('Kamida bitta ariza tanlanishi shart');
-    }
-
-    const apps = await this.applicationRepo.find({
-      where: { id: In(uniqueIds), is_deleted: false },
-      select: { id: true, district_id: true },
-    });
-
-    let targetApps = apps;
-    if (currentUser && currentUser.role === Role.DISTRICT_OFFICER) {
-      const allowedDistrictIds = (await getAllowedDistrictIds(this.userRepo, currentUser)) ?? [];
-      targetApps = apps.filter(
-        (a) => a.district_id !== null && allowedDistrictIds.includes(a.district_id),
-      );
-      if (targetApps.length === 0) {
-        throw new ForbiddenException(
-          "Siz faqat o'zingizga biriktirilgan tuman(lar) arizalarini belgilashingiz mumkin",
-        );
-      }
-    }
+    const targetApps = await this.resolveBulkTargetApps(input, currentUser);
 
     if (targetApps.length === 0) {
       throw new NotFoundException('Tanlangan arizalar topilmadi');
@@ -2230,31 +2305,38 @@ export class ApplicationsService {
     const actorBy = color ? actorName : null;
     const updatedAtIso = now ? now.toISOString() : null;
 
-    await this.applicationRepo.update(
-      { id: In(targetApps.map((a) => a.id)) },
-      {
-        row_color: color,
-        row_color_by: actorBy,
-        row_color_updated_at: now,
-      },
-    );
+    const targetIds = targetApps.map((a) => a.id);
+    const CHUNK = 1000;
+    for (let i = 0; i < targetIds.length; i += CHUNK) {
+      const chunk = targetIds.slice(i, i + CHUNK);
+      await this.applicationRepo.update(
+        { id: In(chunk) },
+        {
+          row_color: color,
+          row_color_by: actorBy,
+          row_color_updated_at: now,
+        },
+      );
+    }
 
+    // SSE broadcastini katta ommaviy o'zgarishda haddan tashqari katta payload bo'lmasligi uchun 500 tagacha yuboramiz
+    const broadcastItems = targetApps.slice(0, 500).map((app) => ({
+      id: app.id,
+      district_id: app.district_id ?? null,
+      row_color: color,
+      row_color_by: actorBy,
+      row_color_updated_at: updatedAtIso,
+    }));
     this.realtimeService.broadcastRowColorUpdate({
       type: 'row_color_updated',
-      items: targetApps.map((app) => ({
-        id: app.id,
-        district_id: app.district_id ?? null,
-        row_color: color,
-        row_color_by: actorBy,
-        row_color_updated_at: updatedAtIso,
-      })),
+      items: broadcastItems,
       actor_auth_id: currentUser?.sub ?? null,
       actor_name: actorName,
     });
 
     return {
       updatedCount: targetApps.length,
-      items: targetApps.map((app) => ({
+      items: targetApps.slice(0, 500).map((app) => ({
         id: app.id,
         row_color: color,
         row_color_by: actorBy,

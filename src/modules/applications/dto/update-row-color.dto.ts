@@ -1,6 +1,7 @@
 import {
-  ArrayMinSize,
   IsArray,
+  IsIn,
+  IsObject,
   IsOptional,
   IsString,
   IsUUID,
@@ -20,12 +21,27 @@ export class UpdateRowColorDto {
   row_color?: ApplicationRowColor | null;
 }
 
-export class BulkUpdateRowColorDto {
-  @IsArray({ message: 'Arizalar ID ro‘yxati massiv bo‘lishi kerak' })
-  @ArrayMinSize(1, { message: 'Kamida bitta ariza tanlanishi shart' })
-  @IsUUID('all', { each: true, message: 'Ariza ID formati noto‘g‘ri' })
-  ids: string[];
+export class BulkApplicationSelectionDto {
+  @IsOptional()
+  @IsIn(['ids', 'filter'])
+  mode?: 'ids' | 'filter';
 
+  @IsOptional()
+  @IsArray({ message: 'Arizalar ID ro‘yxati massiv bo‘lishi kerak' })
+  @IsUUID('all', { each: true, message: 'Ariza ID formati noto‘g‘ri' })
+  ids?: string[];
+
+  @IsOptional()
+  @IsArray()
+  @IsUUID('all', { each: true })
+  excluded_ids?: string[];
+
+  @IsOptional()
+  @IsObject()
+  filters?: Record<string, unknown>;
+}
+
+export class BulkUpdateRowColorDto extends BulkApplicationSelectionDto {
   @IsOptional()
   @ValidateIf((_, value) => value !== null && value !== undefined && value !== '')
   @IsString({ message: 'Rang matn ko‘rinishida bo‘lishi kerak' })

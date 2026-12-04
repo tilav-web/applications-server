@@ -123,7 +123,7 @@ describe('CriminalCasesService', () => {
       userRepo as never,
     );
 
-    return { service, applicationRepo, savedApps, savedHistory };
+    return { service, criminalCaseRepo, applicationRepo, savedApps, savedHistory };
   }
 
   it('enforces strict 1:N — rejects linking an application already attached to another criminal case', async () => {
@@ -253,5 +253,44 @@ describe('CriminalCasesService', () => {
         role: Role.DISTRICT_OFFICER,
       } as never),
     ).rejects.toThrow(ForbiddenException);
+  });
+
+  it('supports filter-based bulkUpdateSolved with excluded_ids', async () => {
+    const { service, criminalCaseRepo } = buildService();
+    const andWhereCalls: Array<[string, Record<string, unknown> | undefined]> = [];
+    const filterQb = {
+      leftJoin: jest.fn().mockReturnThis(),
+      select: jest.fn().mockReturnThis(),
+      where: jest.fn().mockReturnThis(),
+      andWhere: jest.fn((sql: string, params?: Record<string, unknown>) => {
+        andWhereCalls.push([sql, params]);
+        return filterQb;
+      }),
+      getRawMany: jest.fn().mockResolvedValue([{ id: 'cc-1' }, { id: 'cc-2' }]),
+    };
+    const updateQb = {
+      update: jest.fn().mockReturnThis(),
+      set: jest.fn().mockReturnThis(),
+      where: jest.fn().mockReturnThis(),
+      execute: jest.fn().mockResolvedValue({ affected: 2 }),
+    };
+    criminalCaseRepo.createQueryBuilder
+      .mockReturnValueOnce(filterQb as never)
+      .mockReturnValueOnce(updateQb);
+
+    const res = await service.bulkUpdateSolved(
+      {
+        mode: 'filter',
+        excluded_ids: ['cc-excluded-1'],
+        filters: { is_solved: 'false', district_id: 'dist-koson' },
+      },
+      true,
+      { sub: 'auth-admin', role: Role.ADMIN } as never,
+    );
+
+    expect(res).toEqual({ success: true, affected: 2 });
+    expect(andWhereCalls.some(([sql]) => sql.includes('NOT IN (:...excludedIds)'))).toBe(true);
+    expect(andWhereCalls.some(([sql]) => sql.includes('cc.is_solved = false'))).toBe(true);
+    expect(updateQb.execute).toHaveBeenCalledTimes(1);
   });
 });

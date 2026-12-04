@@ -11,7 +11,7 @@ import {
 import { InjectRepository } from '@nestjs/typeorm';
 import * as ExcelJS from 'exceljs';
 import type { Response } from 'express';
-import { type EntityManager, Repository } from 'typeorm';
+import { type EntityManager, In, Repository } from 'typeorm';
 
 import { CrimeGravity } from '../../common/enums/crime-gravity.enum';
 import { Role } from '../../common/enums/role.enum';
@@ -629,7 +629,7 @@ export class DetectedCrimesService {
     currentUser?: JwtAccessPayload,
   ): Promise<PaginatedResult<DetectedCrime>> {
     const page = Math.max(1, Number(params.page) || 1);
-    const limit = Math.min(100, Math.max(1, Number(params.limit) || 15));
+    const limit = Math.min(200, Math.max(1, Number(params.limit) || 15));
     const skip = (page - 1) * limit;
 
     const qb = this.repo
@@ -996,6 +996,172 @@ export class DetectedCrimesService {
       item.deadline_at ? new Date(item.deadline_at).getTime() : undefined,
     );
     return { success: true, message: "Aniqlangan jinoyat o'chirildi" };
+  }
+
+  private async resolveBulkDetectedCrimeIds(
+    payload: {
+      mode?: 'ids' | 'filter';
+      ids?: string[];
+      excluded_ids?: string[];
+      filters?: Record<string, string | undefined>;
+    },
+    currentUser?: JwtAccessPayload,
+  ): Promise<Array<{ id: string; created_by_id: string | null; detected_by_id: string | null }>> {
+    const allowedDistrictIds = await getAllowedDistrictIds(this.userRepo, currentUser);
+    if (allowedDistrictIds !== null && allowedDistrictIds.length === 0) {
+      return [];
+    }
+
+    const mode = payload.mode || 'ids';
+    if (mode === 'filter') {
+      const qb = this.repo
+        .createQueryBuilder('dc')
+        .leftJoin('dc.district', 'district')
+        .leftJoin('dc.neighborhood', 'neighborhood')
+        .leftJoin('dc.crime', 'crime')
+        .leftJoin('dc.detection_source', 'source')
+        .leftJoin('dc.crime_status', 'cst')
+        .leftJoin('dc.application_status', 'st')
+        .leftJoin('dc.investigating_organ', 'organ')
+        .leftJoin('dc.investigator', 'investigator')
+        .leftJoin('dc.suspects', 'suspects')
+        .leftJoin('suspects.citizen', 'suspect_citizen')
+        .select('dc.id', 'id')
+        .addSelect('dc.created_by_id', 'created_by_id')
+        .addSelect('dc.detected_by_id', 'detected_by_id')
+        .where('dc.is_deleted = false');
+
+      this.applyDetectedCrimeFilters(qb, payload.filters || {}, allowedDistrictIds);
+
+      const excluded = Array.from(new Set((payload.excluded_ids || []).filter(Boolean)));
+      if (excluded.length > 0) {
+        qb.andWhere('dc.id NOT IN (:...excludedIds)', { excludedIds: excluded });
+      }
+
+      const raw = await qb.getRawMany<{
+        id: string;
+        created_by_id: string | null;
+        detected_by_id: string | null;
+      }>();
+      const dedup = new Map<
+        string,
+        { id: string; created_by_id: string | null; detected_by_id: string | null }
+      >();
+      for (const r of raw) dedup.set(r.id, r);
+      return Array.from(dedup.values());
+    }
+
+    const uniqueIds = Array.from(new Set((payload.ids || []).filter(Boolean)));
+    if (uniqueIds.length === 0) {
+      throw new BadRequestException('Kamida 1 ta aniqlangan jinoyat tanlanishi shart');
+    }
+
+    const rows = await this.repo.find({
+      where: { id: In(uniqueIds), is_deleted: false },
+      select: { id: true, district_id: true, created_by_id: true, detected_by_id: true },
+    });
+
+    if (allowedDistrictIds !== null) {
+      for (const r of rows) {
+        assertDistrictAccess(
+          allowedDistrictIds,
+          r.district_id,
+          "Siz faqat o'zingizga biriktirilgan tuman(lar) ma'lumotlarini boshqara olasiz",
+        );
+      }
+    }
+
+    return rows.map((r) => ({
+      id: r.id,
+      created_by_id: r.created_by_id,
+      detected_by_id: r.detected_by_id,
+    }));
+  }
+
+  async bulkRemove(
+    payload: {
+      mode?: 'ids' | 'filter';
+      ids?: string[];
+      excluded_ids?: string[];
+      filters?: Record<string, string | undefined>;
+    },
+    currentUser?: JwtAccessPayload,
+  ): Promise<{ success: boolean; affected: number }> {
+    if (currentUser?.role === Role.BOSS || currentUser?.role === Role.USER) {
+      throw new ForbiddenException("Rahbar (Boss) hisobi faqat ko'rish rejimida ishlaydi");
+    }
+
+    const actorUser = await this.getUserWithDistricts(currentUser);
+    let targets = await this.resolveBulkDetectedCrimeIds(payload, currentUser);
+
+    if (currentUser && currentUser.role !== Role.SUPER_ADMIN && currentUser.role !== Role.ADMIN) {
+      const actorId = actorUser?.id;
+      targets = targets.filter(
+        (t) => Boolean(actorId) && (t.created_by_id === actorId || t.detected_by_id === actorId),
+      );
+      if (targets.length === 0) {
+        throw new ForbiddenException(
+          "Faqat o'zingiz kiritgan aniqlangan jinoyatlarni o'chira olasiz",
+        );
+      }
+    }
+
+    if (targets.length === 0) {
+      return { success: true, affected: 0 };
+    }
+
+    const now = new Date();
+    const targetIds = targets.map((t) => t.id);
+    const CHUNK = 1000;
+    for (let i = 0; i < targetIds.length; i += CHUNK) {
+      const chunk = targetIds.slice(i, i + CHUNK);
+      await this.repo
+        .createQueryBuilder()
+        .update(DetectedCrime)
+        .set({
+          is_deleted: true,
+          deleted_at: now,
+          deleted_by_id: actorUser?.id || null,
+        })
+        .where('id IN (:...chunk)', { chunk })
+        .execute();
+    }
+
+    return { success: true, affected: targetIds.length };
+  }
+
+  async bulkUpdateSolved(
+    payload: {
+      mode?: 'ids' | 'filter';
+      ids?: string[];
+      excluded_ids?: string[];
+      filters?: Record<string, string | undefined>;
+    },
+    isSolved: boolean,
+    currentUser?: JwtAccessPayload,
+  ): Promise<{ success: boolean; affected: number }> {
+    if (currentUser?.role === Role.BOSS || currentUser?.role === Role.USER) {
+      throw new ForbiddenException("Rahbar (Boss) hisobi faqat ko'rish rejimida ishlaydi");
+    }
+
+    const targets = await this.resolveBulkDetectedCrimeIds(payload, currentUser);
+    if (targets.length === 0) {
+      return { success: true, affected: 0 };
+    }
+
+    const targetIds = targets.map((t) => t.id);
+    const CHUNK = 1000;
+    for (let i = 0; i < targetIds.length; i += CHUNK) {
+      const chunk = targetIds.slice(i, i + CHUNK);
+      await this.repo
+        .createQueryBuilder()
+        .update(DetectedCrime)
+        .set({ is_solved: Boolean(isSolved) })
+        .where('id IN (:...chunk)', { chunk })
+        .execute();
+    }
+
+    return { success: true, affected: targetIds.length };
   }
 
   async getStats(currentUser?: JwtAccessPayload) {

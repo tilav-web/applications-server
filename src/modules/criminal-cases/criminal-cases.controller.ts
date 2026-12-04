@@ -105,7 +105,7 @@ export class CriminalCasesController {
     @Query('date_to') date_to?: string,
     @CurrentUser() currentUser?: JwtAccessPayload,
   ) {
-    const pagination = normalizePagination(page, limit, 25, 10000);
+    const pagination = normalizePagination(page, limit, 25);
     return this.service.findAll(
       {
         ...pagination,
@@ -146,7 +146,7 @@ export class CriminalCasesController {
   @Post('bulk-delete')
   @Roles(...WRITE_ROLES)
   bulkRemove(@Body() dto: BulkCriminalCaseIdsDto, @CurrentUser() currentUser?: JwtAccessPayload) {
-    return this.service.bulkRemove(dto.ids, currentUser);
+    return this.service.bulkRemove(dto, currentUser);
   }
 
   @Patch('bulk-solved')
@@ -155,7 +155,7 @@ export class CriminalCasesController {
     @Body() dto: BulkCriminalCaseSolvedDto,
     @CurrentUser() currentUser?: JwtAccessPayload,
   ) {
-    return this.service.bulkUpdateSolved(dto.ids, dto.is_solved, currentUser);
+    return this.service.bulkUpdateSolved(dto, dto.is_solved, currentUser);
   }
 
   @Get(':id')

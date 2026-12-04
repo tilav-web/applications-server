@@ -3,6 +3,7 @@ import {
   IsArray,
   IsBoolean,
   IsDateString,
+  IsIn,
   IsObject,
   IsOptional,
   IsString,
@@ -165,11 +166,34 @@ export class LinkApplicationsDto {
   application_ids: string[];
 }
 
+export interface CriminalCaseBulkFilters {
+  search?: string;
+  district_id?: string;
+  crime_id?: string;
+  link_state?: 'all' | 'linked' | 'unlinked';
+  is_solved?: string;
+  date_from?: string;
+  date_to?: string;
+}
+
 export class BulkCriminalCaseIdsDto {
+  @IsOptional()
+  @IsIn(['ids', 'filter'])
+  mode?: 'ids' | 'filter';
+
+  @IsOptional()
   @IsArray()
-  @ArrayMinSize(1, { message: 'Kamida 1 ta jinoyat ishi tanlanishi shart' })
   @IsUUID('4', { each: true })
-  ids: string[];
+  ids?: string[];
+
+  @IsOptional()
+  @IsArray()
+  @IsUUID('4', { each: true })
+  excluded_ids?: string[];
+
+  @IsOptional()
+  @IsObject()
+  filters?: CriminalCaseBulkFilters;
 }
 
 export class BulkCriminalCaseSolvedDto extends BulkCriminalCaseIdsDto {

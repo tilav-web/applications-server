@@ -33,6 +33,8 @@ import { DetectedCrimesImportService } from './detected-crimes-import.service';
 import { DetectedCrimesImportTemplateService } from './detected-crimes-import-template.service';
 import { DetectionSourcesService } from './detection-sources.service';
 import {
+  BulkDetectedCrimeSelectionDto,
+  BulkDetectedCrimeSolvedDto,
   CreateDetectedCrimeStatusDto,
   CreateDetectionSourceDto,
   CreateInvestigatingOrganDto,
@@ -392,6 +394,24 @@ export class DetectedCrimesController {
   ) {
     const buffer = assertValidXlsxBuffer(file);
     return this.importService.commit(buffer, currentUser);
+  }
+
+  @Post('bulk-delete')
+  @Roles(...CRIME_WRITE_ROLES)
+  bulkRemove(
+    @Body() dto: BulkDetectedCrimeSelectionDto,
+    @CurrentUser() currentUser?: JwtAccessPayload,
+  ) {
+    return this.service.bulkRemove(dto, currentUser);
+  }
+
+  @Patch('bulk-solved')
+  @Roles(...CRIME_WRITE_ROLES)
+  bulkUpdateSolved(
+    @Body() dto: BulkDetectedCrimeSolvedDto,
+    @CurrentUser() currentUser?: JwtAccessPayload,
+  ) {
+    return this.service.bulkUpdateSolved(dto, dto.is_solved, currentUser);
   }
 
   @Get(':id')

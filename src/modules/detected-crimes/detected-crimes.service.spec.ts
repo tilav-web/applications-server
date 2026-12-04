@@ -290,7 +290,7 @@ describe('DetectedCrimesService', () => {
   });
 
   describe('findAll & repeat/citizen lookups', () => {
-    it('escapes LIKE wildcards in search, caps limit at 100, and fails closed for officer without districts', async () => {
+    it('escapes LIKE wildcards in search, caps limit at 200, and fails closed for officer without districts', async () => {
       const qb = createMockQb({ getManyAndCount: jest.fn().mockResolvedValue([[], 0]) });
       repo.createQueryBuilder.mockReturnValue(qb);
 
@@ -307,7 +307,7 @@ describe('DetectedCrimesService', () => {
       );
       expect(qb.andWhere).toHaveBeenCalledWith('dc.crime_status_id = :cstId', { cstId: 'st-1' });
       expect(res.meta.page).toBe(1);
-      expect(res.meta.limit).toBe(100);
+      expect(res.meta.limit).toBe(200);
 
       userRepo.findOne.mockResolvedValue({ assigned_districts: [] });
       const officerQb = createMockQb();

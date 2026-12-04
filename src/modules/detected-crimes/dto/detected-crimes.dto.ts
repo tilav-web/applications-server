@@ -3,6 +3,7 @@ import {
   IsArray,
   IsBoolean,
   IsEnum,
+  IsIn,
   IsInt,
   IsNotEmpty,
   IsNumber,
@@ -776,4 +777,29 @@ export class UpdateInvestigatorDto {
   @IsOptional()
   @IsBoolean()
   is_active?: boolean;
+}
+
+export class BulkDetectedCrimeSelectionDto {
+  @IsOptional()
+  @IsIn(['ids', 'filter'])
+  mode?: 'ids' | 'filter';
+
+  @IsOptional()
+  @IsArray()
+  @IsUUID('4', { each: true })
+  ids?: string[];
+
+  @IsOptional()
+  @IsArray()
+  @IsUUID('4', { each: true })
+  excluded_ids?: string[];
+
+  @IsOptional()
+  @IsObject()
+  filters?: Record<string, string | undefined>;
+}
+
+export class BulkDetectedCrimeSolvedDto extends BulkDetectedCrimeSelectionDto {
+  @IsBoolean()
+  is_solved: boolean;
 }

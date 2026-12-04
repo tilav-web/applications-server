@@ -28,7 +28,11 @@ import { CreateApplicationDto } from './dto/create-application.dto';
 import { ExportCyberControlDto } from './dto/export-cybercontrol.dto';
 import { ExtendDeadlineDto } from './dto/extend-deadline.dto';
 import { UpdateApplicationDto } from './dto/update-application.dto';
-import { BulkUpdateRowColorDto, UpdateRowColorDto } from './dto/update-row-color.dto';
+import {
+  BulkApplicationSelectionDto,
+  BulkUpdateRowColorDto,
+  UpdateRowColorDto,
+} from './dto/update-row-color.dto';
 import { APPLICATION_MASTER_TEMPLATE } from './schemas/default-application-template.schema';
 
 @Controller('applications')
@@ -284,6 +288,22 @@ export class ApplicationsController {
     return this.applicationsService.findOne(id, currentUser);
   }
 
+  @Post('bulk/delete')
+  @Roles(
+    Role.SUPER_ADMIN,
+    Role.ADMIN,
+    Role.STAFF,
+    Role.INSPECTOR,
+    Role.OPERATOR,
+    Role.DISTRICT_OFFICER,
+  )
+  bulkRemove(
+    @Body() body: BulkApplicationSelectionDto,
+    @CurrentUser() currentUser?: JwtAccessPayload,
+  ) {
+    return this.applicationsService.bulkRemove(body, currentUser);
+  }
+
   @Patch('bulk/row-color')
   @Roles(
     Role.SUPER_ADMIN,
@@ -297,7 +317,7 @@ export class ApplicationsController {
     @Body() body: BulkUpdateRowColorDto,
     @CurrentUser() currentUser?: JwtAccessPayload,
   ) {
-    return this.applicationsService.bulkUpdateRowColor(body.ids, body.row_color, currentUser);
+    return this.applicationsService.bulkUpdateRowColor(body, body.row_color, currentUser);
   }
 
   @Patch(':id/row-color')

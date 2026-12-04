@@ -6,7 +6,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { In, IsNull, Repository } from 'typeorm';
+import { In, IsNull, Repository, type SelectQueryBuilder } from 'typeorm';
 
 import { Role } from '../../common/enums/role.enum';
 import type { JwtAccessPayload } from '../../common/types/jwt-payload.interface';
@@ -31,7 +31,12 @@ import { InvestigatingOrgan } from '../detected-crimes/entities/investigating-or
 import { Investigator } from '../detected-crimes/entities/investigator.entity';
 import { User } from '../users/user.entity';
 import { buildCriminalCaseSearchLatin, extractCardNumbersFromText } from './criminal-cases.utils';
-import type { CreateCriminalCaseDto, UpdateCriminalCaseDto } from './dto/criminal-case.dto';
+import type {
+  BulkCriminalCaseIdsDto,
+  CreateCriminalCaseDto,
+  CriminalCaseBulkFilters,
+  UpdateCriminalCaseDto,
+} from './dto/criminal-case.dto';
 import { CriminalCase } from './entities/criminal-case.entity';
 
 export interface CriminalCaseListQuery {
@@ -171,49 +176,11 @@ export class CriminalCasesService {
     }
   }
 
-  async findAll(
-    query: CriminalCaseListQuery,
-    currentUser?: JwtAccessPayload,
-  ): Promise<{
-    items: CriminalCase[];
-    meta: {
-      total: number;
-      page: number;
-      limit: number;
-      totalPages: number;
-      hasNextPage: boolean;
-      hasPreviousPage: boolean;
-    };
-  }> {
-    const page = Math.max(1, Number(query.page) || 1);
-    const limit = Math.min(10000, Math.max(1, Number(query.limit) || 25));
-
-    const allowedDistrictIds = await getAllowedDistrictIds(this.userRepo, currentUser);
-    if (allowedDistrictIds !== null && allowedDistrictIds.length === 0) {
-      return {
-        items: [],
-        meta: {
-          total: 0,
-          page,
-          limit,
-          totalPages: 0,
-          hasNextPage: false,
-          hasPreviousPage: false,
-        },
-      };
-    }
-
-    const qb = this.criminalCaseRepo
-      .createQueryBuilder('cc')
-      .leftJoinAndSelect('cc.crime', 'crime')
-      .leftJoinAndSelect('cc.district', 'district')
-      .leftJoinAndSelect('cc.neighborhood', 'neighborhood')
-      .leftJoinAndSelect('cc.cyber_district', 'cyber_district')
-      .leftJoinAndSelect('cc.investigating_organ', 'organ')
-      .leftJoinAndSelect('cc.investigator', 'investigator')
-      .leftJoinAndSelect('cc.created_by', 'created_by')
-      .where('cc.is_deleted = false');
-
+  private applyListFilters(
+    qb: SelectQueryBuilder<CriminalCase>,
+    query: CriminalCaseBulkFilters,
+    allowedDistrictIds: string[] | null,
+  ): void {
     if (allowedDistrictIds !== null) {
       qb.andWhere(
         '(cc.district_id IN (:...allowedIds) OR cc.cyber_district_id IN (:...allowedIds))',
@@ -287,6 +254,98 @@ export class CriminalCasesService {
       }
       qb.andWhere(`(${clauses.join(' OR ')})`, params);
     }
+  }
+
+  private async resolveBulkTargetIds(
+    input: string[] | BulkCriminalCaseIdsDto,
+    allowedDistrictIds: string[] | null,
+  ): Promise<string[]> {
+    const payload: BulkCriminalCaseIdsDto = Array.isArray(input)
+      ? { mode: 'ids', ids: input }
+      : input;
+    const mode = payload.mode || 'ids';
+
+    if (allowedDistrictIds !== null && allowedDistrictIds.length === 0) {
+      return [];
+    }
+
+    if (mode === 'filter') {
+      const qb = this.criminalCaseRepo
+        .createQueryBuilder('cc')
+        .leftJoin('cc.investigating_organ', 'organ')
+        .leftJoin('cc.investigator', 'investigator')
+        .select('cc.id', 'id')
+        .where('cc.is_deleted = false');
+
+      this.applyListFilters(qb, payload.filters || {}, allowedDistrictIds);
+
+      const excluded = Array.from(new Set((payload.excluded_ids || []).filter(Boolean)));
+      if (excluded.length > 0) {
+        qb.andWhere('cc.id NOT IN (:...excludedIds)', { excludedIds: excluded });
+      }
+
+      const rows = await qb.getRawMany<{ id: string }>();
+      return rows.map((r) => r.id);
+    }
+
+    const uniqueIds = Array.from(new Set((payload.ids || []).filter(Boolean)));
+    if (uniqueIds.length === 0) {
+      throw new BadRequestException('Kamida 1 ta jinoyat ishi tanlanishi shart');
+    }
+
+    const cases = await this.criminalCaseRepo.find({
+      where: { id: In(uniqueIds), is_deleted: false },
+    });
+    for (const cc of cases) {
+      this.assertCaseDistrictAccess(allowedDistrictIds, cc);
+    }
+    return cases.map((c) => c.id);
+  }
+
+  async findAll(
+    query: CriminalCaseListQuery,
+    currentUser?: JwtAccessPayload,
+  ): Promise<{
+    items: CriminalCase[];
+    meta: {
+      total: number;
+      page: number;
+      limit: number;
+      totalPages: number;
+      hasNextPage: boolean;
+      hasPreviousPage: boolean;
+    };
+  }> {
+    const page = Math.max(1, Number(query.page) || 1);
+    const limit = Math.min(200, Math.max(1, Number(query.limit) || 25));
+
+    const allowedDistrictIds = await getAllowedDistrictIds(this.userRepo, currentUser);
+    if (allowedDistrictIds !== null && allowedDistrictIds.length === 0) {
+      return {
+        items: [],
+        meta: {
+          total: 0,
+          page,
+          limit,
+          totalPages: 0,
+          hasNextPage: false,
+          hasPreviousPage: false,
+        },
+      };
+    }
+
+    const qb = this.criminalCaseRepo
+      .createQueryBuilder('cc')
+      .leftJoinAndSelect('cc.crime', 'crime')
+      .leftJoinAndSelect('cc.district', 'district')
+      .leftJoinAndSelect('cc.neighborhood', 'neighborhood')
+      .leftJoinAndSelect('cc.cyber_district', 'cyber_district')
+      .leftJoinAndSelect('cc.investigating_organ', 'organ')
+      .leftJoinAndSelect('cc.investigator', 'investigator')
+      .leftJoinAndSelect('cc.created_by', 'created_by')
+      .where('cc.is_deleted = false');
+
+    this.applyListFilters(qb, query, allowedDistrictIds);
 
     qb.orderBy('cc.initiated_at', 'DESC', 'NULLS LAST')
       .addOrderBy('cc.created_at', 'DESC')
@@ -648,92 +707,76 @@ export class CriminalCasesService {
   }
 
   async bulkRemove(
-    ids: string[],
+    input: string[] | BulkCriminalCaseIdsDto,
     currentUser?: JwtAccessPayload,
   ): Promise<{ success: boolean; affected: number }> {
     this.assertCanWrite(currentUser);
-    const uniqueIds = Array.from(new Set(ids.filter(Boolean))).slice(0, 500);
-    if (uniqueIds.length === 0) {
-      throw new BadRequestException('Kamida 1 ta jinoyat ishi tanlanishi shart');
-    }
-
     const allowedDistrictIds = await getAllowedDistrictIds(this.userRepo, currentUser);
     const actor = currentUser
       ? await this.userRepo.findOne({ where: { auth_id: currentUser.sub } })
       : null;
 
-    const cases = await this.criminalCaseRepo.find({
-      where: { id: In(uniqueIds), is_deleted: false },
-    });
-    if (cases.length === 0) {
+    const targetIds = await this.resolveBulkTargetIds(input, allowedDistrictIds);
+    if (targetIds.length === 0) {
       return { success: true, affected: 0 };
     }
 
-    for (const cc of cases) {
-      this.assertCaseDistrictAccess(allowedDistrictIds, cc);
+    const now = new Date();
+    const CHUNK = 1000;
+    for (let i = 0; i < targetIds.length; i += CHUNK) {
+      const chunk = targetIds.slice(i, i + CHUNK);
+      await this.applicationRepo
+        .createQueryBuilder()
+        .update(Application)
+        .set({ criminal_case_id: null })
+        .where('criminal_case_id IN (:...chunk)', { chunk })
+        .execute();
+
+      await this.criminalCaseRepo
+        .createQueryBuilder()
+        .update(CriminalCase)
+        .set({
+          is_deleted: true,
+          deleted_at: now,
+          deleted_by_id: actor?.id || null,
+        })
+        .where('id IN (:...chunk)', { chunk })
+        .execute();
     }
-
-    const targetIds = cases.map((c) => c.id);
-
-    await this.applicationRepo
-      .createQueryBuilder()
-      .update(Application)
-      .set({ criminal_case_id: null })
-      .where('criminal_case_id IN (:...targetIds)', { targetIds })
-      .execute();
-
-    await this.criminalCaseRepo
-      .createQueryBuilder()
-      .update(CriminalCase)
-      .set({
-        is_deleted: true,
-        deleted_at: new Date(),
-        deleted_by_id: actor?.id || null,
-      })
-      .where('id IN (:...targetIds)', { targetIds })
-      .execute();
 
     return { success: true, affected: targetIds.length };
   }
 
   async bulkUpdateSolved(
-    ids: string[],
+    input: string[] | BulkCriminalCaseIdsDto,
     isSolved: boolean,
     currentUser?: JwtAccessPayload,
   ): Promise<{ success: boolean; affected: number }> {
     this.assertCanWrite(currentUser);
-    const uniqueIds = Array.from(new Set(ids.filter(Boolean))).slice(0, 500);
-    if (uniqueIds.length === 0) {
-      throw new BadRequestException('Kamida 1 ta jinoyat ishi tanlanishi shart');
-    }
-
     const allowedDistrictIds = await getAllowedDistrictIds(this.userRepo, currentUser);
     const actor = currentUser
       ? await this.userRepo.findOne({ where: { auth_id: currentUser.sub } })
       : null;
 
-    const cases = await this.criminalCaseRepo.find({
-      where: { id: In(uniqueIds), is_deleted: false },
-    });
-    if (cases.length === 0) {
+    const targetIds = await this.resolveBulkTargetIds(input, allowedDistrictIds);
+    if (targetIds.length === 0) {
       return { success: true, affected: 0 };
     }
 
-    for (const cc of cases) {
-      this.assertCaseDistrictAccess(allowedDistrictIds, cc);
+    const CHUNK = 1000;
+    for (let i = 0; i < targetIds.length; i += CHUNK) {
+      const chunk = targetIds.slice(i, i + CHUNK);
+      await this.criminalCaseRepo
+        .createQueryBuilder()
+        .update(CriminalCase)
+        .set({
+          is_solved: Boolean(isSolved),
+          solved_raw: isSolved ? 'Ҳа' : 'Йўқ',
+          updated_by_id: actor?.id || null,
+        })
+        .where('id IN (:...chunk)', { chunk })
+        .execute();
     }
-
-    const targetIds = cases.map((c) => c.id);
-    await this.criminalCaseRepo
-      .createQueryBuilder()
-      .update(CriminalCase)
-      .set({
-        is_solved: Boolean(isSolved),
-        solved_raw: isSolved ? 'Ҳа' : 'Йўқ',
-        updated_by_id: actor?.id || null,
-      })
-      .where('id IN (:...targetIds)', { targetIds })
-      .execute();
 
     return { success: true, affected: targetIds.length };
   }
