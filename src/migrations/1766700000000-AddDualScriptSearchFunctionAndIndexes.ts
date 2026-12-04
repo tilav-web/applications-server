@@ -43,10 +43,10 @@ export class AddDualScriptSearchFunctionAndIndexes1766700000000 implements Migra
         );
 
         -- 3) Yumshatish/ayirish belgilari va barcha apostrof turlarini olib tashlash
-        s := TRANSLATE(s, E'ъь''‘’ʻʼ\`´', '');
+        s := TRANSLATE(s, 'ъь''‘’ʻʼ\`´', '');
 
         -- 4) So'z boshidagi "ye" -> "e" (Ешонқудуқ == Yeshonquduq == Eshonquduq)
-        s := REGEXP_REPLACE(s, '(^|[^a-z])ye', E'\\1e', 'g');
+        s := REGEXP_REPLACE(s, '(^|[^a-z])ye', '\\1e', 'g');
 
         -- 5) sh va ch digraflarini himoyalab, qolgan lotin h -> x (Hasanov == Xasanov == Ҳасанов == Хасанов)
         s := REPLACE(s, 'sh', chr(1));
