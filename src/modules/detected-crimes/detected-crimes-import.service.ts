@@ -35,6 +35,7 @@ import { District } from '../applications/districts/district.entity';
 import { Neighborhood } from '../applications/neighborhoods/neighborhood.entity';
 import { SuspectFieldConfig } from '../applications/suspect-fields/suspect-field-config.entity';
 import { Card } from '../applications/transfers/cards/card.entity';
+import type { ImportProgressCallback } from '../import-jobs/import-job.types';
 import { IntelligenceSyncService } from '../intelligence/intelligence-sync.service';
 import { SlaQueueService } from '../notifications/sla-queue.service';
 import { User } from '../users/user.entity';
@@ -2422,8 +2423,29 @@ export class DetectedCrimesImportService {
   async commit(
     buffer: Buffer,
     currentUser?: JwtAccessPayload,
+    onProgress?: ImportProgressCallback,
   ): Promise<DetectedCrimeImportCommitResponse> {
+    onProgress?.({
+      phaseLabel: 'Aniqlangan jinoyatlar Excel fayli tahlil qilinmoqda...',
+      totalRows: 0,
+      processedRows: 0,
+      createdCount: 0,
+      updatedCount: 0,
+      skippedCount: 0,
+      errorCount: 0,
+      caseNumberChangedCount: 0,
+    });
     const { matchedPairs } = await this.parseAndMatchWorkbook(buffer, currentUser);
+    onProgress?.({
+      phaseLabel: `Bazaga yozilmoqda: 0 / ${matchedPairs.length} qator`,
+      totalRows: matchedPairs.length,
+      processedRows: 0,
+      createdCount: 0,
+      updatedCount: 0,
+      skippedCount: 0,
+      errorCount: 0,
+      caseNumberChangedCount: 0,
+    });
 
     const actor = currentUser
       ? await this.userRepo.findOne({ where: { auth_id: currentUser.sub } })
@@ -2890,6 +2912,21 @@ export class DetectedCrimesImportService {
           rowNumber: parsed.rowNumber,
           jiNumber: parsed.jiNumber,
           messages: [err instanceof Error ? err.message : "Noma'lum xatolik"],
+        });
+      }
+
+      const processedDc =
+        createdCount + updatedJiCount + updatedMetaCount + unchangedCount + failedCount;
+      if (onProgress && (processedDc % 5 === 0 || processedDc >= matchedPairs.length)) {
+        onProgress({
+          phaseLabel: `Bazaga yozilmoqda: ${processedDc} / ${matchedPairs.length} qator`,
+          totalRows: matchedPairs.length,
+          processedRows: processedDc,
+          createdCount,
+          updatedCount: updatedJiCount + updatedMetaCount,
+          skippedCount: unchangedCount,
+          errorCount: failedCount,
+          caseNumberChangedCount: updatedJiCount,
         });
       }
     }

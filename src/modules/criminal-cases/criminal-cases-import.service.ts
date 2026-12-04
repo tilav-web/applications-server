@@ -17,6 +17,7 @@ import { District } from '../applications/districts/district.entity';
 import { Neighborhood } from '../applications/neighborhoods/neighborhood.entity';
 import { InvestigatingOrgansService } from '../detected-crimes/investigating-organs.service';
 import { InvestigatorsService } from '../detected-crimes/investigators.service';
+import type { ImportProgressCallback } from '../import-jobs/import-job.types';
 import { User } from '../users/user.entity';
 import {
   buildCriminalCaseSearchLatin,
@@ -203,7 +204,19 @@ export class CriminalCasesImportService {
   async importExcel(
     buffer: Buffer,
     currentUser?: JwtAccessPayload,
+    onProgress?: ImportProgressCallback,
   ): Promise<CriminalCaseImportResult> {
+    onProgress?.({
+      phaseLabel: 'Excel fayli ochilmoqda...',
+      totalRows: 0,
+      processedRows: 0,
+      createdCount: 0,
+      updatedCount: 0,
+      skippedCount: 0,
+      errorCount: 0,
+      caseNumberChangedCount: 0,
+    });
+
     const workbook = new ExcelJS.Workbook();
     try {
       await workbook.xlsx.load(buffer as unknown as ArrayBuffer);
@@ -234,6 +247,39 @@ export class CriminalCasesImportService {
     const allDistricts = await this.districtRepo.find();
     const allCrimes = await this.crimeRepo.find();
     const neighborhoodCache = new Map<string, Neighborhood>();
+    const organCache = new Map<
+      string,
+      Awaited<ReturnType<InvestigatingOrgansService['findOrCreate']>>
+    >();
+    const investigatorCache = new Map<
+      string,
+      Awaited<ReturnType<InvestigatorsService['findOrCreate']>>
+    >();
+
+    // Aniq progress foizi uchun faol ma'lumot qatorlari sonini oldindan hisoblaymiz
+    let expectedTotalRows = 0;
+    for (let r = headerRowNumber + 1; r <= sheet.rowCount; r++) {
+      const row = sheet.getRow(r);
+      const extId = colMap.external_stat_id
+        ? cellToString(row.getCell(colMap.external_stat_id).value)
+        : null;
+      const cNum = colMap.case_number ? cellToString(row.getCell(colMap.case_number).value) : null;
+      const fab = colMap.fabula ? cellToString(row.getCell(colMap.fabula).value) : null;
+      if (extId || cNum || fab) {
+        expectedTotalRows++;
+      }
+    }
+
+    onProgress?.({
+      phaseLabel: `Bazaga yozilmoqda: 0 / ${expectedTotalRows} qator`,
+      totalRows: expectedTotalRows,
+      processedRows: 0,
+      createdCount: 0,
+      updatedCount: 0,
+      skippedCount: 0,
+      errorCount: 0,
+      caseNumberChangedCount: 0,
+    });
 
     const result: CriminalCaseImportResult = {
       detectedHeaderRow: headerRowNumber,
@@ -249,6 +295,7 @@ export class CriminalCasesImportService {
 
     const now = new Date();
     const nowIso = now.toISOString();
+    let processedCount = 0;
 
     for (let r = headerRowNumber + 1; r <= sheet.rowCount; r++) {
       const row = sheet.getRow(r);
@@ -319,21 +366,37 @@ export class CriminalCasesImportService {
           : null;
 
         const organNameRaw = getStr('organ_name');
-        const organ = organNameRaw
-          ? await this.investigatingOrgansService.findOrCreate({
+        let organ: Awaited<ReturnType<InvestigatingOrgansService['findOrCreate']>> | null = null;
+        if (organNameRaw) {
+          const orgKey = `${district?.id || ''}::${organNameRaw.toLowerCase().trim()}`;
+          const cachedOrg = organCache.get(orgKey);
+          if (cachedOrg) {
+            organ = cachedOrg;
+          } else {
+            organ = await this.investigatingOrgansService.findOrCreate({
               name: organNameRaw,
               district_id: district?.id || null,
-            })
-          : null;
+            });
+            organCache.set(orgKey, organ);
+          }
+        }
 
         const investigatorRaw = getStr('investigator_raw');
-        const investigator = investigatorRaw
-          ? await this.investigatorsService.findOrCreate({
+        let investigator: Awaited<ReturnType<InvestigatorsService['findOrCreate']>> | null = null;
+        if (investigatorRaw) {
+          const invKey = `${organ?.id || ''}::${investigatorRaw.toLowerCase().trim()}`;
+          const cachedInv = investigatorCache.get(invKey);
+          if (cachedInv) {
+            investigator = cachedInv;
+          } else {
+            investigator = await this.investigatorsService.findOrCreate({
               full_name: investigatorRaw,
               investigating_organ_id: organ?.id || null,
               district_id: district?.id || null,
-            })
-          : null;
+            });
+            investigatorCache.set(invKey, investigator);
+          }
+        }
 
         // 2. Mavjud yozuvni qidirish: 1-o'rinda external_stat_id, 2-o'rinda case_number
         let existing: CriminalCase | null = null;
@@ -502,6 +565,20 @@ export class CriminalCasesImportService {
           rowNumber: r,
           external_stat_id: externalStatId,
           message,
+        });
+      }
+
+      processedCount++;
+      if (onProgress && (processedCount % 10 === 0 || processedCount === expectedTotalRows)) {
+        onProgress({
+          phaseLabel: `Bazaga yozilmoqda: ${processedCount} / ${expectedTotalRows} qator`,
+          totalRows: expectedTotalRows,
+          processedRows: processedCount,
+          createdCount: result.createdCount,
+          updatedCount: result.updatedCount,
+          skippedCount: result.skippedCount,
+          errorCount: result.errorCount,
+          caseNumberChangedCount: result.caseNumberChangedCount,
         });
       }
     }

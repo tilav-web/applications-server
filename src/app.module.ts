@@ -14,6 +14,7 @@ import { AuthModule } from './modules/auth/auth.module';
 import { CriminalCasesModule } from './modules/criminal-cases/criminal-cases.module';
 import { DetectedCrimesModule } from './modules/detected-crimes/detected-crimes.module';
 import { FinancialFlowModule } from './modules/financial-flow/financial-flow.module';
+import { ImportJobsModule } from './modules/import-jobs/import-jobs.module';
 import { IntelligenceModule } from './modules/intelligence/intelligence.module';
 import { MinioModule } from './modules/minio/minio.module';
 import { NotificationsModule } from './modules/notifications/notifications.module';
@@ -82,6 +83,7 @@ import { UsersModule } from './modules/users/users.module';
     CriminalCasesModule,
     DetectedCrimesModule,
     FinancialFlowModule,
+    ImportJobsModule,
     IntelligenceModule,
   ],
   controllers: [],

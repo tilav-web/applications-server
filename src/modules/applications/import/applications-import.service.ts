@@ -35,6 +35,7 @@ import {
   normalizeUzPhone,
 } from '../../../common/utils/normalization.util';
 import { cyrillicToLatinNormalized } from '../../../common/utils/uzbek-latin.util';
+import type { ImportProgressCallback } from '../../import-jobs/import-job.types';
 import { IntelligenceSyncService } from '../../intelligence/intelligence-sync.service';
 import { SlaQueueService } from '../../notifications/sla-queue.service';
 import { User } from '../../users/user.entity';
@@ -3104,7 +3105,17 @@ export class ApplicationsImportService {
     fileBuffer: Buffer,
     options: { skipErrors?: boolean },
     currentUser?: JwtAccessPayload,
+    onProgress?: ImportProgressCallback,
   ): Promise<ImportCommitResponse> {
+    onProgress?.({
+      phaseLabel: 'Arizalar Excel fayli tahlil qilinmoqda...',
+      totalRows: 0,
+      processedRows: 0,
+      createdCount: 0,
+      updatedCount: 0,
+      skippedCount: 0,
+      errorCount: 0,
+    });
     const analysis = await this.analyzeWorkbook(fileBuffer, currentUser);
     const skipErrors = options.skipErrors !== false;
 
@@ -3128,6 +3139,18 @@ export class ApplicationsImportService {
     const createdByAppNumLower = new Map<string, string>();
     const createdIds: string[] = [];
 
+    const totalToProcess = analysis.rows.length;
+    let processedRows = 0;
+    onProgress?.({
+      phaseLabel: `Bazaga yozilmoqda: 0 / ${totalToProcess} ariza`,
+      totalRows: totalToProcess,
+      processedRows: 0,
+      createdCount: 0,
+      updatedCount: 0,
+      skippedCount: 0,
+      errorCount: 0,
+    });
+
     for (const row of analysis.rows) {
       if (row.status === 'DUPLICATE') {
         skippedDuplicates.push({
@@ -3135,6 +3158,18 @@ export class ApplicationsImportService {
           application_number: row.applicationNumber,
           reason: row.duplicateReason || 'Dublikat ariza',
         });
+        processedRows++;
+        if (onProgress && (processedRows % 5 === 0 || processedRows === totalToProcess)) {
+          onProgress({
+            phaseLabel: `Bazaga yozilmoqda: ${processedRows} / ${totalToProcess} ariza`,
+            totalRows: totalToProcess,
+            processedRows,
+            createdCount: createdApplications.length,
+            updatedCount: 0,
+            skippedCount: skippedDuplicates.length,
+            errorCount: failedRowsSummary.length,
+          });
+        }
         continue;
       }
 
@@ -3144,6 +3179,18 @@ export class ApplicationsImportService {
           application_number: row.applicationNumber,
           errors: row.errors,
         });
+        processedRows++;
+        if (onProgress && (processedRows % 5 === 0 || processedRows === totalToProcess)) {
+          onProgress({
+            phaseLabel: `Bazaga yozilmoqda: ${processedRows} / ${totalToProcess} ariza`,
+            totalRows: totalToProcess,
+            processedRows,
+            createdCount: createdApplications.length,
+            updatedCount: 0,
+            skippedCount: skippedDuplicates.length,
+            errorCount: failedRowsSummary.length,
+          });
+        }
         continue;
       }
 
@@ -3468,6 +3515,19 @@ export class ApplicationsImportService {
             errors: row.errors,
           });
         }
+      }
+
+      processedRows++;
+      if (onProgress && (processedRows % 5 === 0 || processedRows === totalToProcess)) {
+        onProgress({
+          phaseLabel: `Bazaga yozilmoqda: ${processedRows} / ${totalToProcess} ariza`,
+          totalRows: totalToProcess,
+          processedRows,
+          createdCount: createdApplications.length,
+          updatedCount: 0,
+          skippedCount: skippedDuplicates.length,
+          errorCount: failedRowsSummary.length,
+        });
       }
     }
 
