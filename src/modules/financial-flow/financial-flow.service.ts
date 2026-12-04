@@ -552,6 +552,73 @@ export class FinancialFlowService {
       return { key: nodeKey, node: nodeMap.get(nodeKey)! };
     };
 
+    const attachLinkedApplication = (
+      node: IGraphNode | null | undefined,
+      app: Application | null | undefined,
+      roleInApp: 'RECEIVER' | 'SENDER' | 'RELATED',
+      opts?: {
+        transferAmount?: number | null;
+        currency?: string;
+        paymentProvider?: string | null;
+      },
+    ) => {
+      if (!node || !app || app.is_deleted) return;
+      const appNumber = app.application_number || 'Raqamsiz';
+      const rawDate = app.date || app.created_at;
+      const appDate: string | null = rawDate
+        ? typeof rawDate === 'string'
+          ? rawDate
+          : rawDate.toISOString()
+        : null;
+      const citizenName = app.citizen?.full_name?.trim() || 'Noma‘lum fuqaro';
+      const citizenPhone = app.citizen?.phone_number || null;
+      const statusLabel = app.application_status?.name || app.status || 'YANGI';
+      const statusColor = app.application_status?.color || '#3b82f6';
+
+      if (!node.reportIds.includes(app.id)) {
+        node.reportIds.push(app.id);
+        node.reportsCount += 1;
+      }
+      if (!node.linkedApplications) {
+        node.linkedApplications = [];
+      }
+      const existing = node.linkedApplications.find((la) => la.id === app.id);
+      if (!existing) {
+        node.linkedApplications.push({
+          id: app.id,
+          application_number: appNumber,
+          status: app.status,
+          status_label: statusLabel,
+          status_color: statusColor,
+          date: appDate,
+          citizen_name: citizenName,
+          citizen_phone: citizenPhone,
+          role_in_that_app: roleInApp,
+          transfer_amount: opts?.transferAmount ?? null,
+          currency: opts?.currency,
+          payment_provider: opts?.paymentProvider ?? null,
+          description: app.description,
+        });
+      } else {
+        if (existing.role_in_that_app === 'RELATED' && roleInApp !== 'RELATED') {
+          existing.role_in_that_app = roleInApp;
+        }
+        if (
+          (existing.transfer_amount === null || existing.transfer_amount === undefined) &&
+          opts?.transferAmount !== undefined &&
+          opts?.transferAmount !== null
+        ) {
+          existing.transfer_amount = opts.transferAmount;
+        }
+        if (!existing.currency && opts?.currency) {
+          existing.currency = opts.currency;
+        }
+        if (!existing.payment_provider && opts?.paymentProvider) {
+          existing.payment_provider = opts.paymentProvider;
+        }
+      }
+    };
+
     for (const tr of activeTransfers) {
       const senderCard = tr.sender_card;
       const receiverCard = tr.receiver_card;
@@ -664,6 +731,26 @@ export class FinancialFlowService {
             transactionsCount: 1,
             lastDate: dateStr,
             applicationId: tr.application_id || undefined,
+            applicationNumber: tr.application?.application_number || undefined,
+          });
+        }
+      }
+
+      // 4.3 Transferga bevosita bog'langan arizani har ikkala tugunning linkedApplications ro'yxatiga qo'shish
+      // (Bitta arizada bir nechta o'tkazma bo'lsa ham barcha kartalar arizalar ro'yxatida to'liq chiqadi)
+      if (tr.application && !tr.application.is_deleted) {
+        if (fromNode) {
+          attachLinkedApplication(fromNode, tr.application, 'SENDER', {
+            transferAmount: rawAmount,
+            currency: curr,
+            paymentProvider: edgeProviderLabel,
+          });
+        }
+        if (toNode) {
+          attachLinkedApplication(toNode, tr.application, 'RECEIVER', {
+            transferAmount: rawAmount,
+            currency: curr,
+            paymentProvider: edgeProviderLabel,
           });
         }
       }
@@ -694,58 +781,21 @@ export class FinancialFlowService {
         // Qabul qiluvchi karta
         if (rClean) {
           const rNode = getOrCreateNode(tr.receiver_card, rClean, 'MULE_DROPPER');
-          if (rNode) {
-            if (!rNode.reportIds.includes(app.id)) {
-              rNode.reportIds.push(app.id);
-              rNode.reportsCount += 1;
-            }
-            // Bog'langan ariza sifatida yozish
-            const alreadyLinked = rNode.linkedApplications?.some((la) => la.id === app.id);
-            if (!alreadyLinked) {
-              rNode.linkedApplications?.push({
-                id: app.id,
-                application_number: appNumber,
-                status: app.status,
-                status_label: statusLabel,
-                status_color: statusColor,
-                date: appDate,
-                citizen_name: citizenName,
-                citizen_phone: citizenPhone,
-                role_in_that_app: 'RECEIVER',
-                transfer_amount: amount,
-                payment_provider: providerName,
-                description: app.description,
-              });
-            }
-          }
+          attachLinkedApplication(rNode, app, 'RECEIVER', {
+            transferAmount: amount,
+            currency: (tr.currency || 'UZS').toUpperCase(),
+            paymentProvider: providerName,
+          });
         }
 
         // Jo'natuvchi karta
         if (sClean) {
           const sNode = getOrCreateNode(tr.sender_card, sClean, 'VICTIM_SOURCE');
-          if (sNode) {
-            if (!sNode.reportIds.includes(app.id)) {
-              sNode.reportIds.push(app.id);
-              sNode.reportsCount += 1;
-            }
-            const alreadyLinked = sNode.linkedApplications?.some((la) => la.id === app.id);
-            if (!alreadyLinked) {
-              sNode.linkedApplications?.push({
-                id: app.id,
-                application_number: appNumber,
-                status: app.status,
-                status_label: statusLabel,
-                status_color: statusColor,
-                date: appDate,
-                citizen_name: citizenName,
-                citizen_phone: citizenPhone,
-                role_in_that_app: 'SENDER',
-                transfer_amount: amount,
-                payment_provider: providerName,
-                description: app.description,
-              });
-            }
-          }
+          attachLinkedApplication(sNode, app, 'SENDER', {
+            transferAmount: amount,
+            currency: (tr.currency || 'UZS').toUpperCase(),
+            paymentProvider: providerName,
+          });
         }
 
         // Agar jo'natuvchi karta bo'lmay, faqat arizachi bo'lsa va qabul qiluvchi bo'lsa
@@ -830,22 +880,7 @@ export class FinancialFlowService {
         const cClean = this.cleanCard(app.card.card_number);
         if (cClean) {
           const cNode = getOrCreateNode(app.card, cClean, 'VICTIM_SOURCE');
-          if (cNode && !cNode.reportIds.includes(app.id)) {
-            cNode.reportIds.push(app.id);
-            cNode.reportsCount += 1;
-            cNode.linkedApplications?.push({
-              id: app.id,
-              application_number: appNumber,
-              status: app.status,
-              status_label: statusLabel,
-              status_color: statusColor,
-              date: appDate,
-              citizen_name: citizenName,
-              citizen_phone: citizenPhone,
-              role_in_that_app: 'RELATED',
-              description: app.description,
-            });
-          }
+          attachLinkedApplication(cNode, app, 'RELATED');
         }
       }
     }
@@ -860,6 +895,14 @@ export class FinancialFlowService {
 
     for (const node of nodeMap.values()) {
       node.netFlow = node.totalIn - node.totalOut;
+
+      if (node.linkedApplications && node.linkedApplications.length > 1) {
+        node.linkedApplications.sort((a, b) => {
+          const tA = a.date ? new Date(a.date).getTime() : 0;
+          const tB = b.date ? new Date(b.date).getTime() : 0;
+          return (Number.isNaN(tB) ? 0 : tB) - (Number.isNaN(tA) ? 0 : tA);
+        });
+      }
 
       if (specialExitRoles.has(node.role)) {
         node.riskScore = Math.min(95, 70 + (node.inDegree + node.outDegree) * 6);

@@ -325,4 +325,105 @@ describe('FinancialFlowService', () => {
     const transitNode = graph.nodes.find((n) => n.id === 'card-t1');
     expect(transitNode?.role).toBe('TRANSIT');
   });
+
+  it('populates linkedApplications on every card participating in multi-transfer applications without duplicates', async () => {
+    const victimCard = { id: 'card-v', card_number: '8600120011112222', bank: null, citizen: null };
+    const transitCard = {
+      id: 'card-t',
+      card_number: '9860030033334444',
+      bank: null,
+      citizen: null,
+    };
+    const dropperCard = {
+      id: 'card-d',
+      card_number: '8600480055556666',
+      bank: null,
+      citizen: null,
+    };
+    const appMulti = {
+      id: 'app-multi-1',
+      application_number: '2026-00999',
+      status: 'JARAYONDA',
+      is_deleted: false,
+      date: '2026-12-03T10:00:00.000Z',
+      citizen: { full_name: 'Karimov Jasur', phone_number: '+998901234567' },
+      application_status: { name: 'Tergovda', color: '#f59e0b' },
+      description: 'Ikki bosqichli firibgarlik',
+    };
+
+    const primaryTr = {
+      id: 'tr-1',
+      amount: 7_000_000,
+      currency: 'UZS',
+      transfer_date: '2026-12-03',
+      application_id: appMulti.id,
+      application: appMulti,
+      sender_card_id: victimCard.id,
+      sender_card: victimCard,
+      receiver_card_id: transitCard.id,
+      receiver_card: transitCard,
+      destination_type: TransferDestinationType.CARD,
+    };
+    const secondaryTr = {
+      id: 'tr-2',
+      amount: 6_500_000,
+      currency: 'UZS',
+      transfer_date: '2026-12-03',
+      application_id: appMulti.id,
+      application: appMulti,
+      sender_card_id: transitCard.id,
+      sender_card: transitCard,
+      receiver_card_id: dropperCard.id,
+      receiver_card: dropperCard,
+      destination_type: TransferDestinationType.CARD,
+    };
+
+    const flowService = new FinancialFlowService(
+      {
+        find: jest.fn().mockResolvedValue([victimCard, transitCard, dropperCard]),
+      } as unknown as Repository<Card>,
+      {
+        find: jest.fn().mockResolvedValue([primaryTr, secondaryTr]),
+      } as unknown as Repository<Transfer>,
+      {
+        find: jest.fn().mockResolvedValue([
+          {
+            ...appMulti,
+            transfer_id: primaryTr.id,
+            transfer: primaryTr,
+            card_id: victimCard.id,
+            card: victimCard,
+          },
+        ]),
+      } as unknown as Repository<Application>,
+      {} as Repository<Bank>,
+      {} as Repository<User>,
+    );
+
+    const graph = await flowService.getNetworkGraph({});
+
+    const vNode = graph.nodes.find((n) => n.id === victimCard.id);
+    const tNode = graph.nodes.find((n) => n.id === transitCard.id);
+    const dNode = graph.nodes.find((n) => n.id === dropperCard.id);
+
+    expect(vNode?.linkedApplications).toHaveLength(1);
+    expect(vNode?.linkedApplications?.[0]).toMatchObject({
+      id: 'app-multi-1',
+      application_number: '2026-00999',
+      role_in_that_app: 'SENDER',
+    });
+
+    // Transit card was receiver in primaryTr and sender in secondaryTr — still 1 deduplicated application!
+    expect(tNode?.linkedApplications).toHaveLength(1);
+    expect(tNode?.reportsCount).toBe(1);
+
+    // Dropper card ONLY appeared in secondaryTr (not app.transfer) — MUST still have app-multi-1!
+    expect(dNode?.linkedApplications).toHaveLength(1);
+    expect(dNode?.linkedApplications?.[0]).toMatchObject({
+      id: 'app-multi-1',
+      application_number: '2026-00999',
+      role_in_that_app: 'RECEIVER',
+      transfer_amount: 6_500_000,
+    });
+  });
 });
