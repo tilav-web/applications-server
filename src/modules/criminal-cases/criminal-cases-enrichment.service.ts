@@ -135,15 +135,21 @@ export class CriminalCasesEnrichmentService {
         }
       }
 
-      const pairRows: Array<{ ccId: string; cardId: string; role: string }> = [];
+      const pairMap = new Map<string, { ccId: string; cardId: string; role: string }>();
       for (const e of entries) {
         for (const c of e.cards) {
           const cardId = cardIdMap.get(c.cardNumber);
-          if (cardId) {
-            pairRows.push({ ccId: e.criminalCaseId, cardId, role: c.role });
+          if (!cardId) continue;
+          const key = `${e.criminalCaseId}:${cardId}`;
+          const prev = pairMap.get(key);
+          if (!prev) {
+            pairMap.set(key, { ccId: e.criminalCaseId, cardId, role: c.role });
+          } else if (prev.role === 'UNKNOWN' && c.role !== 'UNKNOWN') {
+            prev.role = c.role;
           }
         }
       }
+      const pairRows = Array.from(pairMap.values());
 
       for (let i = 0; i < pairRows.length; i += CHUNK) {
         const chunk = pairRows.slice(i, i + CHUNK);
@@ -207,15 +213,19 @@ export class CriminalCasesEnrichmentService {
         }
       }
 
-      const phonePairs: Array<{ ccId: string; phoneId: string }> = [];
+      const phonePairMap = new Map<string, { ccId: string; phoneId: string }>();
       for (const e of entries) {
         for (const p of e.phoneNumbers) {
           const phoneId = phoneIdMap.get(p);
           if (phoneId) {
-            phonePairs.push({ ccId: e.criminalCaseId, phoneId });
+            phonePairMap.set(`${e.criminalCaseId}:${phoneId}`, {
+              ccId: e.criminalCaseId,
+              phoneId,
+            });
           }
         }
       }
+      const phonePairs = Array.from(phonePairMap.values());
 
       for (let i = 0; i < phonePairs.length; i += CHUNK) {
         const chunk = phonePairs.slice(i, i + CHUNK);

@@ -1,7 +1,7 @@
 import { BadRequestException, Injectable, Logger, Optional } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import * as ExcelJS from 'exceljs';
-import { ILike, Repository } from 'typeorm';
+import { ILike, IsNull, Repository } from 'typeorm';
 
 import type { JwtAccessPayload } from '../../common/types/jwt-payload.interface';
 import {
@@ -416,14 +416,26 @@ export class CriminalCasesImportService {
           }
         }
 
-        // 2. Mavjud yozuvni qidirish: 1-o'rinda external_stat_id, 2-o'rinda case_number
+        // 2. Mavjud yozuvni qidirish:
+        //    - 1-o'rinda aniq `external_stat_id` (1-Shakl A ustuni — har bir epizod uchun yagona kalit).
+        //    - Agar `external_stat_id` berilgan bo'lsa, faqat `external_stat_id IS NULL` (qo'lda kiritilgan)
+        //      yozuvlargagina `case_number` orqali bog'lanadi; boshqa `external_stat_id` ga ega epizodni
+        //      hech qachon ustidan yozib yubormaydi (bitta J.I. raqami ostida ko'p epizodlar bo'lishi mumkin).
         let existing: CriminalCase | null = null;
         if (externalStatId) {
           existing = await this.criminalCaseRepo.findOne({
             where: { external_stat_id: externalStatId, is_deleted: false },
           });
-        }
-        if (!existing && caseNumber) {
+          if (!existing && caseNumber) {
+            existing = await this.criminalCaseRepo.findOne({
+              where: {
+                case_number: ILike(escapeLikePattern(caseNumber)),
+                external_stat_id: IsNull(),
+                is_deleted: false,
+              },
+            });
+          }
+        } else if (caseNumber) {
           existing = await this.criminalCaseRepo.findOne({
             where: { case_number: ILike(escapeLikePattern(caseNumber)), is_deleted: false },
           });

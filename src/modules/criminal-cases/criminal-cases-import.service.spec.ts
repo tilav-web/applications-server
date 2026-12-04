@@ -61,10 +61,30 @@ describe('CriminalCasesImportService & Utils', () => {
     let seq = 1;
     const criminalCaseRepo = {
       findOne: jest.fn(({ where }: { where: Record<string, unknown> }) => {
-        if (where.external_stat_id) {
+        const extCond = where.external_stat_id as { _type?: string } | string | undefined;
+        const caseCond = where.case_number as { _value?: string } | string | undefined;
+        const caseVal =
+          typeof caseCond === 'string'
+            ? caseCond.toLowerCase()
+            : typeof caseCond?._value === 'string'
+              ? caseCond._value.toLowerCase()
+              : null;
+
+        if (typeof extCond === 'string') {
+          return Promise.resolve(
+            storedCases.find((c) => c.external_stat_id === extCond && !c.is_deleted) || null,
+          );
+        }
+        if (caseVal) {
+          const requireNullExt = Boolean(
+            extCond && typeof extCond === 'object' && extCond._type === 'isNull',
+          );
           return Promise.resolve(
             storedCases.find(
-              (c) => c.external_stat_id === where.external_stat_id && !c.is_deleted,
+              (c) =>
+                !c.is_deleted &&
+                (c.case_number || '').toLowerCase() === caseVal &&
+                (!requireNullExt || c.external_stat_id == null),
             ) || null,
           );
         }
@@ -308,5 +328,39 @@ describe('CriminalCasesImportService & Utils', () => {
     expect(storedCases[0].external_stat_id).toBeTruthy();
     expect(storedCases[0].case_number).toBeTruthy();
     expect(storedCases[0].fabula).toBeTruthy();
+  });
+
+  it('keeps distinct 1-Shakl episodes with different external_stat_id even when sharing the same case_number', async () => {
+    const { service, storedCases } = createHarness();
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet('Sheet');
+    ws.addRow(['Ҳисобга олинган жиноятлар рўйхати']);
+    ws.addRow([]);
+    ws.addRow([]);
+    ws.addRow([]);
+    ws.addRow(['id', 'Ҳисоб', 'ЖИ рақами', 'ЖК моддаси', 'туман', 'Жиноят матни']);
+    ws.addRow([
+      5877663,
+      'Асосий',
+      '104011/2026-288нт',
+      '168-модда',
+      'Косон тумани',
+      '1-эпизод 8600 0417 2046 8516',
+    ]);
+    ws.addRow([
+      5877664,
+      'Асосий',
+      '104011/2026-288нт',
+      '168-модда',
+      'Косон тумани',
+      '2-эпизод 8600 0417 2046 8516',
+    ]);
+    const buf = Buffer.from(await wb.xlsx.writeBuffer());
+
+    const res = await service.importExcel(buf, { sub: 'auth-1' } as never);
+    expect(res.createdCount).toBe(2);
+    expect(res.updatedCount).toBe(0);
+    expect(storedCases).toHaveLength(2);
+    expect(storedCases.map((c) => c.external_stat_id)).toEqual(['5877663', '5877664']);
   });
 });
