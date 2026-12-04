@@ -1247,6 +1247,12 @@ export class ApplicationsService {
         department_service: true,
         rejection_reason: true,
         decision_type: true,
+        criminal_case: {
+          crime: true,
+          district: true,
+          investigating_organ: true,
+          investigator: true,
+        },
         workplace: {
           district: true,
           neighborhood: true,

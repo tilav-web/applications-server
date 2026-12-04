@@ -11,6 +11,7 @@ import { AuditModule } from './modules/audit/audit.module';
 import { IpBlockMiddleware } from './modules/audit/ip-block.middleware';
 import { SecurityExceptionFilter } from './modules/audit/security-exception.filter';
 import { AuthModule } from './modules/auth/auth.module';
+import { CriminalCasesModule } from './modules/criminal-cases/criminal-cases.module';
 import { DetectedCrimesModule } from './modules/detected-crimes/detected-crimes.module';
 import { FinancialFlowModule } from './modules/financial-flow/financial-flow.module';
 import { IntelligenceModule } from './modules/intelligence/intelligence.module';
@@ -78,6 +79,7 @@ import { UsersModule } from './modules/users/users.module';
     NotificationsModule,
     UsersModule,
     ApplicationsModule,
+    CriminalCasesModule,
     DetectedCrimesModule,
     FinancialFlowModule,
     IntelligenceModule,

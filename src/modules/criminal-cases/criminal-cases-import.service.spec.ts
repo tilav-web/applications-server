@@ -1,0 +1,312 @@
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+
+import * as ExcelJS from 'exceljs';
+
+import {
+  buildCriminalCaseSearchLatin,
+  extractCardNumbersFromText,
+  parseExcelDateFlexible,
+  parseSolvedBoolean,
+} from './criminal-cases.utils';
+import { CriminalCasesImportService } from './criminal-cases-import.service';
+import type { CriminalCase } from './entities/criminal-case.entity';
+
+describe('CriminalCasesImportService & Utils', () => {
+  it('extracts unique 16-digit card numbers from fabula text without duplicates', () => {
+    const fabula =
+      'Фуқаро Тилововнинг 8600 0417 2046 8516 ва 9860-1201-3344-5566 карталаридан, шунингдек 8600041720468516 рақамидан пул ечилган (тел: 998901234567).';
+    expect(extractCardNumbersFromText(fabula)).toEqual(['8600041720468516', '9860120133445566']);
+  });
+
+  it('builds dual-script Latin search text while preserving verbatim fabula separately', () => {
+    const search = buildCriminalCaseSearchLatin({
+      external_stat_id: '5877663',
+      case_number: 'M0011/2026-232',
+      previous_case_numbers: [
+        { number: 'ID998740', replaced_by: 'M0011/2026-232', replaced_at: '2026-06-20T00:00:00Z' },
+      ],
+      fabula: 'Тиловов Жасур 8600 0417 2046 8516 картасидан',
+    });
+    expect(search).toContain('Tilovov Jasur');
+    expect(search).toContain('ID998740');
+    expect(search).toContain('M0011/2026-232');
+  });
+
+  it('parses 1-Shakl DD.MM.YYYY and DD.MM.YYYY HH:mm:ss dates and solved flags', () => {
+    const d1 = parseExcelDateFlexible('16.05.2026');
+    expect(d1).toBeInstanceOf(Date);
+    expect(d1?.getUTCFullYear()).toBe(2026);
+
+    const d2 = parseExcelDateFlexible('12.06.2026 22:00:30');
+    expect(d2).toBeInstanceOf(Date);
+
+    expect(parseSolvedBoolean('Ҳа')).toBe(true);
+    expect(parseSolvedBoolean('Йўқ')).toBe(false);
+    expect(parseSolvedBoolean('Ha')).toBe(true);
+  });
+
+  function createHarness() {
+    const storedCases: CriminalCase[] = [];
+    const storedDistricts: Array<{ id: string; name: string }> = [
+      { id: 'dist-koson', name: 'Koson tumani' },
+      { id: 'dist-qarshi', name: 'Qarshi shahri' },
+    ];
+    const storedCrimes: Array<{ id: string; article: string; title: string }> = [
+      { id: 'crime-168', article: '168-modda', title: 'Firibgarlik' },
+      { id: 'crime-169', article: '169-modda', title: "O'g'rilik" },
+    ];
+    const syncedUpdates: Array<{ ccId: string; oldNum: string; newNum: string }> = [];
+
+    let seq = 1;
+    const criminalCaseRepo = {
+      findOne: jest.fn(({ where }: { where: Record<string, unknown> }) => {
+        if (where.external_stat_id) {
+          return Promise.resolve(
+            storedCases.find(
+              (c) => c.external_stat_id === where.external_stat_id && !c.is_deleted,
+            ) || null,
+          );
+        }
+        return Promise.resolve(null);
+      }),
+      create: jest.fn((data: Partial<CriminalCase>) => ({
+        id: `cc-${seq++}`,
+        is_deleted: false,
+        previous_case_numbers: [],
+        extracted_card_numbers: [],
+        stat_flags: {},
+        ...data,
+      })),
+      save: jest.fn((entity: CriminalCase) => {
+        const idx = storedCases.findIndex((c) => c.id === entity.id);
+        if (idx >= 0) {
+          storedCases[idx] = { ...entity };
+          return Promise.resolve(storedCases[idx]);
+        }
+        storedCases.push({ ...entity });
+        return Promise.resolve(entity);
+      }),
+    };
+
+    const applicationRepo = {
+      createQueryBuilder: jest.fn(() => {
+        let newNum = '';
+        let ccId = '';
+        let oldNum = '';
+        const qb = {
+          update: () => qb,
+          set: (v: { decision_number: string }) => {
+            newNum = v.decision_number;
+            return qb;
+          },
+          where: (_sql: string, params: { ccId: string }) => {
+            ccId = params.ccId;
+            return qb;
+          },
+          andWhere: (_sql: string, params: { oldNum: string }) => {
+            oldNum = params.oldNum;
+            return qb;
+          },
+          execute: () => {
+            syncedUpdates.push({ ccId, oldNum, newNum });
+            return Promise.resolve({ affected: 2 });
+          },
+        };
+        return qb;
+      }),
+    };
+
+    const districtRepo = {
+      find: jest.fn(() => Promise.resolve(storedDistricts)),
+      create: jest.fn((d: { name: string }) => ({ id: `dist-${seq++}`, ...d })),
+      save: jest.fn((d: { id: string; name: string }) => Promise.resolve(d)),
+      findOne: jest.fn(() => Promise.resolve(null)),
+    };
+
+    const neighborhoodRepo = {
+      findOne: jest.fn(() => Promise.resolve(null)),
+      create: jest.fn((n: { district_id: string; name: string }) => ({ id: `nb-${seq++}`, ...n })),
+      save: jest.fn((n: { id: string; district_id: string; name: string }) => Promise.resolve(n)),
+    };
+
+    const crimeRepo = {
+      find: jest.fn(() => Promise.resolve(storedCrimes)),
+      create: jest.fn((c: { article: string; title: string }) => ({ id: `crime-${seq++}`, ...c })),
+      save: jest.fn((c: { id: string; article: string; title: string }) => Promise.resolve(c)),
+      findOne: jest.fn(() => Promise.resolve(null)),
+    };
+
+    const userRepo = {
+      findOne: jest.fn(() => Promise.resolve({ id: 'user-1', auth_id: 'auth-1' })),
+    };
+
+    const organsService = {
+      findOrCreate: jest.fn(({ name }: { name: string }) => Promise.resolve({ id: `org-1`, name })),
+    };
+
+    const investigatorsService = {
+      findOrCreate: jest.fn(({ full_name }: { full_name: string }) =>
+        Promise.resolve({
+          id: `inv-1`,
+          full_name,
+        }),
+      ),
+    };
+
+    const service = new CriminalCasesImportService(
+      criminalCaseRepo as never,
+      applicationRepo as never,
+      districtRepo as never,
+      neighborhoodRepo as never,
+      crimeRepo as never,
+      userRepo as never,
+      organsService as never,
+      investigatorsService as never,
+    );
+
+    return { service, storedCases, storedDistricts, storedCrimes, syncedUpdates };
+  }
+
+  it('upserts by external_stat_id, archives temporary ID -> official case_number, preserves verbatim fabula, and syncs linked applications', async () => {
+    const { service, storedCases, syncedUpdates } = createHarness();
+
+    const makeWorkbookBuffer = async (caseNum: string, cardStatus: string) => {
+      const wb = new ExcelJS.Workbook();
+      const ws = wb.addWorksheet('Sheet');
+      ws.addRow(['Ҳисобга олинган жиноятлар рўйхати']);
+      ws.addRow([]);
+      ws.addRow([]);
+      ws.addRow([]);
+      ws.addRow([
+        'id',
+        'Ҳисоб',
+        'ЖИ рақами',
+        'ЖК 25 м.',
+        'ЖК моддаси',
+        'қисми',
+        'банди',
+        'Содир этилган вақти',
+        'Қўзғатиш ёки рад этиш (б/в)',
+        'Қўзғатилган вақти',
+        'Рўйхатга олинган сана',
+        'Вилоят',
+        'туман',
+        'махалла',
+        'Карточка статуси',
+        'Тергов натижаси',
+        'Тавсифи',
+        'Таснифи',
+        'Орган',
+        'Кимнинг иш юритувида ФИШ',
+        'Жиноят матни',
+        'Сектор',
+        'Маҳалла ҳудудида',
+        'Жамоат жойи',
+        'Махсус',
+        'Миллий гвардия ҳудуд тури',
+        'Миллий гвардия ҳудуд номи',
+        'Махсус объект ёки ЖИЭМ ҳудудида',
+        'ИИБ ',
+        'Кибер ',
+        'Бозор ҳудуди ',
+        'Кибер жиноят тумани',
+        'ИИО',
+        'Қўзғатишни рад қилган орган',
+        'Cодир этилган соати',
+        'Жиноят фош этилганми',
+      ]);
+      ws.addRow([
+        5877663,
+        'Асосий',
+        caseNum,
+        null,
+        '168-модда',
+        '3-қисми',
+        'г',
+        '16.05.2026',
+        'Жиноят иши қўзғатилган',
+        '12.06.2026',
+        '12.06.2026 22:00:30',
+        'Қашқадарё вилояти',
+        'Косон тумани',
+        'Казокли МФЙ',
+        cardStatus,
+        null,
+        'Оғир',
+        'Ахборот технологияларидан фойдаланиб содир этилган',
+        'Косон тумани ИИБ Тергов бўлинмаси',
+        'Суриштирувчи TILOVMURODOVA DINORA NUSRAT QIZI',
+        'Фуқаро Тилововнинг 8600 0417 2046 8516 картасидан пул ечилган',
+        2,
+        'Ҳа',
+        null,
+        null,
+        null,
+        null,
+        null,
+        'Ҳа',
+        'Ҳа',
+        null,
+        'Қарши шаҳри',
+        'Ҳа',
+        null,
+        'Тунда',
+        'Йўқ',
+      ]);
+      return Buffer.from(await wb.xlsx.writeBuffer());
+    };
+
+    // 1-import: vaqtinchalik ID998649 bilan
+    const buf1 = await makeWorkbookBuffer('ID998649', 'Янги');
+    const res1 = await service.importExcel(buf1, { sub: 'auth-1' } as never);
+    expect(res1.detectedHeaderRow).toBe(5);
+    expect(res1.createdCount).toBe(1);
+    expect(res1.updatedCount).toBe(0);
+    expect(res1.errorCount).toBe(0);
+    expect(storedCases).toHaveLength(1);
+    expect(storedCases[0].case_number).toBe('ID998649');
+    expect(storedCases[0].district_id).toBe('dist-koson');
+    expect(storedCases[0].cyber_district_id).toBe('dist-qarshi');
+    expect(storedCases[0].crime_id).toBe('crime-168');
+    // Verbatim Cyrillic fabula preserved
+    expect(storedCases[0].fabula).toContain('Фуқаро Тилововнинг');
+    expect(storedCases[0].extracted_card_numbers).toEqual(['8600041720468516']);
+
+    // 2-import: ayni external_stat_id=5877663 endi rasmiy M0011/2026-232 raqamini oldi
+    const buf2 = await makeWorkbookBuffer('M0011/2026-232', 'Раҳбар тасдиқлаган');
+    const res2 = await service.importExcel(buf2, { sub: 'auth-1' } as never);
+    expect(res2.createdCount).toBe(0);
+    expect(res2.updatedCount).toBe(1);
+    expect(res2.caseNumberChangedCount).toBe(1);
+    expect(storedCases).toHaveLength(1); // Dublikat yaratilmadi!
+    expect(storedCases[0].case_number).toBe('M0011/2026-232');
+    expect(storedCases[0].card_approval_status).toBe('Раҳбар тасдиқлаган');
+    expect(storedCases[0].previous_case_numbers).toHaveLength(1);
+    expect(storedCases[0].previous_case_numbers[0].number).toBe('ID998649');
+    expect(storedCases[0].previous_case_numbers[0].replaced_by).toBe('M0011/2026-232');
+    expect(syncedUpdates).toEqual([
+      { ccId: storedCases[0].id, oldNum: 'ID998649', newNum: 'M0011/2026-232' },
+    ]);
+  });
+
+  it('imports the real sample tahliliy_hisobot (11).xlsx file cleanly if present', async () => {
+    const samplePath = path.resolve(process.cwd(), '..', 'tahliliy_hisobot (11).xlsx');
+    if (!fs.existsSync(samplePath)) {
+      return;
+    }
+
+    const { service, storedCases } = createHarness();
+    const buffer = fs.readFileSync(samplePath);
+    const res = await service.importExcel(buffer, { sub: 'auth-1' } as never);
+
+    expect(res.detectedHeaderRow).toBe(5);
+    expect(res.totalRows).toBeGreaterThan(0);
+    expect(res.errorCount).toBe(0);
+    expect(res.createdCount).toBe(res.totalRows);
+    expect(storedCases.length).toBe(res.totalRows);
+    expect(storedCases[0].external_stat_id).toBeTruthy();
+    expect(storedCases[0].case_number).toBeTruthy();
+    expect(storedCases[0].fabula).toBeTruthy();
+  });
+});

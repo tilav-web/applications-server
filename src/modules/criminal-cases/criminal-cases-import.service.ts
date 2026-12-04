@@ -1,0 +1,695 @@
+import { BadRequestException, Injectable, Logger } from '@nestjs/common';
+import { InjectRepository } from '@nestjs/typeorm';
+import * as ExcelJS from 'exceljs';
+import { ILike, Repository } from 'typeorm';
+
+import type { JwtAccessPayload } from '../../common/types/jwt-payload.interface';
+import {
+  escapeLikePattern,
+  getApostropheVariants,
+  isPgUniqueViolation,
+  normalizeApostrophes,
+} from '../../common/utils/normalization.util';
+import { cyrillicToLatinNormalized } from '../../common/utils/uzbek-latin.util';
+import { Application } from '../applications/application.entity';
+import { Crime } from '../applications/crimes/crime.entity';
+import { District } from '../applications/districts/district.entity';
+import { Neighborhood } from '../applications/neighborhoods/neighborhood.entity';
+import { InvestigatingOrgansService } from '../detected-crimes/investigating-organs.service';
+import { InvestigatorsService } from '../detected-crimes/investigators.service';
+import { User } from '../users/user.entity';
+import {
+  buildCriminalCaseSearchLatin,
+  extractCardNumbersFromText,
+  normalizeCrimeArticleLabel,
+  normalizeDistrictKey,
+  normalizeHeaderKey,
+  parseExcelDateFlexible,
+  parseSolvedBoolean,
+} from './criminal-cases.utils';
+import {
+  CriminalCase,
+  type CriminalCaseStatFlags,
+  type PreviousCaseNumberEntry,
+} from './entities/criminal-case.entity';
+
+type ColumnKey =
+  | 'external_stat_id'
+  | 'account_type'
+  | 'case_number'
+  | 'is_attempt_jk25'
+  | 'crime_article'
+  | 'crime_part'
+  | 'crime_band'
+  | 'committed_at'
+  | 'decision_label'
+  | 'initiated_at'
+  | 'registered_at'
+  | 'region_name'
+  | 'district_name'
+  | 'neighborhood_name'
+  | 'card_approval_status'
+  | 'investigation_result'
+  | 'crime_gravity'
+  | 'classification'
+  | 'organ_name'
+  | 'investigator_raw'
+  | 'fabula'
+  | 'sector'
+  | 'in_mahalla'
+  | 'public_place'
+  | 'special_flag'
+  | 'ng_area_type'
+  | 'ng_area_name'
+  | 'special_object_jiem'
+  | 'iib_flag'
+  | 'cyber_flag'
+  | 'market_area'
+  | 'cyber_district_name'
+  | 'iio_flag'
+  | 'refusal_organ'
+  | 'committed_time_note'
+  | 'is_solved';
+
+export interface CriminalCaseImportChangedItem {
+  id: string;
+  external_stat_id: string | null;
+  old_case_number: string;
+  new_case_number: string;
+  synced_applications_count: number;
+}
+
+export interface CriminalCaseImportResult {
+  detectedHeaderRow: number;
+  totalRows: number;
+  createdCount: number;
+  updatedCount: number;
+  caseNumberChangedCount: number;
+  skippedCount: number;
+  errorCount: number;
+  changedCases: CriminalCaseImportChangedItem[];
+  errors: Array<{ rowNumber: number; external_stat_id: string | null; message: string }>;
+}
+
+const HEADER_ALIASES: Record<ColumnKey, string[]> = {
+  external_stat_id: ['id'],
+  account_type: ['hisob', 'xisob'],
+  case_number: ['ji raqami', 'jinoyat ishi raqami'],
+  is_attempt_jk25: ['jk 25 m', 'jk 25'],
+  crime_article: ['jk moddasi', 'modda'],
+  crime_part: ['qismi'],
+  crime_band: ['bandi'],
+  committed_at: ['sodir etilgan vaqti'],
+  decision_label: [
+    'qo zg atish yoki rad etish b v',
+    "qo'zg'atish yoki rad etish b v",
+    'qozgatish yoki rad etish b v',
+  ],
+  initiated_at: ["qo'zg'atilgan vaqti", 'qo zg atilgan vaqti', 'qozgatilgan vaqti'],
+  registered_at: ["ro'yxatga olingan sana", 'ro yxatga olingan sana', 'royxatga olingan sana'],
+  region_name: ['viloyat'],
+  district_name: ['tuman'],
+  neighborhood_name: ['maxalla', 'mahalla'],
+  card_approval_status: ['kartochka statusi'],
+  investigation_result: ['tergov natijasi'],
+  crime_gravity: ['tavsifi'],
+  classification: ['tasnifi'],
+  organ_name: ['organ'],
+  investigator_raw: ['kimning ish yurituvida fish', 'kimning ish yurituvida'],
+  fabula: ['jinoyat matni', 'fabula'],
+  sector: ['sektor'],
+  in_mahalla: ['mahalla hududida', 'maxalla hududida'],
+  public_place: ['jamoat joyi'],
+  special_flag: ['maxsus'],
+  ng_area_type: ['milliy gvardiya hudud turi'],
+  ng_area_name: ['milliy gvardiya hudud nomi'],
+  special_object_jiem: [
+    'maxsus obyekt yoki jiem hududida',
+    'maxsus ob ekt yoki jiem hududida',
+    "maxsus ob'ekt yoki jiem hududida",
+  ],
+  iib_flag: ['iib'],
+  cyber_flag: ['kiber'],
+  market_area: ['bozor hududi'],
+  cyber_district_name: ['kiber jinoyat tumani'],
+  iio_flag: ['iio'],
+  refusal_organ: ["qo'zg'atishni rad qilgan organ", 'qo zg atishni rad qilgan organ'],
+  committed_time_note: ['sodir etilgan soati', 'codir etilgan soati'],
+  is_solved: ['jinoyat fosh etilganmi', 'fosh etilganmi'],
+};
+
+function cellToString(value: unknown): string | null {
+  if (value === null || value === undefined) return null;
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    return trimmed.length > 0 ? trimmed : null;
+  }
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) return null;
+    // Excel butun ID larni ba'zan 5877663.0 sifatida saqlaydi
+    return Number.isInteger(value) ? String(value) : String(value);
+  }
+  if (typeof value === 'boolean') return value ? 'true' : 'false';
+  if (value instanceof Date) return value.toISOString();
+  if (typeof value === 'object') {
+    const obj = value as Record<string, unknown>;
+    if (Array.isArray(obj.richText)) {
+      const txt = obj.richText
+        .map((r: { text?: string }) => r?.text || '')
+        .join('')
+        .trim();
+      return txt.length > 0 ? txt : null;
+    }
+    if ('result' in obj && obj.result !== undefined && obj.result !== null) {
+      return cellToString(obj.result);
+    }
+    if ('text' in obj && typeof obj.text === 'string') {
+      const t = obj.text.trim();
+      return t.length > 0 ? t : null;
+    }
+  }
+  return null;
+}
+
+@Injectable()
+export class CriminalCasesImportService {
+  private readonly logger = new Logger(CriminalCasesImportService.name);
+
+  constructor(
+    @InjectRepository(CriminalCase)
+    private readonly criminalCaseRepo: Repository<CriminalCase>,
+    @InjectRepository(Application)
+    private readonly applicationRepo: Repository<Application>,
+    @InjectRepository(District)
+    private readonly districtRepo: Repository<District>,
+    @InjectRepository(Neighborhood)
+    private readonly neighborhoodRepo: Repository<Neighborhood>,
+    @InjectRepository(Crime)
+    private readonly crimeRepo: Repository<Crime>,
+    @InjectRepository(User)
+    private readonly userRepo: Repository<User>,
+    private readonly investigatingOrgansService: InvestigatingOrgansService,
+    private readonly investigatorsService: InvestigatorsService,
+  ) {}
+
+  /**
+   * 1-Shakl (`tahliliy_hisobot.xlsx`) faylini to'g'ridan-to'g'ri import / upsert qiladi.
+   * - Asosiy deduplikatsiya kaliti: `external_stat_id` (A ustun `id`).
+   * - `ЖИ рақами` o'zgarsa (`ID998649` -> `M0011/2026-232`) eski raqam `previous_case_numbers` ga
+   *   arxivlanadi va bog'langan arizalarning `decision_number` i sinxronlanadi.
+   * - `fabula` asl yozuvida saqlanadi; 16 xonali kartalar `extracted_card_numbers` ga ajratiladi.
+   * - Barcha tumanlar saqlanadi (kim yuklagan bo'lsa ham `created_by_id` / `updated_by_id` yoziladi).
+   */
+  async importExcel(
+    buffer: Buffer,
+    currentUser?: JwtAccessPayload,
+  ): Promise<CriminalCaseImportResult> {
+    const workbook = new ExcelJS.Workbook();
+    try {
+      await workbook.xlsx.load(buffer as unknown as ArrayBuffer);
+    } catch {
+      throw new BadRequestException(
+        'Excel faylini o‘qib bo‘lmadi. Iltimos, haqiqiy .xlsx fayl yuklang.',
+      );
+    }
+
+    const sheet = workbook.worksheets[0];
+    if (!sheet || sheet.rowCount < 2) {
+      throw new BadRequestException('Excel fayli bo‘sh yoki ma’lumot qatorlari mavjud emas');
+    }
+
+    const { headerRowNumber, colMap } = this.detectHeaderRow(sheet);
+    if (!headerRowNumber || (!colMap.external_stat_id && !colMap.case_number)) {
+      throw new BadRequestException(
+        '1-Shakl sarlavha qatori aniqlanmadi. Faylda «id» va «ЖИ рақами» ustunlari bo‘lishi kerak.',
+      );
+    }
+
+    const actorUser = currentUser
+      ? await this.userRepo.findOne({ where: { auth_id: currentUser.sub } })
+      : null;
+    const actorUserId = actorUser?.id || null;
+
+    // Master jadvallar keshlari (import davomida N+1 so'rov va dublikat yaratilishining oldini oladi)
+    const allDistricts = await this.districtRepo.find();
+    const allCrimes = await this.crimeRepo.find();
+    const neighborhoodCache = new Map<string, Neighborhood>();
+
+    const result: CriminalCaseImportResult = {
+      detectedHeaderRow: headerRowNumber,
+      totalRows: 0,
+      createdCount: 0,
+      updatedCount: 0,
+      caseNumberChangedCount: 0,
+      skippedCount: 0,
+      errorCount: 0,
+      changedCases: [],
+      errors: [],
+    };
+
+    const now = new Date();
+    const nowIso = now.toISOString();
+
+    for (let r = headerRowNumber + 1; r <= sheet.rowCount; r++) {
+      const row = sheet.getRow(r);
+      const getRaw = (key: ColumnKey): unknown => {
+        const idx = colMap[key];
+        if (!idx) return null;
+        return row.getCell(idx).value;
+      };
+      const getStr = (key: ColumnKey): string | null => cellToString(getRaw(key));
+
+      const externalStatIdRaw = getStr('external_stat_id');
+      const caseNumberRaw = getStr('case_number');
+      const fabulaRaw = getStr('fabula');
+
+      // Bo'sh qatorlarni o'tkazib yuborish
+      if (!externalStatIdRaw && !caseNumberRaw && !fabulaRaw) {
+        continue;
+      }
+
+      // Ba'zan oxirgi qatorda "Жами" / "Итого" yig'indi qatori bo'lishi mumkin
+      if (
+        !caseNumberRaw &&
+        !fabulaRaw &&
+        externalStatIdRaw &&
+        /^(jami|itogo|total|жам|итого)/i.test(externalStatIdRaw)
+      ) {
+        result.skippedCount++;
+        continue;
+      }
+
+      result.totalRows++;
+
+      const externalStatId = externalStatIdRaw
+        ? externalStatIdRaw.replace(/\.0+$/, '').trim()
+        : null;
+      const caseNumber = caseNumberRaw ? caseNumberRaw.replace(/\s+/g, ' ').trim() : null;
+
+      if (!externalStatId && !caseNumber) {
+        result.skippedCount++;
+        continue;
+      }
+
+      try {
+        // 1. Master ob'ektlarni AGENTS.md qoidasiga muvofiq dublikatsiz bog'lash
+        const districtNameRaw = getStr('district_name');
+        const district = districtNameRaw
+          ? await this.findOrCreateDistrict(districtNameRaw, allDistricts)
+          : null;
+
+        const cyberDistrictNameRaw = getStr('cyber_district_name');
+        const cyberDistrict = cyberDistrictNameRaw
+          ? await this.findOrCreateDistrict(cyberDistrictNameRaw, allDistricts)
+          : null;
+
+        const neighborhoodNameRaw = getStr('neighborhood_name');
+        const neighborhood =
+          neighborhoodNameRaw && district
+            ? await this.findOrCreateNeighborhood(
+                neighborhoodNameRaw,
+                district.id,
+                neighborhoodCache,
+              )
+            : null;
+
+        const crimeArticleRaw = getStr('crime_article');
+        const crime = crimeArticleRaw
+          ? await this.findOrCreateCrime(crimeArticleRaw, allCrimes)
+          : null;
+
+        const organNameRaw = getStr('organ_name');
+        const organ = organNameRaw
+          ? await this.investigatingOrgansService.findOrCreate({
+              name: organNameRaw,
+              district_id: district?.id || null,
+            })
+          : null;
+
+        const investigatorRaw = getStr('investigator_raw');
+        const investigator = investigatorRaw
+          ? await this.investigatorsService.findOrCreate({
+              full_name: investigatorRaw,
+              investigating_organ_id: organ?.id || null,
+              district_id: district?.id || null,
+            })
+          : null;
+
+        // 2. Mavjud yozuvni qidirish: 1-o'rinda external_stat_id, 2-o'rinda case_number
+        let existing: CriminalCase | null = null;
+        if (externalStatId) {
+          existing = await this.criminalCaseRepo.findOne({
+            where: { external_stat_id: externalStatId, is_deleted: false },
+          });
+        }
+        if (!existing && caseNumber) {
+          existing = await this.criminalCaseRepo.findOne({
+            where: { case_number: ILike(escapeLikePattern(caseNumber)), is_deleted: false },
+          });
+        }
+
+        const statFlags: CriminalCaseStatFlags = {
+          in_mahalla: getStr('in_mahalla'),
+          public_place: getStr('public_place'),
+          special_flag: getStr('special_flag'),
+          ng_area_type: getStr('ng_area_type'),
+          ng_area_name: getStr('ng_area_name'),
+          special_object_jiem: getStr('special_object_jiem'),
+          iib_flag: getStr('iib_flag'),
+          cyber_flag: getStr('cyber_flag'),
+          market_area: getStr('market_area'),
+          iio_flag: getStr('iio_flag'),
+        };
+
+        const solvedRaw = getStr('is_solved');
+        const isSolved = parseSolvedBoolean(solvedRaw);
+        const extractedCards = extractCardNumbersFromText(fabulaRaw);
+
+        const committedAt = parseExcelDateFlexible(getRaw('committed_at'));
+        const initiatedAt = parseExcelDateFlexible(getRaw('initiated_at'));
+        const registeredAt = parseExcelDateFlexible(getRaw('registered_at'));
+
+        const payload: Partial<CriminalCase> = {
+          external_stat_id: externalStatId || existing?.external_stat_id || null,
+          account_type: getStr('account_type'),
+          is_attempt_jk25: getStr('is_attempt_jk25'),
+          crime_id: crime?.id || null,
+          crime_article_raw: crimeArticleRaw,
+          crime_part: getStr('crime_part'),
+          crime_band: getStr('crime_band'),
+          committed_at: committedAt,
+          committed_time_note: getStr('committed_time_note'),
+          decision_label: getStr('decision_label'),
+          initiated_at: initiatedAt,
+          registered_at: registeredAt,
+          region_name: getStr('region_name'),
+          district_id: district?.id || null,
+          neighborhood_id: neighborhood?.id || null,
+          cyber_district_id: cyberDistrict?.id || null,
+          sector: getStr('sector'),
+          card_approval_status: getStr('card_approval_status'),
+          investigation_result: getStr('investigation_result'),
+          crime_gravity: getStr('crime_gravity'),
+          classification: getStr('classification'),
+          investigating_organ_id: organ?.id || null,
+          investigator_id: investigator?.id || null,
+          investigator_raw: investigatorRaw,
+          fabula: fabulaRaw,
+          extracted_card_numbers: extractedCards,
+          stat_flags: statFlags,
+          refusal_organ: getStr('refusal_organ'),
+          is_solved: isSolved,
+          solved_raw: solvedRaw,
+          last_imported_at: now,
+          updated_by_id: actorUserId,
+        };
+
+        if (existing) {
+          const previousNumbers: PreviousCaseNumberEntry[] = Array.isArray(
+            existing.previous_case_numbers,
+          )
+            ? [...existing.previous_case_numbers]
+            : [];
+
+          let caseNumberChanged = false;
+          const oldCaseNumber = existing.case_number?.trim() || null;
+          const nextCaseNumber = caseNumber || oldCaseNumber;
+
+          if (
+            oldCaseNumber &&
+            nextCaseNumber &&
+            oldCaseNumber.toLowerCase() !== nextCaseNumber.toLowerCase()
+          ) {
+            caseNumberChanged = true;
+            const alreadyRecorded = previousNumbers.some(
+              (entry) => entry.number.toLowerCase() === oldCaseNumber.toLowerCase(),
+            );
+            if (!alreadyRecorded) {
+              previousNumbers.push({
+                number: oldCaseNumber,
+                replaced_by: nextCaseNumber,
+                replaced_at: nowIso,
+              });
+            }
+          }
+
+          Object.assign(existing, payload);
+          existing.case_number = nextCaseNumber;
+          existing.previous_case_numbers = previousNumbers;
+          existing.fabula_search_latin = buildCriminalCaseSearchLatin({
+            external_stat_id: existing.external_stat_id,
+            case_number: existing.case_number,
+            previous_case_numbers: existing.previous_case_numbers,
+            fabula: existing.fabula,
+            investigator_raw: existing.investigator_raw,
+            investigator_name: investigator?.full_name,
+            organ_name: organ?.name,
+            district_name: district?.name,
+            neighborhood_name: neighborhood?.name,
+            crime_article: crime?.article || existing.crime_article_raw,
+            officer_notes: existing.officer_notes,
+          });
+
+          const saved = await this.criminalCaseRepo.save(existing);
+          result.updatedCount++;
+
+          if (caseNumberChanged && oldCaseNumber && nextCaseNumber) {
+            result.caseNumberChangedCount++;
+            // Bog'langan arizalarda eski vaqtinchalik raqam turgan bo'lsa yangisiga sinxronlash
+            const syncRes = await this.applicationRepo
+              .createQueryBuilder()
+              .update(Application)
+              .set({ decision_number: nextCaseNumber })
+              .where('criminal_case_id = :ccId', { ccId: saved.id })
+              .andWhere('decision_number = :oldNum', { oldNum: oldCaseNumber })
+              .execute();
+
+            result.changedCases.push({
+              id: saved.id,
+              external_stat_id: saved.external_stat_id,
+              old_case_number: oldCaseNumber,
+              new_case_number: nextCaseNumber,
+              synced_applications_count: syncRes.affected || 0,
+            });
+          }
+        } else {
+          const entity = this.criminalCaseRepo.create({
+            ...payload,
+            case_number: caseNumber,
+            previous_case_numbers: [],
+            created_by_id: actorUserId,
+            fabula_search_latin: buildCriminalCaseSearchLatin({
+              external_stat_id: externalStatId,
+              case_number: caseNumber,
+              previous_case_numbers: [],
+              fabula: fabulaRaw,
+              investigator_raw: investigatorRaw,
+              investigator_name: investigator?.full_name,
+              organ_name: organ?.name,
+              district_name: district?.name,
+              neighborhood_name: neighborhood?.name,
+              crime_article: crime?.article || crimeArticleRaw,
+            }),
+          });
+          await this.criminalCaseRepo.save(entity);
+          result.createdCount++;
+        }
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Qatorni saqlashda noma’lum xatolik';
+        this.logger.warn(`CriminalCase import row ${r} failed: ${message}`);
+        result.errorCount++;
+        result.errors.push({
+          rowNumber: r,
+          external_stat_id: externalStatId,
+          message,
+        });
+      }
+    }
+
+    return result;
+  }
+
+  private detectHeaderRow(sheet: ExcelJS.Worksheet): {
+    headerRowNumber: number | null;
+    colMap: Partial<Record<ColumnKey, number>>;
+  } {
+    const maxScan = Math.min(sheet.rowCount, 15);
+    let bestRow: number | null = null;
+    let bestMap: Partial<Record<ColumnKey, number>> = {};
+    let bestScore = 0;
+
+    for (let r = 1; r <= maxScan; r++) {
+      const row = sheet.getRow(r);
+      const currentMap: Partial<Record<ColumnKey, number>> = {};
+      let score = 0;
+
+      row.eachCell({ includeEmpty: false }, (cell, colNumber) => {
+        const raw = cellToString(cell.value);
+        if (!raw) return;
+        const norm = normalizeHeaderKey(raw);
+        if (!norm) return;
+
+        for (const [key, aliases] of Object.entries(HEADER_ALIASES) as Array<
+          [ColumnKey, string[]]
+        >) {
+          if (currentMap[key]) continue;
+          if (aliases.some((alias) => norm === alias)) {
+            currentMap[key] = colNumber;
+            score++;
+            break;
+          }
+        }
+      });
+
+      if (score > bestScore && (currentMap.external_stat_id || currentMap.case_number)) {
+        bestScore = score;
+        bestRow = r;
+        bestMap = currentMap;
+      }
+    }
+
+    return { headerRowNumber: bestRow, colMap: bestMap };
+  }
+
+  private async findOrCreateDistrict(rawName: string, cache: District[]): Promise<District | null> {
+    const cleanLatin = normalizeApostrophes(cyrillicToLatinNormalized(rawName))
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!cleanLatin) return null;
+
+    const target = normalizeDistrictKey(cleanLatin);
+
+    // 1. Aniq moslik
+    let found = cache.find((d) => {
+      if (!d.name) return false;
+      const cand = normalizeDistrictKey(d.name);
+      return cand.full === target.full;
+    });
+    if (found) return found;
+
+    // 2. Stem + shahar/tuman turi bo'yicha moslik (masalan "Qarshi tumani" != "Qarshi shahri")
+    found = cache.find((d) => {
+      if (!d.name) return false;
+      const cand = normalizeDistrictKey(d.name);
+      return cand.stem && cand.stem === target.stem && cand.isCity === target.isCity;
+    });
+    if (found) return found;
+
+    // 3. Yaratish (dublikatsiz)
+    const entity = this.districtRepo.create({ name: cleanLatin });
+    try {
+      const saved = await this.districtRepo.save(entity);
+      cache.push(saved);
+      return saved;
+    } catch (err) {
+      if (isPgUniqueViolation(err)) {
+        const variants = getApostropheVariants(cleanLatin);
+        const existing = await this.districtRepo.findOne({
+          where: variants.map((v) => ({ name: ILike(escapeLikePattern(v)) })),
+        });
+        if (existing) {
+          cache.push(existing);
+          return existing;
+        }
+      }
+      throw err;
+    }
+  }
+
+  private async findOrCreateNeighborhood(
+    rawName: string,
+    districtId: string,
+    cache: Map<string, Neighborhood>,
+  ): Promise<Neighborhood | null> {
+    const cleanLatin = normalizeApostrophes(cyrillicToLatinNormalized(rawName))
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!cleanLatin) return null;
+
+    const cacheKey = `${districtId}::${cleanLatin.toLowerCase()}`;
+    const cached = cache.get(cacheKey);
+    if (cached) return cached;
+
+    const variants = getApostropheVariants(cleanLatin);
+    const existing = await this.neighborhoodRepo.findOne({
+      where: variants.map((v) => ({
+        district_id: districtId,
+        name: ILike(escapeLikePattern(v)),
+      })),
+    });
+    if (existing) {
+      cache.set(cacheKey, existing);
+      return existing;
+    }
+
+    const entity = this.neighborhoodRepo.create({
+      district_id: districtId,
+      name: cleanLatin,
+    });
+    try {
+      const saved = await this.neighborhoodRepo.save(entity);
+      cache.set(cacheKey, saved);
+      return saved;
+    } catch (err) {
+      if (isPgUniqueViolation(err)) {
+        const race = await this.neighborhoodRepo.findOne({
+          where: variants.map((v) => ({
+            district_id: districtId,
+            name: ILike(escapeLikePattern(v)),
+          })),
+        });
+        if (race) {
+          cache.set(cacheKey, race);
+          return race;
+        }
+      }
+      throw err;
+    }
+  }
+
+  private async findOrCreateCrime(rawArticle: string, cache: Crime[]): Promise<Crime | null> {
+    const clean = normalizeCrimeArticleLabel(rawArticle);
+    if (!clean) return null;
+
+    const cleanLower = clean.toLowerCase();
+    const digitsMatch = /^(\d{1,3})/.exec(cleanLower);
+    const articleNum = digitsMatch ? digitsMatch[1] : null;
+
+    let found = cache.find((c) => {
+      if (!c.article) return false;
+      const cand = normalizeCrimeArticleLabel(c.article).toLowerCase();
+      return cand === cleanLower;
+    });
+    if (found) return found;
+
+    if (articleNum) {
+      found = cache.find((c) => {
+        if (!c.article) return false;
+        const cand = normalizeCrimeArticleLabel(c.article).toLowerCase();
+        return cand === `${articleNum}-modda` || cand === articleNum;
+      });
+      if (found) return found;
+    }
+
+    const entity = this.crimeRepo.create({
+      article: clean,
+      title: clean,
+    });
+    try {
+      const saved = await this.crimeRepo.save(entity);
+      cache.push(saved);
+      return saved;
+    } catch (err) {
+      if (isPgUniqueViolation(err)) {
+        const existing = await this.crimeRepo.findOne({
+          where: { article: ILike(escapeLikePattern(clean)) },
+        });
+        if (existing) {
+          cache.push(existing);
+          return existing;
+        }
+      }
+      throw err;
+    }
+  }
+}

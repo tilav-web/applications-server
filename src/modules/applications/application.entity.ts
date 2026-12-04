@@ -16,6 +16,7 @@ import {
   ApplicationRepeatType,
   SubmissionForm,
 } from '../../common/enums/appeal-classification.enum';
+import type { CriminalCase } from '../criminal-cases/entities/criminal-case.entity';
 import { User } from '../users/user.entity';
 import { ApplicationStatusHistory } from './application-status-history.entity';
 import { AwarenessStatus } from './awareness-statuses/awareness-status.entity';
@@ -58,6 +59,7 @@ export interface SuspectTreeNode {
 @Index('IDX_applications_parent_application_id', ['parent_application_id'])
 @Index('IDX_applications_root_application_id', ['root_application_id'])
 @Index('IDX_applications_awareness_status_id', ['awareness_status_id'])
+@Index('IDX_applications_criminal_case_id', ['criminal_case_id'])
 @Index('UQ_applications_active_number', ['application_number'], {
   unique: true,
   where: '"is_deleted" = false AND "application_number" IS NOT NULL',
@@ -419,6 +421,17 @@ export class Application extends BaseEntity {
 
   @Column({ name: 'row_color_updated_at', type: 'timestamp with time zone', nullable: true })
   row_color_updated_at: Date | null;
+
+  // 15. Qo'zg'atilgan jinoyat ishiga 1:N bog'lanish (1 ta jinoyat ishi -> N ta ariza)
+  @Column({ name: 'criminal_case_id', type: 'uuid', nullable: true })
+  criminal_case_id: string | null;
+
+  @ManyToOne('CriminalCase', 'applications', {
+    nullable: true,
+    onDelete: 'SET NULL',
+  })
+  @JoinColumn({ name: 'criminal_case_id' })
+  criminal_case: CriminalCase | null;
 
   /**
    * Tahliliy bog'liqliklar hisoboti (Faqat firibgar / dropper / rol-to'qnashuvi bo'yicha)
