@@ -220,6 +220,7 @@ export interface FullDossierResponse {
   ownedCards: Record<string, unknown>[];
   ownedPhones: Record<string, unknown>[];
   ownedIdentifiers: Record<string, unknown>[];
+  cardPhones?: Record<string, unknown>[];
   stats: DossierMicroStats;
   directApplications: DossierApplicationItem[];
   multiHopChains: MultiHopChainItem[];

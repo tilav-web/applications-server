@@ -20,10 +20,22 @@ import {
   escapeLikePattern,
   isPgUniqueViolation,
   normalizeCardNumber,
+  normalizePassport,
+  normalizePinfl,
+  normalizeUzPhone,
 } from '../../../../common/utils/normalization.util';
+import { PhoneEntity } from '../../../intelligence/entities/phone.entity';
 import { IntelligenceSyncService } from '../../../intelligence/intelligence-sync.service';
+import { normalizePhoneDigits } from '../../../intelligence/utils/identifier-normalizer.util';
 import { User } from '../../../users/user.entity';
+import { Citizen } from '../../citizens/citizen.entity';
 import { Card } from './card.entity';
+import { CardPhone } from './card-phone.entity';
+import type {
+  AttachCardPhoneDto,
+  InlineCitizenInputDto,
+  UpdateCardPhoneDto,
+} from './dto/card-phone.dto';
 import type { CreateCardDto } from './dto/create-card.dto';
 import type { UpdateCardDto } from './dto/update-card.dto';
 import { CardsExcelService } from './export/cards-excel.service';
@@ -38,7 +50,153 @@ export class CardsService {
     private readonly excelService: CardsExcelService,
     @Optional()
     private readonly intelligenceSync?: IntelligenceSyncService,
+    @Optional()
+    @InjectRepository(CardPhone)
+    private readonly cardPhoneRepo?: Repository<CardPhone>,
+    @Optional()
+    @InjectRepository(PhoneEntity)
+    private readonly phoneRepo?: Repository<PhoneEntity>,
+    @Optional()
+    @InjectRepository(Citizen)
+    private readonly citizenRepo?: Repository<Citizen>,
   ) {}
+
+  private sortCardPhones(card: Card | null | undefined): void {
+    if (!card?.card_phones?.length) return;
+    card.card_phones.sort((a, b) => {
+      if (a.is_active !== b.is_active) return a.is_active ? -1 : 1;
+      const tA = a.created_at ? new Date(a.created_at).getTime() : 0;
+      const tB = b.created_at ? new Date(b.created_at).getTime() : 0;
+      return tB - tA;
+    });
+  }
+
+  private hasInlineCitizenValues(owner?: InlineCitizenInputDto): boolean {
+    if (!owner) return false;
+    return Boolean(
+      owner.full_name?.trim() ||
+      owner.passport?.trim() ||
+      owner.pinfl?.trim() ||
+      owner.phone_number?.trim() ||
+      owner.birth_date?.trim() ||
+      (owner.birth_year !== undefined && owner.birth_year !== null) ||
+      owner.gender ||
+      owner.address?.trim() ||
+      owner.district_id?.trim() ||
+      owner.neighborhood_id?.trim() ||
+      owner.occupation_category_id?.trim() ||
+      owner.occupation_id?.trim() ||
+      owner.workplace_id?.trim() ||
+      owner.work_position?.trim(),
+    );
+  }
+
+  private async resolveOrUpsertCitizen(
+    citizenId?: string | null,
+    owner?: InlineCitizenInputDto,
+  ): Promise<string | null> {
+    const cleanCitizenId = citizenId?.trim() || null;
+    const hasOwnerData = this.hasInlineCitizenValues(owner);
+
+    if (!this.citizenRepo) {
+      return cleanCitizenId;
+    }
+
+    const applyPartialFields = (target: Citizen, data: InlineCitizenInputDto, isNew: boolean) => {
+      if (data.full_name !== undefined) {
+        const trimmed = data.full_name?.trim() || null;
+        if (isNew || trimmed !== null || data.full_name === '') {
+          target.full_name = trimmed ? formatUzbekName(trimmed) : null;
+        }
+      }
+      if (data.passport !== undefined) {
+        target.passport = normalizePassport(data.passport);
+      }
+      if (data.pinfl !== undefined) {
+        target.pinfl = normalizePinfl(data.pinfl);
+      }
+      if (data.phone_number !== undefined) {
+        target.phone_number = normalizeUzPhone(data.phone_number);
+      }
+      if (data.birth_date !== undefined) {
+        target.birth_date = data.birth_date?.trim() || null;
+      }
+      if (data.birth_year !== undefined) {
+        target.birth_year = data.birth_year ?? null;
+      }
+      if (data.gender !== undefined) {
+        target.gender = data.gender ?? null;
+      }
+      if (data.address !== undefined) {
+        target.address = data.address?.trim() || null;
+      }
+      if (data.district_id !== undefined) {
+        target.district_id = data.district_id?.trim() || null;
+        delete (target as unknown as Record<string, unknown>).district;
+      }
+      if (data.neighborhood_id !== undefined) {
+        target.neighborhood_id = data.neighborhood_id?.trim() || null;
+        delete (target as unknown as Record<string, unknown>).neighborhood;
+      }
+      if (data.occupation_category_id !== undefined) {
+        target.occupation_category_id = data.occupation_category_id?.trim() || null;
+      }
+      if (data.occupation_id !== undefined) {
+        target.occupation_id = data.occupation_id?.trim() || null;
+      }
+      if (data.workplace_id !== undefined) {
+        target.workplace_id = data.workplace_id?.trim() || null;
+      }
+      if (data.work_position !== undefined) {
+        target.work_position = data.work_position?.trim() || null;
+      }
+    };
+
+    // 1. Mavjud citizen_id berilgan bo'lsa — agar owner ma'lumotlari kelsa shu fuqaroni boyitamiz
+    if (cleanCitizenId) {
+      if (!hasOwnerData || !owner) return cleanCitizenId;
+      const existing = await this.citizenRepo.findOne({ where: { id: cleanCitizenId } });
+      if (!existing) {
+        throw new NotFoundException(`Fuqaro (ID: ${cleanCitizenId}) topilmadi`);
+      }
+      applyPartialFields(existing, owner, false);
+      try {
+        await this.citizenRepo.save(existing);
+      } catch (err) {
+        if (isPgUniqueViolation(err)) {
+          throw new ConflictException(
+            'Ushbu pasport yoki JShShIR (PINFL) bazada boshqa fuqaroga tegishli',
+          );
+        }
+        throw err;
+      }
+      return existing.id;
+    }
+
+    // 2. citizen_id berilmagan, lekin qisman fuqaro ma'lumotlari kiritilgan (hech bir maydon majburiy emas)
+    if (!hasOwnerData || !owner) return null;
+
+    const cleanPinfl = normalizePinfl(owner.pinfl);
+    const cleanPassport = normalizePassport(owner.passport);
+    let matched: Citizen | null = null;
+    if (cleanPinfl) {
+      matched = await this.citizenRepo.findOne({ where: { pinfl: cleanPinfl } });
+    }
+    if (!matched && cleanPassport) {
+      matched = await this.citizenRepo.findOne({ where: { passport: cleanPassport } });
+    }
+
+    if (matched) {
+      applyPartialFields(matched, owner, false);
+      const saved = await this.citizenRepo.save(matched);
+      return saved.id;
+    }
+
+    const created = this.citizenRepo.create({});
+    applyPartialFields(created, owner, true);
+    const saved = await this.citizenRepo.save(created);
+    return saved.id;
+  }
 
   private async isCardFlaggedAsFraudOrReceiver(cardId: string): Promise<boolean> {
     if (!this.cardRepo.manager?.query) return false;
@@ -170,6 +328,11 @@ export class CardsService {
             SELECT 1 FROM phones ph
             WHERE ph.citizen_id = citizen.id AND ph.phone_number ILIKE :phoneQ
           )
+          OR EXISTS (
+            SELECT 1 FROM card_phones cp
+            INNER JOIN phones ph2 ON ph2.id = cp.phone_id
+            WHERE cp.card_id = card.id AND ph2.phone_number ILIKE :phoneQ
+          )
         )`,
         { phoneQ },
       );
@@ -262,10 +425,17 @@ export class CardsService {
     if (ids.length > 0) {
       items = await this.cardRepo.find({
         where: { id: In(ids) },
-        relations: { citizen: true, bank: true },
+        relations: {
+          citizen: true,
+          bank: true,
+          card_phones: { phone: { citizen: true } },
+        },
       });
       const orderMap = new Map(ids.map((id, idx) => [id, idx]));
       items.sort((a, b) => (orderMap.get(a.id) ?? 0) - (orderMap.get(b.id) ?? 0));
+      for (const item of items) {
+        this.sortCardPhones(item);
+      }
     }
 
     const totalPages = Math.ceil(total / safeLimit) || 1;
@@ -285,28 +455,35 @@ export class CardsService {
 
   async findOne(id: string, currentUser?: JwtAccessPayload): Promise<Card> {
     const allowedDistrictIds = await getAllowedDistrictIds(this.userRepo, currentUser);
-    if (allowedDistrictIds !== null) {
-      const checkQb = this.cardRepo
-        .createQueryBuilder('card')
-        .leftJoin('card.citizen', 'citizen')
-        .where('card.id = :id', { id });
-      this.applyDistrictScope(checkQb, allowedDistrictIds);
-      const accessible = await checkQb.select('card.id').getOne();
-      if (!accessible) {
-        throw new ForbiddenException(
-          "Siz faqat o'zingizga biriktirilgan tuman(lar) kartalarini ko'rishingiz mumkin",
-        );
-      }
-    }
 
     const card = await this.cardRepo.findOne({
       where: { id },
-      relations: { citizen: true, bank: true, applications: true },
+      relations: {
+        citizen: {
+          district: true,
+          neighborhood: true,
+          occupation_category: true,
+          occupation: true,
+          workplace: true,
+        },
+        bank: true,
+        applications: true,
+        card_phones: {
+          phone: {
+            citizen: {
+              district: true,
+              neighborhood: true,
+            },
+          },
+        },
+      },
     });
 
     if (!card) {
       throw new NotFoundException(`Karta (ID: ${id}) topilmadi`);
     }
+
+    this.sortCardPhones(card);
 
     card.applications = (card.applications || []).filter(
       (a) =>
@@ -323,10 +500,18 @@ export class CardsService {
       throw new ForbiddenException("Ushbu foydalanuvchi hisobi faqat ko'rish rejimida ishlaydi");
     }
     const card = await this.findOne(id, currentUser);
+    const { owner, detach_citizen, ...cardFields } = dto;
+
+    const targetCitizenId = detach_citizen
+      ? null
+      : cardFields.citizen_id !== undefined
+        ? cardFields.citizen_id
+        : card.citizen_id;
+
     if (
-      dto.citizen_id &&
+      targetCitizenId &&
       card.citizen_id &&
-      card.citizen_id !== dto.citizen_id &&
+      card.citizen_id !== targetCitizenId &&
       currentUser &&
       currentUser.role !== Role.SUPER_ADMIN &&
       currentUser.role !== Role.ADMIN
@@ -335,12 +520,25 @@ export class CardsService {
         'Ushbu plastik karta allaqachon boshqa fuqaroga biriktirilgan. Uni qayta biriktirish uchun Admin ruxsati talab etiladi',
       );
     }
-    const updatedData: Partial<Card> = { ...dto };
-    if (dto.full_name !== undefined) {
-      updatedData.full_name = dto.full_name ? formatUzbekName(dto.full_name) : null;
+
+    // Karta egasini inline yaratish yoki mavjud fuqaroni qisman boyitish (majburiy maydon yo'q)
+    let resolvedCitizenId = targetCitizenId;
+    if (!detach_citizen && owner) {
+      resolvedCitizenId = await this.resolveOrUpsertCitizen(targetCitizenId, owner);
     }
-    if (dto.card_number !== undefined) {
-      const normalizedCardNumber = normalizeCardNumber(dto.card_number);
+
+    const updatedData: Partial<Card> = { ...cardFields };
+    if (detach_citizen) {
+      updatedData.citizen_id = null;
+    } else if (resolvedCitizenId !== card.citizen_id) {
+      updatedData.citizen_id = resolvedCitizenId;
+    }
+
+    if (cardFields.full_name !== undefined) {
+      updatedData.full_name = cardFields.full_name ? formatUzbekName(cardFields.full_name) : null;
+    }
+    if (cardFields.card_number !== undefined) {
+      const normalizedCardNumber = normalizeCardNumber(cardFields.card_number);
       if (normalizedCardNumber) {
         const duplicate = await this.cardRepo.findOne({
           where: { card_number: normalizedCardNumber },
@@ -353,10 +551,14 @@ export class CardsService {
       }
       updatedData.card_number = normalizedCardNumber;
     }
+
     // Stale loaded relation ob'ektlarini tozalash (TypeORM FK yangilanishini bosib ketmasligi uchun)
-    if (dto.bank_id !== undefined) delete (card as unknown as Record<string, unknown>).bank;
-    if (dto.citizen_id !== undefined) delete (card as unknown as Record<string, unknown>).citizen;
+    if (cardFields.bank_id !== undefined) delete (card as unknown as Record<string, unknown>).bank;
+    if (detach_citizen || cardFields.citizen_id !== undefined || owner) {
+      delete (card as unknown as Record<string, unknown>).citizen;
+    }
     delete (card as unknown as Record<string, unknown>).applications;
+    delete (card as unknown as Record<string, unknown>).card_phones;
 
     Object.assign(card, updatedData);
     try {
@@ -367,18 +569,200 @@ export class CardsService {
       }
       throw err;
     }
-    if (dto.citizen_id !== undefined || dto.card_number !== undefined) {
+    if (
+      detach_citizen ||
+      cardFields.citizen_id !== undefined ||
+      cardFields.card_number !== undefined ||
+      owner
+    ) {
       await this.intelligenceSync?.syncApplicationsByCardId(id);
     }
-    const reloaded = await this.findOne(id);
-    const allowedDistrictIds = await getAllowedDistrictIds(this.userRepo, currentUser);
-    reloaded.applications = (reloaded.applications || []).filter(
-      (a) =>
-        !a.is_deleted &&
-        (allowedDistrictIds === null ||
-          (Boolean(a.district_id) && allowedDistrictIds.includes(a.district_id!))),
-    );
-    return reloaded;
+    return this.findOne(id, currentUser);
+  }
+
+  async attachPhone(
+    cardId: string,
+    dto: AttachCardPhoneDto,
+    currentUser?: JwtAccessPayload,
+  ): Promise<Card> {
+    if (currentUser?.role === Role.BOSS || currentUser?.role === Role.USER) {
+      throw new ForbiddenException("Ushbu foydalanuvchi hisobi faqat ko'rish rejimida ishlaydi");
+    }
+    if (!this.cardPhoneRepo || !this.phoneRepo) {
+      throw new BadRequestException('Telefon bog‘lash moduli ulanmagan');
+    }
+
+    await this.findOne(cardId, currentUser);
+
+    const cleanPhone = normalizePhoneDigits(dto.phone_number);
+    if (cleanPhone.length < 7) {
+      throw new BadRequestException("Telefon raqami kamida 7 ta raqamdan iborat bo'lishi kerak");
+    }
+
+    // 1. Yagona phones master jadvalidan qidirish yoki 1 marta yaratish (AGENTS.md 1.A)
+    let phone = await this.phoneRepo.findOne({ where: { phone_number: cleanPhone } });
+    if (!phone) {
+      phone = this.phoneRepo.create({ phone_number: cleanPhone });
+      try {
+        phone = await this.phoneRepo.save(phone);
+      } catch (err) {
+        if (isPgUniqueViolation(err)) {
+          phone = await this.phoneRepo.findOne({ where: { phone_number: cleanPhone } });
+        } else {
+          throw err;
+        }
+      }
+    }
+    if (!phone) {
+      throw new BadRequestException('Telefon raqamini saqlab bo‘lmadi');
+    }
+
+    // 2. Telefon egasini (phones.citizen_id) biriktirish / yangilash
+    if (dto.detach_owner) {
+      if (phone.citizen_id !== null) {
+        phone.citizen_id = null;
+        delete (phone as unknown as Record<string, unknown>).citizen;
+        await this.phoneRepo.save(phone);
+      }
+    } else if (dto.owner_citizen_id !== undefined || dto.owner) {
+      const targetPhoneOwnerId =
+        dto.owner_citizen_id !== undefined ? dto.owner_citizen_id : phone.citizen_id;
+      const resolvedPhoneOwnerId = await this.resolveOrUpsertCitizen(targetPhoneOwnerId, dto.owner);
+      if (resolvedPhoneOwnerId !== phone.citizen_id) {
+        phone.citizen_id = resolvedPhoneOwnerId;
+        delete (phone as unknown as Record<string, unknown>).citizen;
+        await this.phoneRepo.save(phone);
+      }
+    }
+
+    // 3. card_phones ulanishini saqlash va yagona active raqam qoidasini ta'minlash
+    const existingLinks = await this.cardPhoneRepo.find({ where: { card_id: cardId } });
+    const existingForPhone = existingLinks.find((cp) => cp.phone_id === phone.id);
+    const shouldBeActive =
+      dto.is_active === true || (existingLinks.length === 0 && dto.is_active !== false);
+
+    if (shouldBeActive) {
+      const activeOthers = existingLinks.filter(
+        (cp) => cp.is_active && cp.id !== existingForPhone?.id,
+      );
+      if (activeOthers.length > 0) {
+        for (const other of activeOthers) {
+          other.is_active = false;
+        }
+        await this.cardPhoneRepo.save(activeOthers);
+      }
+    }
+
+    if (existingForPhone) {
+      if (dto.link_type !== undefined) existingForPhone.link_type = dto.link_type;
+      if (dto.note !== undefined) existingForPhone.note = dto.note?.trim() || null;
+      if (dto.is_active !== undefined || shouldBeActive) {
+        existingForPhone.is_active = shouldBeActive ? true : Boolean(dto.is_active);
+      }
+      await this.cardPhoneRepo.save(existingForPhone);
+    } else {
+      const link = this.cardPhoneRepo.create({
+        card_id: cardId,
+        phone_id: phone.id,
+        is_active: shouldBeActive,
+        link_type: dto.link_type || 'SMS_INFORMING',
+        note: dto.note?.trim() || null,
+      });
+      await this.cardPhoneRepo.save(link);
+    }
+
+    return this.findOne(cardId, currentUser);
+  }
+
+  async updateCardPhone(
+    cardId: string,
+    cardPhoneId: string,
+    dto: UpdateCardPhoneDto,
+    currentUser?: JwtAccessPayload,
+  ): Promise<Card> {
+    if (currentUser?.role === Role.BOSS || currentUser?.role === Role.USER) {
+      throw new ForbiddenException("Ushbu foydalanuvchi hisobi faqat ko'rish rejimida ishlaydi");
+    }
+    if (!this.cardPhoneRepo || !this.phoneRepo) {
+      throw new BadRequestException('Telefon bog‘lash moduli ulanmagan');
+    }
+
+    const link = await this.cardPhoneRepo.findOne({
+      where: { id: cardPhoneId, card_id: cardId },
+      relations: { phone: true },
+    });
+    if (!link) {
+      throw new NotFoundException('Kartaga bog‘langan telefon raqami topilmadi');
+    }
+
+    // Telefon egasini yangilash
+    if (link.phone) {
+      if (dto.detach_owner) {
+        link.phone.citizen_id = null;
+        delete (link.phone as unknown as Record<string, unknown>).citizen;
+        await this.phoneRepo.save(link.phone);
+      } else if (dto.owner_citizen_id !== undefined || dto.owner) {
+        const targetPhoneOwnerId =
+          dto.owner_citizen_id !== undefined ? dto.owner_citizen_id : link.phone.citizen_id;
+        const resolvedPhoneOwnerId = await this.resolveOrUpsertCitizen(
+          targetPhoneOwnerId,
+          dto.owner,
+        );
+        if (resolvedPhoneOwnerId !== link.phone.citizen_id) {
+          link.phone.citizen_id = resolvedPhoneOwnerId;
+          delete (link.phone as unknown as Record<string, unknown>).citizen;
+          await this.phoneRepo.save(link.phone);
+        }
+      }
+    }
+
+    // Agar ushbu raqam faol qilinsa — kartaning boshqa faol raqamlarini avtomatik nofaol qilish
+    if (dto.is_active === true) {
+      const otherLinks = await this.cardPhoneRepo.find({
+        where: { card_id: cardId, is_active: true },
+      });
+      const toDeactivate = otherLinks.filter((o) => o.id !== link.id);
+      if (toDeactivate.length > 0) {
+        for (const other of toDeactivate) {
+          other.is_active = false;
+        }
+        await this.cardPhoneRepo.save(toDeactivate);
+      }
+      link.is_active = true;
+    } else if (dto.is_active === false) {
+      link.is_active = false;
+    }
+
+    if (dto.link_type !== undefined) link.link_type = dto.link_type;
+    if (dto.note !== undefined) link.note = dto.note?.trim() || null;
+
+    delete (link as unknown as Record<string, unknown>).phone;
+    await this.cardPhoneRepo.save(link);
+
+    return this.findOne(cardId, currentUser);
+  }
+
+  async removeCardPhone(
+    cardId: string,
+    cardPhoneId: string,
+    currentUser?: JwtAccessPayload,
+  ): Promise<Card> {
+    if (currentUser?.role === Role.BOSS || currentUser?.role === Role.USER) {
+      throw new ForbiddenException("Ushbu foydalanuvchi hisobi faqat ko'rish rejimida ishlaydi");
+    }
+    if (!this.cardPhoneRepo) {
+      throw new BadRequestException('Telefon bog‘lash moduli ulanmagan');
+    }
+
+    const link = await this.cardPhoneRepo.findOne({
+      where: { id: cardPhoneId, card_id: cardId },
+    });
+    if (!link) {
+      throw new NotFoundException('Kartaga bog‘langan telefon raqami topilmadi');
+    }
+
+    await this.cardPhoneRepo.remove(link);
+    return this.findOne(cardId, currentUser);
   }
 
   async remove(id: string): Promise<{ success: boolean; message: string }> {

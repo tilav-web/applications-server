@@ -20,6 +20,7 @@ import { RolesGuard } from '../../../../common/guards/roles.guard';
 import type { JwtAccessPayload } from '../../../../common/types/jwt-payload.interface';
 import { normalizePagination } from '../../../../common/utils/pagination.util';
 import { CardsService } from './cards.service';
+import { AttachCardPhoneDto, UpdateCardPhoneDto } from './dto/card-phone.dto';
 import { CreateCardDto } from './dto/create-card.dto';
 import { UpdateCardDto } from './dto/update-card.dto';
 
@@ -122,6 +123,37 @@ export class CardsController {
     @CurrentUser() currentUser?: JwtAccessPayload,
   ) {
     return this.cardsService.update(id, dto, currentUser);
+  }
+
+  @Post(':id/phones')
+  @Roles(...WRITE_ROLES)
+  attachPhone(
+    @Param('id') id: string,
+    @Body() dto: AttachCardPhoneDto,
+    @CurrentUser() currentUser?: JwtAccessPayload,
+  ) {
+    return this.cardsService.attachPhone(id, dto, currentUser);
+  }
+
+  @Patch(':id/phones/:cardPhoneId')
+  @Roles(...WRITE_ROLES)
+  updatePhone(
+    @Param('id') id: string,
+    @Param('cardPhoneId') cardPhoneId: string,
+    @Body() dto: UpdateCardPhoneDto,
+    @CurrentUser() currentUser?: JwtAccessPayload,
+  ) {
+    return this.cardsService.updateCardPhone(id, cardPhoneId, dto, currentUser);
+  }
+
+  @Delete(':id/phones/:cardPhoneId')
+  @Roles(...WRITE_ROLES)
+  removePhone(
+    @Param('id') id: string,
+    @Param('cardPhoneId') cardPhoneId: string,
+    @CurrentUser() currentUser?: JwtAccessPayload,
+  ) {
+    return this.cardsService.removeCardPhone(id, cardPhoneId, currentUser);
   }
 
   @Delete(':id')

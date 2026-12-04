@@ -2260,12 +2260,25 @@ export class IntelligenceService {
       relations: {
         bank: true,
         citizen: { district: true, neighborhood: true },
+        card_phones: {
+          phone: {
+            citizen: { district: true, neighborhood: true },
+          },
+        },
       },
     });
 
     if (!card) {
       throw new NotFoundException(`Karta (ID: ${cardId}) topilmadi`);
     }
+
+    const sortedCardPhones = [...(card.card_phones || [])].sort((a, b) => {
+      if (a.is_active !== b.is_active) return a.is_active ? -1 : 1;
+      const tA = a.created_at ? new Date(a.created_at).getTime() : 0;
+      const tB = b.created_at ? new Date(b.created_at).getTime() : 0;
+      return tB - tA;
+    });
+    card.card_phones = sortedCardPhones;
 
     const permCtx = await this.getUserPermissionsContext(currentUser);
 
@@ -2565,6 +2578,7 @@ export class IntelligenceService {
       ownedCards: siblingCards as unknown as Record<string, unknown>[],
       ownedPhones: ownerPhones as unknown as Record<string, unknown>[],
       ownedIdentifiers: ownerIdentifiers as unknown as Record<string, unknown>[],
+      cardPhones: sortedCardPhones as unknown as Record<string, unknown>[],
       stats,
       directApplications,
       multiHopChains,

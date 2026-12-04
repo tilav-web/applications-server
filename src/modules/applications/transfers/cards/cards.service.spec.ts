@@ -9,9 +9,12 @@ import type { Repository } from 'typeorm';
 
 import { Role } from '../../../../common/enums/role.enum';
 import type { JwtAccessPayload } from '../../../../common/types/jwt-payload.interface';
+import type { PhoneEntity } from '../../../intelligence/entities/phone.entity';
 import type { IntelligenceSyncService } from '../../../intelligence/intelligence-sync.service';
 import type { User } from '../../../users/user.entity';
+import type { Citizen } from '../../citizens/citizen.entity';
 import type { Card } from './card.entity';
+import type { CardPhone } from './card-phone.entity';
 import { CardsService } from './cards.service';
 
 interface MockQueryBuilder {
@@ -95,6 +98,15 @@ describe('CardsService', () => {
   let userRepo: { findOne: jest.Mock };
   let excelService: { generateWorkbook: jest.Mock };
   let intelligenceSync: { syncApplicationsByCardId: jest.Mock };
+  let cardPhoneRepo: {
+    find: jest.Mock;
+    findOne: jest.Mock;
+    create: jest.Mock;
+    save: jest.Mock;
+    remove: jest.Mock;
+  };
+  let phoneRepo: { findOne: jest.Mock; create: jest.Mock; save: jest.Mock };
+  let citizenRepo: { findOne: jest.Mock; create: jest.Mock; save: jest.Mock };
 
   beforeEach(() => {
     cardRepo = {
@@ -113,12 +125,32 @@ describe('CardsService', () => {
       }),
     };
     intelligenceSync = { syncApplicationsByCardId: jest.fn().mockResolvedValue(undefined) };
+    cardPhoneRepo = {
+      find: jest.fn().mockResolvedValue([]),
+      findOne: jest.fn().mockResolvedValue(null),
+      create: jest.fn((v: Record<string, unknown>) => v),
+      save: jest.fn((v: unknown) => Promise.resolve(v)),
+      remove: jest.fn().mockResolvedValue(undefined),
+    };
+    phoneRepo = {
+      findOne: jest.fn().mockResolvedValue(null),
+      create: jest.fn((v: Record<string, unknown>) => ({ id: 'phone-new', ...v })),
+      save: jest.fn((v: Record<string, unknown>) => Promise.resolve({ id: 'phone-new', ...v })),
+    };
+    citizenRepo = {
+      findOne: jest.fn().mockResolvedValue(null),
+      create: jest.fn((v: Record<string, unknown>) => ({ id: 'cit-new', ...v })),
+      save: jest.fn((v: Record<string, unknown>) => Promise.resolve({ id: 'cit-new', ...v })),
+    };
 
     service = new CardsService(
       cardRepo as unknown as Repository<Card>,
       userRepo as unknown as Repository<User>,
       excelService,
       intelligenceSync as unknown as IntelligenceSyncService,
+      cardPhoneRepo as unknown as Repository<CardPhone>,
+      phoneRepo as unknown as Repository<PhoneEntity>,
+      citizenRepo as unknown as Repository<Citizen>,
     );
   });
 
@@ -276,20 +308,14 @@ describe('CardsService', () => {
   });
 
   describe('findOne', () => {
-    it('throws ForbiddenException when DISTRICT_OFFICER cannot access card', async () => {
+    it('allows DISTRICT_OFFICER to view card details across districts while filtering applications to assigned districts', async () => {
       userRepo.findOne.mockResolvedValue({ assigned_districts: [{ id: 'dist-1' }] });
-      const checkQb = createMockQb({ getOne: jest.fn().mockResolvedValue(null) });
-      cardRepo.createQueryBuilder.mockReturnValue(checkQb);
-
-      await expect(service.findOne('card-x', OFFICER_USER)).rejects.toThrow(ForbiddenException);
-    });
-
-    it('filters applications by allowedDistrictIds for DISTRICT_OFFICER when accessible', async () => {
-      userRepo.findOne.mockResolvedValue({ assigned_districts: [{ id: 'dist-1' }] });
-      const checkQb = createMockQb({ getOne: jest.fn().mockResolvedValue({ id: 'card-1' }) });
-      cardRepo.createQueryBuilder.mockReturnValue(checkQb);
       cardRepo.findOne.mockResolvedValue({
         id: 'card-1',
+        card_phones: [
+          { id: 'cp-old', is_active: false, created_at: '2026-12-01T00:00:00Z' },
+          { id: 'cp-act', is_active: true, created_at: '2026-11-01T00:00:00Z' },
+        ],
         applications: [
           { id: 'app-ok', district_id: 'dist-1', is_deleted: false },
           { id: 'app-del', district_id: 'dist-1', is_deleted: true },
@@ -299,6 +325,7 @@ describe('CardsService', () => {
 
       const card = await service.findOne('card-1', OFFICER_USER);
       expect(card.applications.map((a) => a.id)).toEqual(['app-ok']);
+      expect(card.card_phones.map((cp) => cp.id)).toEqual(['cp-act', 'cp-old']);
     });
 
     it('throws NotFoundException for ADMIN when card does not exist', async () => {
@@ -547,6 +574,95 @@ describe('CardsService', () => {
       const stats = await service.getStats(ADMIN_USER);
       expect(stats.otherSystemCount).toBe(0);
       expect(stats.topBanks).toEqual([]);
+    });
+  });
+
+  describe('card enrichment & card_phones (active phone + independent owners)', () => {
+    it('creates a partial card owner citizen (only full_name + birth_year, no mandatory fields) on update', async () => {
+      cardRepo.findOne
+        .mockResolvedValueOnce({
+          id: 'card-1',
+          card_number: '8600120011112222',
+          citizen_id: null,
+          applications: [],
+        })
+        .mockResolvedValueOnce({
+          id: 'card-1',
+          card_number: '8600120011112222',
+          citizen_id: 'cit-new',
+          applications: [],
+        });
+
+      await service.update(
+        'card-1',
+        {
+          expire_date: '12/28',
+          card_status: 'ACTIVE',
+          owner: { full_name: 'Karimov Jasur', birth_year: 1998 },
+        },
+        OFFICER_USER,
+      );
+
+      expect(citizenRepo.save).toHaveBeenCalledWith(
+        expect.objectContaining({
+          full_name: 'Karimov Jasur',
+          birth_year: 1998,
+        }),
+      );
+      expect(cardRepo.save).toHaveBeenCalledWith(
+        expect.objectContaining({
+          citizen_id: 'cit-new',
+          expire_date: '12/28',
+          card_status: 'ACTIVE',
+        }),
+      );
+    });
+
+    it('attaches a second active phone to a card, automatically deactivating the previously active phone and linking an independent phone owner', async () => {
+      cardRepo.findOne.mockResolvedValue({
+        id: 'card-1',
+        card_number: '8600120011112222',
+        citizen_id: 'cit-card-owner',
+        applications: [],
+        card_phones: [],
+      });
+
+      const oldActiveLink = {
+        id: 'cp-1',
+        card_id: 'card-1',
+        phone_id: 'phone-old',
+        is_active: true,
+      };
+      cardPhoneRepo.find.mockResolvedValue([oldActiveLink]);
+
+      await service.attachPhone(
+        'card-1',
+        {
+          phone_number: '+998 90 555-44-33',
+          link_type: 'SMS_INFORMING',
+          is_active: true,
+          owner: { full_name: 'Telefon Egasi', district_id: 'dist-qarshi' },
+        },
+        OFFICER_USER,
+      );
+
+      expect(phoneRepo.save).toHaveBeenCalledWith(
+        expect.objectContaining({
+          phone_number: '998905554433',
+          citizen_id: 'cit-new',
+        }),
+      );
+
+      expect(oldActiveLink.is_active).toBe(false);
+      expect(cardPhoneRepo.save).toHaveBeenCalledWith([oldActiveLink]);
+      expect(cardPhoneRepo.save).toHaveBeenCalledWith(
+        expect.objectContaining({
+          card_id: 'card-1',
+          phone_id: 'phone-new',
+          is_active: true,
+          link_type: 'SMS_INFORMING',
+        }),
+      );
     });
   });
 });

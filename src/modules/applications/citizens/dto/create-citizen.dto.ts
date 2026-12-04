@@ -1,5 +1,15 @@
-import { Transform } from 'class-transformer';
-import { IsIn, IsOptional, IsString, Length, Matches, ValidateIf } from 'class-validator';
+import { Transform, Type } from 'class-transformer';
+import {
+  IsIn,
+  IsInt,
+  IsOptional,
+  IsString,
+  Length,
+  Matches,
+  Max,
+  Min,
+  ValidateIf,
+} from 'class-validator';
 
 export class CreateCitizenDto {
   @IsOptional()
@@ -55,6 +65,17 @@ export class CreateCitizenDto {
     typeof value === 'string' && value.trim() !== '' ? value.trim() : null,
   )
   birth_date?: string | null;
+
+  @IsOptional()
+  @ValidateIf(
+    (o: CreateCitizenDto) =>
+      o.birth_year !== undefined && o.birth_year !== null && String(o.birth_year).trim() !== '',
+  )
+  @Type(() => Number)
+  @IsInt({ message: "Tug'ilgan yil butun son bo'lishi kerak" })
+  @Min(1900)
+  @Max(2100)
+  birth_year?: number | null;
 
   @IsOptional()
   @ValidateIf((o: CreateCitizenDto) => Boolean(o.gender && o.gender.trim() !== ''))
