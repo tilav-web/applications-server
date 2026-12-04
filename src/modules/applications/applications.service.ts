@@ -577,6 +577,7 @@ export class ApplicationsService {
           external_system_status?: string;
           missing_external_system_id?: string;
           row_color?: string;
+          has_criminal_case?: string;
         } = 1,
     limitParam = 10,
     searchParam?: string,
@@ -611,6 +612,7 @@ export class ApplicationsService {
     let external_system_status: string | undefined;
     let missing_external_system_id: string | undefined;
     let row_color: string | undefined;
+    let has_criminal_case: string | undefined;
 
     if (typeof pageOrParams === 'object') {
       page = Number(pageOrParams.page) || 1;
@@ -641,6 +643,7 @@ export class ApplicationsService {
       external_system_status = pageOrParams.external_system_status;
       missing_external_system_id = pageOrParams.missing_external_system_id;
       row_color = pageOrParams.row_color;
+      has_criminal_case = pageOrParams.has_criminal_case;
     } else {
       page = Number(pageOrParams) || 1;
       limit = Number(limitParam) || 10;
@@ -694,6 +697,26 @@ export class ApplicationsService {
 
     if (district_id && district_id.trim()) {
       qb.andWhere('app.district_id = :district_id', { district_id: district_id.trim() });
+    }
+
+    if (has_criminal_case && has_criminal_case.trim().toLowerCase() === 'true') {
+      qb.andWhere(
+        `(
+          app.criminal_case_id IS NOT NULL
+          OR UPPER(COALESCE(application_status.code, app.status, '')) IN ('JINOYAT_ISHI', 'JINOYAT_ISHI_QOZGATILDI')
+          OR UPPER(COALESCE(application_status.code, app.status, '')) LIKE '%JI_%'
+          OR (
+            UPPER(COALESCE(application_status.code, app.status, '')) LIKE '%JINOYAT%'
+            AND UPPER(COALESCE(application_status.code, app.status, '')) NOT LIKE '%RAD%'
+          )
+          OR EXISTS (
+            SELECT 1 FROM decision_types dt
+            WHERE dt.id = app.decision_type_id
+              AND (LOWER(dt.name) LIKE '%jinoyat%' OR LOWER(dt.name) LIKE '%j/i%')
+              AND LOWER(dt.name) NOT LIKE '%rad%'
+          )
+        )`,
+      );
     }
 
     // SLA muddat nazorati filtri

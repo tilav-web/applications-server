@@ -56,6 +56,7 @@ export interface DistrictReportRow {
   rejectedCount: number;
   resolutionRate: number;
   criminalCaseCount: number;
+  criminalCaseRate: number;
   primaryCount: number;
   repeatCount: number;
   slaOverdueCount: number;
@@ -65,9 +66,12 @@ export interface DistrictReportRow {
   resolvedLoss: number;
   avgLoss: number;
   unspecifiedCrimeCount: number;
+  unspecifiedCrimeCriminalCaseCount: number;
   crimeCounts: Record<string, number>;
+  crimeCriminalCaseCounts: Record<string, number>;
   crimeLoss: Record<string, number>;
   methodCounts: Record<string, Record<string, number>>;
+  methodCriminalCaseCounts: Record<string, Record<string, number>>;
 }
 
 export interface DistrictReportResponse {
@@ -283,8 +287,16 @@ export class ApplicationsStatisticsService {
   private isCriminalCaseApplication(app: Application): boolean {
     if (app.criminal_case_id) return true;
     const code = (app.application_status?.code || app.status || '').toUpperCase();
-    if (code === 'JINOYAT_ISHI' || code.includes('JI_') || code.includes('JINOYAT')) return true;
+    if (
+      code === 'JINOYAT_ISHI_QOZGATILDI' ||
+      code === 'JINOYAT_ISHI' ||
+      code.includes('JI_') ||
+      (code.includes('JINOYAT') && !code.includes('RAD'))
+    ) {
+      return true;
+    }
     const decName = (app.decision_type?.name || '').toLowerCase();
+    if (decName.includes('rad')) return false;
     return decName.includes('jinoyat') || decName.includes('j/i') || decName.includes('j/і');
   }
 
@@ -1317,6 +1329,7 @@ export class ApplicationsStatisticsService {
       rejectedCount: 0,
       resolutionRate: 0,
       criminalCaseCount: 0,
+      criminalCaseRate: 0,
       primaryCount: 0,
       repeatCount: 0,
       slaOverdueCount: 0,
@@ -1326,9 +1339,12 @@ export class ApplicationsStatisticsService {
       resolvedLoss: 0,
       avgLoss: 0,
       unspecifiedCrimeCount: 0,
+      unspecifiedCrimeCriminalCaseCount: 0,
       crimeCounts: {},
+      crimeCriminalCaseCounts: {},
       crimeLoss: {},
       methodCounts: {},
+      methodCriminalCaseCounts: {},
     });
 
     const rowMap = new Map<string, DistrictReportRow>();
@@ -1366,13 +1382,24 @@ export class ApplicationsStatisticsService {
 
       if (!app.crime) {
         target.unspecifiedCrimeCount += 1;
+        if (isCriminalCase) {
+          target.unspecifiedCrimeCriminalCaseCount += 1;
+        }
       } else {
         const cid = app.crime.id;
         target.crimeCounts[cid] = (target.crimeCounts[cid] || 0) + 1;
+        if (isCriminalCase) {
+          target.crimeCriminalCaseCounts[cid] = (target.crimeCriminalCaseCounts[cid] || 0) + 1;
+        }
         target.crimeLoss[cid] = (target.crimeLoss[cid] || 0) + amount;
         if (!target.methodCounts[cid]) target.methodCounts[cid] = {};
+        if (!target.methodCriminalCaseCounts[cid]) target.methodCriminalCaseCounts[cid] = {};
         const methodKey = app.crime_method?.id || '__unspecified';
         target.methodCounts[cid][methodKey] = (target.methodCounts[cid][methodKey] || 0) + 1;
+        if (isCriminalCase) {
+          target.methodCriminalCaseCounts[cid][methodKey] =
+            (target.methodCriminalCaseCounts[cid][methodKey] || 0) + 1;
+        }
       }
     };
 
@@ -1453,6 +1480,8 @@ export class ApplicationsStatisticsService {
       r.sharePercent =
         summary.totalCount > 0 ? Math.round((r.totalCount / summary.totalCount) * 1000) / 10 : 0;
       r.resolutionRate = r.totalCount > 0 ? Math.round((r.resolvedCount / r.totalCount) * 100) : 0;
+      r.criminalCaseRate =
+        r.totalCount > 0 ? Math.round((r.criminalCaseCount / r.totalCount) * 1000) / 10 : 0;
       r.awarenessRate = r.totalCount > 0 ? Math.round((r.informedCount / r.totalCount) * 100) : 0;
       r.avgLoss = r.totalCount > 0 ? Math.round(r.totalLoss / r.totalCount) : 0;
     };

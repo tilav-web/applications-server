@@ -389,6 +389,10 @@ describe('ApplicationsStatisticsService', () => {
       expect(qarshi.repeatCount).toBe(1);
       expect(qarshi.slaOverdueCount).toBe(1);
       expect(qarshi.criminalCaseCount).toBe(1);
+      expect(qarshi.criminalCaseRate).toBe(50);
+      expect(qarshi.crimeCriminalCaseCounts['c-fraud']).toBeUndefined();
+      expect(qarshi.crimeCriminalCaseCounts['c-theft']).toBe(1);
+      expect(qarshi.methodCriminalCaseCounts['c-theft']['m-apk']).toBe(1);
       expect(qarshi.informedCount).toBe(1);
       // Duplicate a2 zarar summasiga kirmasligi kerak -> faqat 1,500,000
       expect(qarshi.totalLoss).toBe(1_500_000);
