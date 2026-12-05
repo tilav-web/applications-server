@@ -32,7 +32,7 @@ interface MockStore {
 
 function createMockManager(store: MockStore): EntityManager {
   let seq = 0;
-  const nextId = (prefix: string) => `${prefix}-${++seq}`;
+  const nextId = (prefix: string) => `${prefix}-gen-${++seq}`;
 
   const repos = new Map<unknown, Record<string, jest.Mock>>();
 
@@ -597,5 +597,104 @@ describe('ApplicationsResolverService (multi-transfer create & edit)', () => {
     expect(idents).toHaveLength(1);
     expect(idents[0].type).toBe('telegram_username');
     expect(idents[0].normalized_value).toBe('scam_admin');
+  });
+
+  it('links multi-hop transit transfers in processCustomFields using parent_client_key and deduplicates cards', async () => {
+    const primary = await service.resolvePrimaryModels(
+      {
+        card_data: { card_number: '8600 1111 2222 3333', bank_name: 'Uzcard' },
+        transfer_data: {
+          amount: 1000000,
+          currency: 'UZS',
+          receiver_card_number: '9860 4444 5555 6666',
+          receiver_bank_name: 'Humo',
+        },
+      },
+      undefined,
+      manager,
+    );
+
+    expect(primary.transfer_id).toBeTruthy();
+
+    const cfEntities = await service.processCustomFields(
+      [
+        {
+          type: CustomFieldType.TRANSFER,
+          label: 'Tranzit o‘tkazma #1.1',
+          key: 'transfer_hop_1_1',
+          entity_role: 'TRANSIT',
+          client_key: 'hop_1_1',
+          inline_transfer: {
+            is_transit: true,
+            parent_client_key: '__primary__',
+            sender_card_number: '9860 4444 5555 6666',
+            sender_bank_name: 'Humo',
+            amount: 950000,
+            currency: 'UZS',
+            receiver_card_number: '8600 7777 8888 9999',
+            receiver_bank_name: 'Kapitalbank',
+          },
+          order: 1,
+        },
+        {
+          type: CustomFieldType.TRANSFER,
+          label: 'Tranzit o‘tkazma #1.1.1',
+          key: 'transfer_hop_1_1_1',
+          entity_role: 'TRANSIT',
+          client_key: 'hop_1_1_1',
+          inline_transfer: {
+            is_transit: true,
+            parent_client_key: 'hop_1_1',
+            sender_card_number: '8600 7777 8888 9999',
+            amount: 900000,
+            currency: 'UZS',
+            destination_type: 'CRYPTO',
+            destination_platform: 'Binance',
+            destination_value: 'UID 12345678',
+          },
+          order: 2,
+        },
+      ],
+      'app-chain-1',
+      manager,
+      { primaryTransferId: primary.transfer_id },
+    );
+
+    expect(cfEntities).toHaveLength(2);
+    const hop11 = store.transfers.get(cfEntities[0].transfer_id!);
+    const hop111 = store.transfers.get(cfEntities[1].transfer_id!);
+
+    expect(hop11?.is_transit).toBe(true);
+    expect(hop11?.parent_transfer_id).toBe(primary.transfer_id);
+    expect(hop11?.sender_card_id).toBe(store.transfers.get(primary.transfer_id!)?.receiver_card_id);
+
+    expect(hop111?.is_transit).toBe(true);
+    expect(hop111?.parent_transfer_id).toBe(hop11?.id);
+    expect(hop111?.sender_card_id).toBe(hop11?.receiver_card_id);
+    expect(hop111?.destination_type).toBe('CRYPTO');
+
+    // Kartalar dublikatlanmagan (faqat 3 ta unikal karta: 8600..3333, 9860..6666, 8600..9999)
+    expect(store.cards.size).toBe(3);
+  });
+
+  it('rejects transit transfer when sender and receiver cards are identical', async () => {
+    await expect(
+      service.processCustomFields(
+        [
+          {
+            type: CustomFieldType.TRANSFER,
+            entity_role: 'TRANSIT',
+            inline_transfer: {
+              is_transit: true,
+              sender_card_number: '9860 4444 5555 6666',
+              receiver_card_number: '9860 4444 5555 6666',
+              amount: 100000,
+            },
+          },
+        ],
+        'app-same',
+        manager,
+      ),
+    ).rejects.toThrow(BadRequestException);
   });
 });

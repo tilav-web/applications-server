@@ -192,6 +192,61 @@ describe('IntelligenceSyncService', () => {
     );
   });
 
+  it('assigns TRANSIT role to custom_fields transfers marked is_transit=true', async () => {
+    const h = createSyncTestHarness();
+
+    const appRepo = {
+      findOne: jest.fn().mockResolvedValue({
+        id: 'app-cf-transit',
+        is_deleted: false,
+        citizen_id: 'cit-victim',
+        citizen: { id: 'cit-victim', phone_number: null },
+        card: { id: 'card-victim', citizen_id: 'cit-victim' },
+        transfer: null,
+        custom_fields: [
+          {
+            id: 'cf-tr-1',
+            type: 'TRANSFER',
+            entity_role: 'TRANSIT',
+            label: 'Tranzit o‘tkazma #1.1',
+            transfer: {
+              id: 'tr-cf-transit',
+              is_transit: true,
+              sender_card: { id: 'card-dropper-1', citizen_id: null },
+              receiver_card: { id: 'card-transit-2', citizen_id: null },
+              receiver_identifier: null,
+            },
+          },
+        ],
+        suspect_tree: [],
+      }),
+    } as unknown as Repository<Application>;
+
+    const transferRepo = {
+      find: jest.fn().mockResolvedValue([]),
+    } as unknown as Repository<Transfer>;
+
+    const service = new IntelligenceSyncService(
+      h.phoneRepo,
+      h.identifierRepo,
+      h.linkRepo,
+      {} as Repository<Citizen>,
+      {} as Repository<Card>,
+      {} as Repository<Bank>,
+      appRepo,
+      transferRepo,
+    );
+
+    await service.syncApplicationById('app-cf-transit');
+
+    const inserted = (h.valuesMock.mock.calls[0] as [Array<Record<string, unknown>>])[0];
+    const senderRoles = inserted.filter((v) => v.card_id === 'card-dropper-1').map((v) => v.role);
+    const receiverRoles = inserted.filter((v) => v.card_id === 'card-transit-2').map((v) => v.role);
+
+    expect(senderRoles).toEqual(['TRANSIT']);
+    expect(receiverRoles).toEqual(['TRANSIT']);
+  });
+
   it('skips non-linkable suspect fields (telegram_bio, other_info, and DB is_linkable=false) during sync', async () => {
     const h = createSyncTestHarness();
 

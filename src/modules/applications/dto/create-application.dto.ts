@@ -133,6 +133,10 @@ export class CreateApplicationCustomFieldDto {
   inline_transfer?: Record<string, unknown>;
 
   @IsOptional()
+  @IsString()
+  client_key?: string;
+
+  @IsOptional()
   @IsNumber()
   order?: number;
 }

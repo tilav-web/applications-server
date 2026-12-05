@@ -522,6 +522,7 @@ export class ApplicationsService {
           custom_fields,
           saved.id,
           manager,
+          { primaryTransferId: resolved.transfer_id || null },
         );
         await txCustomFieldRepo.save(fieldEntities);
       }
@@ -1365,8 +1366,9 @@ export class ApplicationsService {
         external_systems: { external_system: true },
         transfer: {
           payment_provider: true,
-          sender_card: true,
-          receiver_card: true,
+          sender_card: { bank: true },
+          receiver_card: { bank: true },
+          receiver_identifier: true,
           custom_fields: {
             bank: true,
             card: true,
@@ -1385,8 +1387,9 @@ export class ApplicationsService {
           district: true,
           transfer: {
             payment_provider: true,
-            sender_card: true,
-            receiver_card: true,
+            sender_card: { bank: true },
+            receiver_card: { bank: true },
+            receiver_identifier: true,
           },
         },
       },
@@ -1973,6 +1976,7 @@ export class ApplicationsService {
               custom_fields,
               id,
               manager,
+              { primaryTransferId: application.transfer_id || null },
             );
             for (const fe of fieldEntities) {
               if (fe.transfer_id) keptTransferIds.add(fe.transfer_id);

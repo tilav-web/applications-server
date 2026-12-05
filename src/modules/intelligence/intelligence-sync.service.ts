@@ -807,27 +807,35 @@ export class IntelligenceSyncService {
           });
         }
         if (cf.transfer) {
+          const isCfTransit = Boolean(cf.transfer.is_transit) || cfRole === 'TRANSIT';
+          const senderRole: EntityLinkRole = isCfTransit ? 'TRANSIT' : 'VICTIM';
+          const receiverRole: EntityLinkRole = isCfTransit ? 'TRANSIT' : 'DROPPER';
+
           if (cf.transfer.sender_card) {
             pushLink({
               card_id: cf.transfer.sender_card.id,
               citizen_id: cf.transfer.sender_card.citizen_id || null,
-              role: 'VICTIM',
-              note: cf.label || 'Qoʻshimcha oʻtkazma joʻnatuvchisi',
+              role: senderRole,
+              note: isCfTransit
+                ? cf.label || 'Tranzit (keyingi bosqich joʻnatuvchi) karta'
+                : cf.label || 'Qoʻshimcha oʻtkazma joʻnatuvchisi',
             });
           }
           if (cf.transfer.receiver_card) {
             pushLink({
               card_id: cf.transfer.receiver_card.id,
               citizen_id: cf.transfer.receiver_card.citizen_id || null,
-              role: 'DROPPER',
-              note: cf.label || 'Qoʻshimcha oʻtkazma qabul qiluvchisi',
+              role: receiverRole,
+              note: isCfTransit
+                ? cf.label || 'Tranzit qabul qiluvchi karta'
+                : cf.label || 'Qoʻshimcha oʻtkazma qabul qiluvchisi',
             });
             if (cf.transfer.receiver_card.citizen_id) {
               pushLink({
                 citizen_id: cf.transfer.receiver_card.citizen_id,
                 card_id: cf.transfer.receiver_card.id,
-                role: 'DROPPER',
-                note: 'Qoʻshimcha qabul qiluvchi karta egasi',
+                role: receiverRole,
+                note: isCfTransit ? 'Tranzit karta egasi' : 'Qoʻshimcha qabul qiluvchi karta egasi',
               });
             }
           }
@@ -835,7 +843,7 @@ export class IntelligenceSyncService {
             pushLink({
               identifier_id: cf.transfer.receiver_identifier.id,
               citizen_id: cf.transfer.receiver_identifier.citizen_id || null,
-              role: 'DROPPER',
+              role: receiverRole,
               note: cf.transfer.destination_label || cf.label || 'Qoʻshimcha chiqish manzili',
             });
           }

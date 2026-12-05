@@ -315,6 +315,85 @@ export class ApplicationsResolverService {
     }
   }
 
+  private async resolveOrUpsertTransferCardId(
+    cardRepo: Repository<Card>,
+    bankRepo: Repository<Bank>,
+    params: {
+      cardId?: string | null;
+      cardNumber?: string | null;
+      cardExpire?: string | null;
+      fullName?: string | null;
+      bankId?: string | null;
+      bankName?: string | null;
+    },
+  ): Promise<string | null> {
+    let resolvedCardId = params.cardId?.trim() ? params.cardId.trim() : null;
+    const formattedName = params.fullName?.trim() ? formatUzbekName(params.fullName) : null;
+
+    let resolvedBankId = params.bankId?.trim() ? params.bankId.trim() : null;
+    if (!resolvedBankId && params.bankName?.trim()) {
+      resolvedBankId = await this.findOrCreateBankId(bankRepo, params.bankName);
+    }
+
+    if (!resolvedCardId && params.cardNumber) {
+      const cleanedNumber = normalizeCardNumber(params.cardNumber);
+      if (cleanedNumber && cleanedNumber.length >= 8) {
+        let existing = await cardRepo.findOne({ where: { card_number: cleanedNumber } });
+        if (!existing) {
+          try {
+            existing = await cardRepo.save(
+              cardRepo.create({
+                card_number: cleanedNumber,
+                expire_date: params.cardExpire || null,
+                full_name: formattedName,
+                bank_id: resolvedBankId,
+              }),
+            );
+          } catch (err) {
+            if (isPgUniqueViolation(err)) {
+              existing = await cardRepo.findOne({ where: { card_number: cleanedNumber } });
+              if (!existing) throw err;
+            } else {
+              throw err;
+            }
+          }
+        } else {
+          let dirty = false;
+          if (formattedName && !existing.full_name) {
+            existing.full_name = formattedName;
+            dirty = true;
+          }
+          if (resolvedBankId && !existing.bank_id) {
+            existing.bank_id = resolvedBankId;
+            dirty = true;
+          }
+          if (dirty) {
+            await cardRepo.save(existing);
+          }
+        }
+        resolvedCardId = existing.id;
+      }
+    } else if (resolvedCardId && (formattedName || resolvedBankId)) {
+      const existing = await cardRepo.findOne({ where: { id: resolvedCardId } });
+      if (existing) {
+        let dirty = false;
+        if (formattedName && !existing.full_name) {
+          existing.full_name = formattedName;
+          dirty = true;
+        }
+        if (resolvedBankId && !existing.bank_id) {
+          existing.bank_id = resolvedBankId;
+          dirty = true;
+        }
+        if (dirty) {
+          await cardRepo.save(existing);
+        }
+      }
+    }
+
+    return resolvedCardId;
+  }
+
   private async upsertTransferFromInlineData(
     manager: EntityManager,
     tData: Record<string, unknown>,
@@ -323,6 +402,7 @@ export class ApplicationsResolverService {
       senderCardId: string | null;
       applicationId: string | null;
       defaultCustomFieldType: TransferCustomFieldType;
+      parentTransferId?: string | null;
     },
   ): Promise<string | null> {
     const cardRepo = manager.getRepository(Card);
@@ -364,98 +444,45 @@ export class ApplicationsResolverService {
       );
     }
 
-    let receiverCardId =
-      typeof tData.receiver_card_id === 'string' && tData.receiver_card_id.trim()
-        ? tData.receiver_card_id.trim()
-        : null;
-    const rawRecFullName =
-      typeof tData.receiver_card_full_name === 'string'
-        ? tData.receiver_card_full_name
-        : typeof tData.receiver_full_name === 'string'
-          ? tData.receiver_full_name
+    const isTransit = Boolean(tData.is_transit);
+    const parentTransferId =
+      opts.parentTransferId !== undefined
+        ? opts.parentTransferId
+        : typeof tData.parent_transfer_id === 'string' && tData.parent_transfer_id.trim()
+          ? tData.parent_transfer_id.trim()
           : null;
-    const recFullName = rawRecFullName?.trim() ? formatUzbekName(rawRecFullName) : null;
 
-    let receiverBankId =
-      typeof tData.receiver_bank_id === 'string' && tData.receiver_bank_id.trim()
-        ? tData.receiver_bank_id.trim()
-        : null;
-    if (
-      !receiverBankId &&
-      typeof tData.receiver_bank_name === 'string' &&
-      tData.receiver_bank_name.trim()
-    ) {
-      receiverBankId = await this.findOrCreateBankId(bankRepo, tData.receiver_bank_name);
-    }
-
-    if (!receiverCardId && typeof tData.receiver_card_number === 'string') {
-      const cleanedReceiver = normalizeCardNumber(tData.receiver_card_number);
-      if (cleanedReceiver && cleanedReceiver.length >= 8) {
-        let existingReceiverCard = await cardRepo.findOne({
-          where: { card_number: cleanedReceiver },
-        });
-        if (!existingReceiverCard) {
-          try {
-            existingReceiverCard = await cardRepo.save(
-              cardRepo.create({
-                card_number: cleanedReceiver,
-                expire_date:
-                  typeof tData.receiver_card_expire === 'string'
-                    ? tData.receiver_card_expire
-                    : null,
-                full_name: recFullName,
-                bank_id: receiverBankId,
-              }),
-            );
-          } catch (err) {
-            if (isPgUniqueViolation(err)) {
-              existingReceiverCard = await cardRepo.findOne({
-                where: { card_number: cleanedReceiver },
-              });
-              if (!existingReceiverCard) throw err;
-            } else {
-              throw err;
-            }
-          }
-        } else {
-          let dirty = false;
-          if (recFullName && !existingReceiverCard.full_name) {
-            existingReceiverCard.full_name = recFullName;
-            dirty = true;
-          }
-          if (receiverBankId && !existingReceiverCard.bank_id) {
-            existingReceiverCard.bank_id = receiverBankId;
-            dirty = true;
-          }
-          if (dirty) {
-            await cardRepo.save(existingReceiverCard);
-          }
-        }
-        receiverCardId = existingReceiverCard.id;
-      }
-    } else if (receiverCardId && (recFullName || receiverBankId)) {
-      const existingReceiverCard = await cardRepo.findOne({ where: { id: receiverCardId } });
-      if (existingReceiverCard) {
-        let dirty = false;
-        if (recFullName && !existingReceiverCard.full_name) {
-          existingReceiverCard.full_name = recFullName;
-          dirty = true;
-        }
-        if (receiverBankId && !existingReceiverCard.bank_id) {
-          existingReceiverCard.bank_id = receiverBankId;
-          dirty = true;
-        }
-        if (dirty) {
-          await cardRepo.save(existingReceiverCard);
-        }
-      }
-    }
+    let receiverCardId = await this.resolveOrUpsertTransferCardId(cardRepo, bankRepo, {
+      cardId: typeof tData.receiver_card_id === 'string' ? tData.receiver_card_id : null,
+      cardNumber:
+        typeof tData.receiver_card_number === 'string' ? tData.receiver_card_number : null,
+      cardExpire:
+        typeof tData.receiver_card_expire === 'string' ? tData.receiver_card_expire : null,
+      fullName:
+        typeof tData.receiver_card_full_name === 'string'
+          ? tData.receiver_card_full_name
+          : typeof tData.receiver_full_name === 'string'
+            ? tData.receiver_full_name
+            : null,
+      bankId: typeof tData.receiver_bank_id === 'string' ? tData.receiver_bank_id : null,
+      bankName: typeof tData.receiver_bank_name === 'string' ? tData.receiver_bank_name : null,
+    });
 
     const effectiveSenderCardId =
       opts.senderCardId ||
-      (typeof tData.sender_card_id === 'string' && tData.sender_card_id.trim()
-        ? tData.sender_card_id.trim()
-        : null);
+      (await this.resolveOrUpsertTransferCardId(cardRepo, bankRepo, {
+        cardId: typeof tData.sender_card_id === 'string' ? tData.sender_card_id : null,
+        cardNumber: typeof tData.sender_card_number === 'string' ? tData.sender_card_number : null,
+        cardExpire: typeof tData.sender_card_expire === 'string' ? tData.sender_card_expire : null,
+        fullName:
+          typeof tData.sender_card_full_name === 'string'
+            ? tData.sender_card_full_name
+            : typeof tData.sender_full_name === 'string'
+              ? tData.sender_full_name
+              : null,
+        bankId: typeof tData.sender_bank_id === 'string' ? tData.sender_bank_id : null,
+        bankName: typeof tData.sender_bank_name === 'string' ? tData.sender_bank_name : null,
+      }));
 
     // Chiqish kanali (CARD, CRYPTO, PLATFORM, BANK_ACCOUNT, CASH) va raqamli qabul qiluvchi manzil
     const rawDestType =
@@ -546,6 +573,12 @@ export class ApplicationsResolverService {
       }
     }
 
+    if (effectiveSenderCardId && receiverCardId && effectiveSenderCardId === receiverCardId) {
+      throw new BadRequestException(
+        'Joʻnatuvchi va qabul qiluvchi plastik karta bir xil boʻlishi mumkin emas',
+      );
+    }
+
     // Mavjud transfer bo'lsa (tahrirlash rejimida) — barcha maydonlarni bazada yangilaymiz
     if (opts.existingTransferId) {
       const existingTransfer = await transferRepo.findOne({
@@ -566,6 +599,8 @@ export class ApplicationsResolverService {
           destinationType === TransferDestinationType.CARD ? null : destinationLabel;
         existingTransfer.destination_details =
           destinationType === TransferDestinationType.CARD ? null : destinationDetails;
+        existingTransfer.is_transit = isTransit;
+        existingTransfer.parent_transfer_id = parentTransferId;
         if (tData.transaction_id !== undefined) {
           existingTransfer.transaction_id = transactionId;
         }
@@ -608,6 +643,8 @@ export class ApplicationsResolverService {
       destination_label: destinationType === TransferDestinationType.CARD ? null : destinationLabel,
       destination_details:
         destinationType === TransferDestinationType.CARD ? null : destinationDetails,
+      is_transit: isTransit,
+      parent_transfer_id: parentTransferId,
     });
     const savedTransfer = await transferRepo.save(createdTransfer);
 
@@ -644,6 +681,7 @@ export class ApplicationsResolverService {
     fields: NonNullable<CreateApplicationDto['custom_fields']>,
     applicationId: string,
     manager: EntityManager = this.applicationRepo.manager,
+    opts?: { primaryTransferId?: string | null },
   ): Promise<ApplicationCustomField[]> {
     const customFieldRepo = manager.getRepository(ApplicationCustomField);
     const citizenRepo = manager.getRepository(Citizen);
@@ -652,6 +690,11 @@ export class ApplicationsResolverService {
     const neighborhoodRepo = manager.getRepository(Neighborhood);
     const cardRepo = manager.getRepository(Card);
     const bankRepo = manager.getRepository(Bank);
+
+    const clientKeyToTransferId = new Map<string, string>();
+    if (opts?.primaryTransferId) {
+      clientKeyToTransferId.set('__primary__', opts.primaryTransferId);
+    }
 
     const entities: ApplicationCustomField[] = [];
 
@@ -959,12 +1002,31 @@ export class ApplicationsResolverService {
 
       // 5. Yangi yoki mavjud inline Transfer kiritilgan/tahrirlangan bo'lsa
       if (f.inline_transfer) {
-        transferId = await this.upsertTransferFromInlineData(manager, f.inline_transfer, {
+        const inlineTr = f.inline_transfer;
+        const parentClientKey =
+          typeof inlineTr.parent_client_key === 'string' && inlineTr.parent_client_key.trim()
+            ? inlineTr.parent_client_key.trim()
+            : null;
+        const explicitParentTransferId =
+          typeof inlineTr.parent_transfer_id === 'string' && inlineTr.parent_transfer_id.trim()
+            ? inlineTr.parent_transfer_id.trim()
+            : null;
+        const resolvedParentTransferId =
+          (parentClientKey ? clientKeyToTransferId.get(parentClientKey) : null) ||
+          explicitParentTransferId ||
+          null;
+
+        transferId = await this.upsertTransferFromInlineData(manager, inlineTr, {
           existingTransferId: transferId,
           senderCardId: cardId,
           applicationId,
           defaultCustomFieldType: TransferCustomFieldType.TEXT,
+          parentTransferId: resolvedParentTransferId,
         });
+      }
+
+      if (transferId && typeof f.client_key === 'string' && f.client_key.trim()) {
+        clientKeyToTransferId.set(f.client_key.trim(), transferId);
       }
 
       entities.push(
