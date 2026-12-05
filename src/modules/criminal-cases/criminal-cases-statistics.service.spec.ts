@@ -131,4 +131,119 @@ describe('CriminalCasesStatisticsService', () => {
     expect(unassigned?.totalCount).toBe(1);
     expect(report.rows[report.rows.length - 1]?.districtId).toBe('__UNASSIGNED__');
   });
+
+  it('filters criminal cases district report by damage range (1M-12M), stage, platform, solved, and linkState', async () => {
+    const rawCases = [
+      {
+        id: 'cc-small',
+        district_id: 'd-qarshi',
+        district_name: 'Qarshi sh.',
+        cyber_district_id: null,
+        cyber_district_name: null,
+        crime_id: 'cr-168',
+        crime_article: '168-modda',
+        crime_title: 'Firibgarlik',
+        crime_sort_order: 1,
+        crime_method_id: 'm-tg',
+        crime_method_name: 'Telegram',
+        crime_method_group: 'Ijtimoiy tarmoq',
+        crime_method_sort_order: 1,
+        is_solved: true,
+        procedural_stage: 'SENT_TO_COURT',
+        platform: 'TELEGRAM',
+        damage_amount: '700000',
+        damage_currency: 'UZS',
+        has_apps: true,
+      },
+      {
+        id: 'cc-mid',
+        district_id: 'd-qarshi',
+        district_name: 'Qarshi sh.',
+        cyber_district_id: null,
+        cyber_district_name: null,
+        crime_id: 'cr-168',
+        crime_article: '168-modda',
+        crime_title: 'Firibgarlik',
+        crime_sort_order: 1,
+        crime_method_id: 'm-tg',
+        crime_method_name: 'Telegram',
+        crime_method_group: 'Ijtimoiy tarmoq',
+        crime_method_sort_order: 1,
+        is_solved: false,
+        procedural_stage: 'IN_INVESTIGATION',
+        platform: 'INSTAGRAM',
+        damage_amount: '6000000',
+        damage_currency: 'UZS',
+        has_apps: false,
+      },
+      {
+        id: 'cc-high',
+        district_id: 'd-koson',
+        district_name: 'Koson t.',
+        cyber_district_id: null,
+        cyber_district_name: null,
+        crime_id: 'cr-169',
+        crime_article: '169-modda',
+        crime_title: "O'g'rilik",
+        crime_sort_order: 2,
+        crime_method_id: null,
+        crime_method_name: null,
+        crime_method_group: null,
+        crime_method_sort_order: null,
+        is_solved: true,
+        procedural_stage: 'SENT_TO_COURT',
+        platform: 'TELEGRAM',
+        damage_amount: '40000000',
+        damage_currency: 'UZS',
+        has_apps: true,
+      },
+    ];
+
+    const ccQb = {
+      leftJoin: jest.fn().mockReturnThis(),
+      select: jest.fn().mockReturnThis(),
+      addSelect: jest.fn().mockReturnThis(),
+      where: jest.fn().mockReturnThis(),
+      andWhere: jest.fn().mockReturnThis(),
+      getRawMany: jest.fn().mockResolvedValue(rawCases),
+    };
+    const service = new CriminalCasesStatisticsService(
+      { createQueryBuilder: jest.fn(() => ccQb) } as never,
+      {
+        find: jest.fn().mockResolvedValue([
+          { id: 'd-qarshi', name: 'Qarshi sh.', region: { code: 'QASHQADARYO' } },
+          { id: 'd-koson', name: 'Koson t.', region: { code: 'QASHQADARYO' } },
+        ]),
+      } as never,
+      { findOne: jest.fn().mockResolvedValue(null) } as never,
+    );
+
+    const midReport = await service.getDistrictReport(
+      'month',
+      undefined,
+      undefined,
+      { sub: 'admin-1', role: Role.ADMIN } as never,
+      { minAmount: 1_000_000, maxAmount: 12_000_000 },
+    );
+    expect(midReport.summary.totalCount).toBe(1);
+    expect(midReport.summary.totalLoss).toBe(6_000_000);
+    expect(midReport.crimeCatalog.map((c) => c.id)).toEqual(['cr-168']);
+
+    const platformSolvedReport = await service.getDistrictReport(
+      'month',
+      undefined,
+      undefined,
+      { sub: 'admin-1', role: Role.ADMIN } as never,
+      {
+        platform: 'TELEGRAM',
+        isSolved: 'true',
+        linkState: 'linked',
+        proceduralStage: 'SENT_TO_COURT',
+        crimeId: 'cr-169',
+      },
+    );
+    expect(platformSolvedReport.summary.totalCount).toBe(1);
+    expect(platformSolvedReport.summary.totalLoss).toBe(40_000_000);
+    expect(platformSolvedReport.rows.find((r) => r.districtId === 'd-koson')?.totalCount).toBe(1);
+  });
 });

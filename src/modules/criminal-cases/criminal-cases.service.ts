@@ -21,6 +21,7 @@ import {
   sqlDualScriptLike,
 } from '../../common/utils/dual-script-search.util';
 import { escapeLikePattern, normalizeApostrophes } from '../../common/utils/normalization.util';
+import { parseOptionalReportNumber } from '../../common/utils/report-filter.util';
 import { cyrillicToLatinNormalized } from '../../common/utils/uzbek-latin.util';
 import { Application } from '../applications/application.entity';
 import { ApplicationStatusHistory } from '../applications/application-status-history.entity';
@@ -58,6 +59,8 @@ export interface CriminalCaseListQuery {
   is_solved?: string;
   date_from?: string;
   date_to?: string;
+  min_amount?: string | number;
+  max_amount?: string | number;
 }
 
 export interface CriminalCaseStatsQuery {
@@ -287,6 +290,16 @@ export class CriminalCasesService {
           dateTo: to,
         });
       }
+    }
+
+    const uzsLossExpr = `(CASE WHEN cc.damage_currency IS NULL OR UPPER(cc.damage_currency) = 'UZS' THEN COALESCE(cc.damage_amount, 0) ELSE 0 END)`;
+    const minAmount = parseOptionalReportNumber(query.min_amount);
+    if (minAmount !== undefined) {
+      qb.andWhere(`${uzsLossExpr} >= :minAmount`, { minAmount });
+    }
+    const maxAmount = parseOptionalReportNumber(query.max_amount);
+    if (maxAmount !== undefined) {
+      qb.andWhere(`${uzsLossExpr} <= :maxAmount`, { maxAmount });
     }
 
     if (query.search?.trim()) {

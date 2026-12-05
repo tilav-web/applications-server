@@ -13,6 +13,7 @@ import { ApplicationStatus } from '../../common/enums/application-status.enum';
 import type { JwtAccessPayload } from '../../common/types/jwt-payload.interface';
 import { getAllowedDistrictIds } from '../../common/utils/district-scope.util';
 import { sanitizeExcelValue } from '../../common/utils/excel-style.util';
+import { formatAmountFilterLabel } from '../../common/utils/report-filter.util';
 import { User } from '../users/user.entity';
 import { Application } from './application.entity';
 import { shouldIncludeInDamageTotal } from './application-chain.util';
@@ -72,6 +73,18 @@ export interface DistrictReportRow {
   crimeLoss: Record<string, number>;
   methodCounts: Record<string, Record<string, number>>;
   methodCriminalCaseCounts: Record<string, Record<string, number>>;
+}
+
+export interface ApplicationsDistrictReportFilters {
+  minAmount?: number;
+  maxAmount?: number;
+  crimeId?: string;
+  crimeMethodId?: string;
+  status?: string;
+  repeatType?: string;
+  hasCriminalCase?: 'true' | 'false';
+  slaFilter?: string;
+  informed?: 'true' | 'false';
 }
 
 export interface DistrictReportResponse {
@@ -1173,11 +1186,69 @@ export class ApplicationsStatisticsService {
    * Shahar va tumanlar kesimidagi batafsil statistik hisobot (1-ustun tumanlar, chapdan o'ngga ko'rsatkichlar
    * va har bir jinoyat turi ichidagi usullar kesimi bilan).
    */
+  private matchesDistrictReportFilters(
+    app: Application,
+    ctx: {
+      amount: number;
+      bucket: 'NEW' | 'IN_PROGRESS' | 'RESOLVED' | 'REJECTED';
+      isCriminalCase: boolean;
+      isRepeat: boolean;
+      isOverdue: boolean;
+      isInformed: boolean;
+    },
+    filters?: ApplicationsDistrictReportFilters,
+  ): boolean {
+    if (!filters) return true;
+    if (filters.minAmount !== undefined && ctx.amount < filters.minAmount) return false;
+    if (filters.maxAmount !== undefined && ctx.amount > filters.maxAmount) return false;
+    if (filters.crimeId && app.crime?.id !== filters.crimeId) return false;
+    if (filters.crimeMethodId && app.crime_method?.id !== filters.crimeMethodId) return false;
+
+    if (filters.status) {
+      const st = filters.status.trim();
+      const upper = st.toUpperCase();
+      if (
+        upper === 'NEW' ||
+        upper === 'IN_PROGRESS' ||
+        upper === 'RESOLVED' ||
+        upper === 'REJECTED'
+      ) {
+        if (ctx.bucket !== upper) return false;
+      } else if (
+        app.status_id !== st &&
+        app.application_status?.id !== st &&
+        (app.application_status?.code || app.status || '').toUpperCase() !== upper
+      ) {
+        return false;
+      }
+    }
+
+    if (filters.repeatType) {
+      const rt = filters.repeatType.trim().toUpperCase();
+      if (rt === 'ALL_REPEAT' || rt === 'REPEAT_GROUP') {
+        if (!ctx.isRepeat) return false;
+      } else if (rt === 'PRIMARY') {
+        if (ctx.isRepeat) return false;
+      } else if ((app.repeat_type || ApplicationRepeatType.PRIMARY).toUpperCase() !== rt) {
+        return false;
+      }
+    }
+
+    if (filters.hasCriminalCase === 'true' && !ctx.isCriminalCase) return false;
+    if (filters.hasCriminalCase === 'false' && ctx.isCriminalCase) return false;
+    if (filters.slaFilter?.trim().toLowerCase() === 'overdue' && !ctx.isOverdue) return false;
+    if (filters.informed === 'true' && !ctx.isInformed) return false;
+    if (filters.informed === 'false' && ctx.isInformed) return false;
+
+    return true;
+  }
+
   async getDistrictReport(
     period = 'month',
     startDate?: string,
     endDate?: string,
     currentUser?: JwtAccessPayload,
+    filters?: ApplicationsDistrictReportFilters,
   ): Promise<DistrictReportResponse> {
     const { start, end } = this.resolveDateRange(period, startDate, endDate);
     const assignedDistrictIds = await getAllowedDistrictIds(this.userRepo, currentUser);
@@ -1422,6 +1493,16 @@ export class ApplicationsStatisticsService {
       );
       const isInformed = Boolean(app.awareness_status?.is_informed);
 
+      if (
+        !this.matchesDistrictReportFilters(
+          app,
+          { amount, bucket, isCriminalCase, isRepeat, isOverdue, isInformed },
+          filters,
+        )
+      ) {
+        continue;
+      }
+
       const dId = app.district?.id || UNKNOWN_DISTRICT_ID;
       const dName = app.district?.name || 'Hudud ko‘rsatilmagan';
       let row = rowMap.get(dId);
@@ -1505,6 +1586,7 @@ export class ApplicationsStatisticsService {
       });
 
     const crimeCatalog: DistrictReportCrimeMeta[] = Array.from(crimeCatalogMap.values())
+      .filter((grp) => !filters?.crimeId || grp.id === filters.crimeId)
       .sort((a, b) => a.sort_order - b.sort_order || b.count - a.count)
       .map((grp) => ({
         id: grp.id,
@@ -1543,6 +1625,7 @@ export class ApplicationsStatisticsService {
     startDate?: string;
     endDate?: string;
     expandedCrimeIds?: string[];
+    filters?: ApplicationsDistrictReportFilters;
     res: Response;
     currentUser?: JwtAccessPayload;
   }): Promise<void> {
@@ -1551,6 +1634,7 @@ export class ApplicationsStatisticsService {
       params.startDate,
       params.endDate,
       params.currentUser,
+      params.filters,
     );
 
     const expandedSet = new Set(params.expandedCrimeIds || []);
@@ -1768,6 +1852,42 @@ export class ApplicationsStatisticsService {
         horizontal: colNumber === 2 ? 'left' : 'center',
       };
     });
+
+    const filterParts: string[] = [];
+    const amountLabel = formatAmountFilterLabel(
+      params.filters?.minAmount,
+      params.filters?.maxAmount,
+    );
+    if (amountLabel) filterParts.push(amountLabel);
+    if (params.filters?.crimeId) {
+      const c = report.crimeCatalog.find((item) => item.id === params.filters?.crimeId);
+      filterParts.push(`Jinoyat: ${c ? c.label : params.filters.crimeId}`);
+    }
+    if (params.filters?.crimeMethodId) {
+      let methodName = params.filters.crimeMethodId;
+      for (const c of report.crimeCatalog) {
+        const found = c.methods.find((m) => m.id === params.filters?.crimeMethodId);
+        if (found) {
+          methodName = found.name;
+          break;
+        }
+      }
+      filterParts.push(`Usul: ${methodName}`);
+    }
+    if (params.filters?.status) filterParts.push(`Holat: ${params.filters.status}`);
+    if (params.filters?.repeatType) filterParts.push(`Turi: ${params.filters.repeatType}`);
+    if (params.filters?.hasCriminalCase === 'true') filterParts.push('J/I: Faqat qo‘zg‘atilgan');
+    if (params.filters?.hasCriminalCase === 'false') filterParts.push('J/I: Qo‘zg‘atilmagan');
+    if (params.filters?.slaFilter === 'overdue') filterParts.push('SLA: Muddati o‘tgan');
+    if (params.filters?.informed === 'true') filterParts.push('Targ‘ibot: Qilingan');
+    if (params.filters?.informed === 'false') filterParts.push('Targ‘ibot: Qilinmagan');
+    if (filterParts.length > 0) {
+      ws1.addRow({});
+      const noteRow = ws1.addRow({
+        districtName: sanitizeExcelValue(`Qo‘llanilgan filtrlar: ${filterParts.join(' | ')}`),
+      });
+      noteRow.getCell(2).font = { italic: true, size: 9, color: { argb: 'FF475569' } };
+    }
 
     // Sheet 2: Barcha Usullar Kesimi (Tuman × Jinoyat usuli)
     const ws2 = wb.addWorksheet('Usullar Kesimi', {

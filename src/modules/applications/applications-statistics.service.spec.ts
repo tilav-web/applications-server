@@ -404,5 +404,105 @@ describe('ApplicationsStatisticsService', () => {
       expect(report.summary.totalCount).toBe(2);
       expect(report.crimeCatalog.map((c) => c.id)).toEqual(['c-fraud', 'c-theft']);
     });
+
+    it('filters district report by amount range (1M-12M), crime, status, repeatType, hasCriminalCase, sla, and informed', async () => {
+      const now = new Date();
+      const pastDeadline = new Date(now.getTime() - 48 * 60 * 60 * 1000);
+
+      districtRepo.find.mockResolvedValue([
+        { id: 'd-qarshi', name: 'Qarshi sh.', region: { code: 'QASHQADARYO' } },
+      ]);
+
+      const mockApps = [
+        {
+          id: 'a-small',
+          status: ApplicationStatus.HAL_QILINDI,
+          repeat_type: ApplicationRepeatType.PRIMARY,
+          date: now,
+          created_at: now,
+          closed_at: now,
+          deadline_at: null,
+          district: { id: 'd-qarshi', name: 'Qarshi sh.' },
+          crime: { id: 'c-fraud', article: 'Firibgarlik', title: 'Firibgarlik', sort_order: 1 },
+          crime_method: { id: 'm-tg', name: 'Telegram', sort_order: 1 },
+          awareness_status: { id: 'aw1', is_informed: true },
+          transfer: { id: 't-s', amount: 500_000, currency: 'UZS', is_transit: false },
+        },
+        {
+          id: 'a-mid',
+          status: ApplicationStatus.JARAYONDA,
+          repeat_type: ApplicationRepeatType.PRIMARY,
+          date: now,
+          created_at: now,
+          closed_at: null,
+          deadline_at: pastDeadline,
+          criminal_case_id: 'cc-1',
+          district: { id: 'd-qarshi', name: 'Qarshi sh.' },
+          crime: { id: 'c-fraud', article: 'Firibgarlik', title: 'Firibgarlik', sort_order: 1 },
+          crime_method: { id: 'm-tg', name: 'Telegram', sort_order: 1 },
+          awareness_status: { id: 'aw1', is_informed: true },
+          transfer: { id: 't-m', amount: 4_500_000, currency: 'UZS', is_transit: false },
+        },
+        {
+          id: 'a-large',
+          status: ApplicationStatus.YANGI,
+          repeat_type: ApplicationRepeatType.REPEAT,
+          date: now,
+          created_at: now,
+          closed_at: null,
+          deadline_at: null,
+          district: { id: 'd-qarshi', name: 'Qarshi sh.' },
+          crime: { id: 'c-theft', article: "O'g'rilik", title: "O'g'rilik", sort_order: 2 },
+          crime_method: { id: 'm-apk', name: 'APK', sort_order: 1 },
+          awareness_status: { id: 'aw2', is_informed: false },
+          transfer: { id: 't-l', amount: 25_000_000, currency: 'UZS', is_transit: false },
+        },
+      ];
+
+      // Each call to getDistrictReport executes createQueryBuilder once
+      applicationRepo.createQueryBuilder.mockImplementation(() =>
+        createMockQb({ getMany: jest.fn().mockResolvedValue(mockApps) }),
+      );
+
+      const midRange = await service.getDistrictReport('month', undefined, undefined, ADMIN_USER, {
+        minAmount: 1_000_000,
+        maxAmount: 12_000_000,
+      });
+      expect(midRange.summary.totalCount).toBe(1);
+      expect(midRange.summary.totalLoss).toBe(4_500_000);
+
+      const overdueCriminal = await service.getDistrictReport(
+        'month',
+        undefined,
+        undefined,
+        ADMIN_USER,
+        {
+          hasCriminalCase: 'true',
+          slaFilter: 'overdue',
+          informed: 'true',
+          status: 'IN_PROGRESS',
+          repeatType: 'PRIMARY',
+          crimeId: 'c-fraud',
+          crimeMethodId: 'm-tg',
+        },
+      );
+      expect(overdueCriminal.summary.totalCount).toBe(1);
+      expect(overdueCriminal.crimeCatalog.map((c) => c.id)).toEqual(['c-fraud']);
+
+      const repeatUninformed = await service.getDistrictReport(
+        'month',
+        undefined,
+        undefined,
+        ADMIN_USER,
+        {
+          minAmount: 12_000_001,
+          repeatType: 'ALL_REPEAT',
+          hasCriminalCase: 'false',
+          informed: 'false',
+        },
+      );
+      expect(repeatUninformed.summary.totalCount).toBe(1);
+      expect(repeatUninformed.summary.totalLoss).toBe(25_000_000);
+    });
   });
 });

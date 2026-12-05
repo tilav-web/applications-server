@@ -22,8 +22,14 @@ import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../../common/guards/roles.guard';
 import type { JwtAccessPayload } from '../../common/types/jwt-payload.interface';
 import { normalizePagination } from '../../common/utils/pagination.util';
+import {
+  parseOptionalBooleanFlag,
+  parseOptionalReportNumber,
+  parseOptionalTrimmed,
+} from '../../common/utils/report-filter.util';
 import { ApplicationsService } from './applications.service';
 import { ApplicationsRealtimeService } from './applications-realtime.service';
+import type { ApplicationsDistrictReportFilters } from './applications-statistics.service';
 import { CreateApplicationDto } from './dto/create-application.dto';
 import { ExportCyberControlDto } from './dto/export-cybercontrol.dto';
 import { ExtendDeadlineDto } from './dto/extend-deadline.dto';
@@ -87,6 +93,7 @@ export class ApplicationsController {
     @Query('missing_external_system_id') missing_external_system_id?: string,
     @Query('row_color') row_color?: string,
     @Query('has_criminal_case') has_criminal_case?: string,
+    @Query('informed') informed?: string,
     @CurrentUser() currentUser?: JwtAccessPayload,
   ) {
     const pagination = normalizePagination(page, limit, 10);
@@ -121,6 +128,7 @@ export class ApplicationsController {
         missing_external_system_id,
         row_color,
         has_criminal_case,
+        informed,
       },
       10,
       undefined,
@@ -191,14 +199,63 @@ export class ApplicationsController {
     return this.applicationsService.getStatistics(period, startDate, endDate, currentUser);
   }
 
+  private buildDistrictReportFilters(query: {
+    min_amount?: string;
+    max_amount?: string;
+    crime_id?: string;
+    crime_method_id?: string;
+    status?: string;
+    repeat_type?: string;
+    has_criminal_case?: string;
+    sla_filter?: string;
+    informed?: string;
+  }): ApplicationsDistrictReportFilters {
+    return {
+      minAmount: parseOptionalReportNumber(query.min_amount),
+      maxAmount: parseOptionalReportNumber(query.max_amount),
+      crimeId: parseOptionalTrimmed(query.crime_id),
+      crimeMethodId: parseOptionalTrimmed(query.crime_method_id),
+      status: parseOptionalTrimmed(query.status),
+      repeatType: parseOptionalTrimmed(query.repeat_type),
+      hasCriminalCase: parseOptionalBooleanFlag(query.has_criminal_case),
+      slaFilter: parseOptionalTrimmed(query.sla_filter),
+      informed: parseOptionalBooleanFlag(query.informed),
+    };
+  }
+
   @Get('district-report')
   getDistrictReport(
     @Query('period') period?: string,
     @Query('startDate') startDate?: string,
     @Query('endDate') endDate?: string,
+    @Query('min_amount') min_amount?: string,
+    @Query('max_amount') max_amount?: string,
+    @Query('crime_id') crime_id?: string,
+    @Query('crime_method_id') crime_method_id?: string,
+    @Query('status') status?: string,
+    @Query('repeat_type') repeat_type?: string,
+    @Query('has_criminal_case') has_criminal_case?: string,
+    @Query('sla_filter') sla_filter?: string,
+    @Query('informed') informed?: string,
     @CurrentUser() currentUser?: JwtAccessPayload,
   ) {
-    return this.applicationsService.getDistrictReport(period, startDate, endDate, currentUser);
+    return this.applicationsService.getDistrictReport(
+      period,
+      startDate,
+      endDate,
+      currentUser,
+      this.buildDistrictReportFilters({
+        min_amount,
+        max_amount,
+        crime_id,
+        crime_method_id,
+        status,
+        repeat_type,
+        has_criminal_case,
+        sla_filter,
+        informed,
+      }),
+    );
   }
 
   @Get('district-report/export')
@@ -208,6 +265,15 @@ export class ApplicationsController {
     @Query('startDate') startDate?: string,
     @Query('endDate') endDate?: string,
     @Query('expandedCrimeIds') expandedCrimeIds?: string,
+    @Query('min_amount') min_amount?: string,
+    @Query('max_amount') max_amount?: string,
+    @Query('crime_id') crime_id?: string,
+    @Query('crime_method_id') crime_method_id?: string,
+    @Query('status') status?: string,
+    @Query('repeat_type') repeat_type?: string,
+    @Query('has_criminal_case') has_criminal_case?: string,
+    @Query('sla_filter') sla_filter?: string,
+    @Query('informed') informed?: string,
     @CurrentUser() currentUser?: JwtAccessPayload,
   ) {
     const parsedExpanded = expandedCrimeIds
@@ -221,6 +287,17 @@ export class ApplicationsController {
       startDate,
       endDate,
       expandedCrimeIds: parsedExpanded,
+      filters: this.buildDistrictReportFilters({
+        min_amount,
+        max_amount,
+        crime_id,
+        crime_method_id,
+        status,
+        repeat_type,
+        has_criminal_case,
+        sla_filter,
+        informed,
+      }),
       res,
       currentUser,
     });

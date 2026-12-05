@@ -27,10 +27,18 @@ import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../../common/guards/roles.guard';
 import type { JwtAccessPayload } from '../../common/types/jwt-payload.interface';
 import { normalizePagination } from '../../common/utils/pagination.util';
+import {
+  parseOptionalBooleanFlag,
+  parseOptionalReportNumber,
+  parseOptionalTrimmed,
+} from '../../common/utils/report-filter.util';
 import { CriminalCasesService } from './criminal-cases.service';
 import { CriminalCasesEnrichmentService } from './criminal-cases-enrichment.service';
 import { CriminalCasesImportService } from './criminal-cases-import.service';
-import { CriminalCasesStatisticsService } from './criminal-cases-statistics.service';
+import {
+  type CriminalCasesDistrictReportFilters,
+  CriminalCasesStatisticsService,
+} from './criminal-cases-statistics.service';
 import {
   BulkCriminalCaseIdsDto,
   BulkCriminalCaseSolvedDto,
@@ -113,6 +121,8 @@ export class CriminalCasesController {
     @Query('is_solved') is_solved?: string,
     @Query('date_from') date_from?: string,
     @Query('date_to') date_to?: string,
+    @Query('min_amount') min_amount?: string,
+    @Query('max_amount') max_amount?: string,
     @CurrentUser() currentUser?: JwtAccessPayload,
   ) {
     const pagination = normalizePagination(page, limit, 25);
@@ -130,9 +140,35 @@ export class CriminalCasesController {
         is_solved,
         date_from,
         date_to,
+        min_amount,
+        max_amount,
       },
       currentUser,
     );
+  }
+
+  private buildDistrictReportFilters(query: {
+    min_amount?: string;
+    max_amount?: string;
+    crime_id?: string;
+    crime_method_id?: string;
+    procedural_stage?: string;
+    platform?: string;
+    is_solved?: string;
+    link_state?: string;
+  }): CriminalCasesDistrictReportFilters {
+    const rawLink = query.link_state?.trim();
+    const linkState = rawLink === 'linked' || rawLink === 'unlinked' ? rawLink : undefined;
+    return {
+      minAmount: parseOptionalReportNumber(query.min_amount),
+      maxAmount: parseOptionalReportNumber(query.max_amount),
+      crimeId: parseOptionalTrimmed(query.crime_id),
+      crimeMethodId: parseOptionalTrimmed(query.crime_method_id),
+      proceduralStage: parseOptionalTrimmed(query.procedural_stage),
+      platform: parseOptionalTrimmed(query.platform),
+      isSolved: parseOptionalBooleanFlag(query.is_solved),
+      linkState,
+    };
   }
 
   @Get('stats')
@@ -151,9 +187,32 @@ export class CriminalCasesController {
     @Query('period') period?: string,
     @Query('startDate') startDate?: string,
     @Query('endDate') endDate?: string,
+    @Query('min_amount') min_amount?: string,
+    @Query('max_amount') max_amount?: string,
+    @Query('crime_id') crime_id?: string,
+    @Query('crime_method_id') crime_method_id?: string,
+    @Query('procedural_stage') procedural_stage?: string,
+    @Query('platform') platform?: string,
+    @Query('is_solved') is_solved?: string,
+    @Query('link_state') link_state?: string,
     @CurrentUser() currentUser?: JwtAccessPayload,
   ) {
-    return this.statisticsService.getDistrictReport(period, startDate, endDate, currentUser);
+    return this.statisticsService.getDistrictReport(
+      period,
+      startDate,
+      endDate,
+      currentUser,
+      this.buildDistrictReportFilters({
+        min_amount,
+        max_amount,
+        crime_id,
+        crime_method_id,
+        procedural_stage,
+        platform,
+        is_solved,
+        link_state,
+      }),
+    );
   }
 
   @Get('district-report/export')
@@ -162,12 +221,30 @@ export class CriminalCasesController {
     @Query('period') period?: string,
     @Query('startDate') startDate?: string,
     @Query('endDate') endDate?: string,
+    @Query('min_amount') min_amount?: string,
+    @Query('max_amount') max_amount?: string,
+    @Query('crime_id') crime_id?: string,
+    @Query('crime_method_id') crime_method_id?: string,
+    @Query('procedural_stage') procedural_stage?: string,
+    @Query('platform') platform?: string,
+    @Query('is_solved') is_solved?: string,
+    @Query('link_state') link_state?: string,
     @CurrentUser() currentUser?: JwtAccessPayload,
   ) {
     return this.statisticsService.exportDistrictReportExcel({
       period,
       startDate,
       endDate,
+      filters: this.buildDistrictReportFilters({
+        min_amount,
+        max_amount,
+        crime_id,
+        crime_method_id,
+        procedural_stage,
+        platform,
+        is_solved,
+        link_state,
+      }),
       res,
       currentUser,
     });

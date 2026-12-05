@@ -7,6 +7,7 @@ import { Repository } from 'typeorm';
 import type { JwtAccessPayload } from '../../common/types/jwt-payload.interface';
 import { getAllowedDistrictIds } from '../../common/utils/district-scope.util';
 import { sanitizeExcelValue } from '../../common/utils/excel-style.util';
+import { formatAmountFilterLabel } from '../../common/utils/report-filter.util';
 import { Crime } from '../applications/crimes/crime.entity';
 import { CrimeMethod } from '../applications/crimes/methods/crime-method.entity';
 import { District } from '../applications/districts/district.entity';
@@ -59,6 +60,17 @@ export interface CriminalCaseDistrictReportRow {
   crimeCounts: Record<string, number>;
   crimeLoss: Record<string, number>;
   methodCounts: Record<string, Record<string, number>>;
+}
+
+export interface CriminalCasesDistrictReportFilters {
+  minAmount?: number;
+  maxAmount?: number;
+  crimeId?: string;
+  crimeMethodId?: string;
+  proceduralStage?: string;
+  platform?: string;
+  isSolved?: 'true' | 'false';
+  linkState?: 'linked' | 'unlinked';
 }
 
 export interface CriminalCaseDistrictReportResponse {
@@ -139,11 +151,40 @@ export class CriminalCasesStatisticsService {
     return { start, end };
   }
 
+  private matchesDistrictReportFilters(
+    c: {
+      crime_id: string | null;
+      crime_method_id: string | null;
+      platform?: string | null;
+    },
+    ctx: {
+      amount: number;
+      isSolved: boolean;
+      isLinked: boolean;
+      stage: string;
+    },
+    filters?: CriminalCasesDistrictReportFilters,
+  ): boolean {
+    if (!filters) return true;
+    if (filters.minAmount !== undefined && ctx.amount < filters.minAmount) return false;
+    if (filters.maxAmount !== undefined && ctx.amount > filters.maxAmount) return false;
+    if (filters.crimeId && c.crime_id !== filters.crimeId) return false;
+    if (filters.crimeMethodId && c.crime_method_id !== filters.crimeMethodId) return false;
+    if (filters.proceduralStage && ctx.stage !== filters.proceduralStage) return false;
+    if (filters.platform && c.platform !== filters.platform) return false;
+    if (filters.isSolved === 'true' && !ctx.isSolved) return false;
+    if (filters.isSolved === 'false' && ctx.isSolved) return false;
+    if (filters.linkState === 'linked' && !ctx.isLinked) return false;
+    if (filters.linkState === 'unlinked' && ctx.isLinked) return false;
+    return true;
+  }
+
   async getDistrictReport(
     period = 'month',
     startDate?: string,
     endDate?: string,
     currentUser?: JwtAccessPayload,
+    filters?: CriminalCasesDistrictReportFilters,
   ): Promise<CriminalCaseDistrictReportResponse> {
     const { start, end } = this.resolveDateRange(period, startDate, endDate);
     const assignedDistrictIds = await getAllowedDistrictIds(this.userRepo, currentUser);
@@ -169,6 +210,7 @@ export class CriminalCasesStatisticsService {
       .addSelect('crime_method.sort_order', 'crime_method_sort_order')
       .addSelect('cc.is_solved', 'is_solved')
       .addSelect('cc.procedural_stage', 'procedural_stage')
+      .addSelect('cc.platform', 'platform')
       .addSelect('cc.damage_amount', 'damage_amount')
       .addSelect('cc.damage_currency', 'damage_currency')
       .addSelect(
@@ -214,6 +256,7 @@ export class CriminalCasesStatisticsService {
       crime_method_sort_order: number | null;
       is_solved: boolean;
       procedural_stage: string | null;
+      platform?: string | null;
       damage_amount: string | null;
       damage_currency: string | null;
       has_apps: boolean;
@@ -367,6 +410,10 @@ export class CriminalCasesStatisticsService {
       const isLinked = Boolean(c.has_apps);
       const stage = c.procedural_stage || (isSolved ? 'SENT_TO_COURT' : 'SUSPENDED_UNKNOWN');
 
+      if (!this.matchesDistrictReportFilters(c, { amount, isSolved, isLinked, stage }, filters)) {
+        continue;
+      }
+
       const dId = c.district_id || c.cyber_district_id || UNKNOWN_DISTRICT_ID;
       const dName = c.district_name || c.cyber_district_name || 'Hudud ko‘rsatilmagan';
 
@@ -448,9 +495,15 @@ export class CriminalCasesStatisticsService {
       });
 
     // Faqat amalda ishi bor moddalarni jadval ustuni sifatida chiqaramiz (ortiqcha bo'sh ustunlar bo'lmasligi uchun)
-    const activeCrimes = Array.from(crimeCatalogMap.values()).filter((c) => c.count > 0);
+    const activeCrimes = Array.from(crimeCatalogMap.values()).filter(
+      (c) => c.count > 0 && (!filters?.crimeId || c.id === filters.crimeId),
+    );
     const catalogPool =
-      activeCrimes.length > 0 ? activeCrimes : Array.from(crimeCatalogMap.values()).slice(0, 4);
+      activeCrimes.length > 0
+        ? activeCrimes
+        : Array.from(crimeCatalogMap.values())
+            .filter((c) => !filters?.crimeId || c.id === filters.crimeId)
+            .slice(0, 4);
 
     const crimeCatalog: CriminalCaseDistrictReportCrimeMeta[] = catalogPool
       .sort((a, b) => b.count - a.count || a.sort_order - b.sort_order)
@@ -490,6 +543,7 @@ export class CriminalCasesStatisticsService {
     period?: string;
     startDate?: string;
     endDate?: string;
+    filters?: CriminalCasesDistrictReportFilters;
     res: Response;
     currentUser?: JwtAccessPayload;
   }): Promise<void> {
@@ -498,6 +552,7 @@ export class CriminalCasesStatisticsService {
       params.startDate,
       params.endDate,
       params.currentUser,
+      params.filters,
     );
 
     const wb = new ExcelJS.Workbook();
@@ -677,6 +732,43 @@ export class CriminalCasesStatisticsService {
         horizontal: colNumber === 2 ? 'left' : 'center',
       };
     });
+
+    const filterParts: string[] = [];
+    const amountLabel = formatAmountFilterLabel(
+      params.filters?.minAmount,
+      params.filters?.maxAmount,
+    );
+    if (amountLabel) filterParts.push(amountLabel);
+    if (params.filters?.crimeId) {
+      const c = report.crimeCatalog.find((item) => item.id === params.filters?.crimeId);
+      filterParts.push(`JK moddasi: ${c ? c.article : params.filters.crimeId}`);
+    }
+    if (params.filters?.crimeMethodId) {
+      let methodName = params.filters.crimeMethodId;
+      for (const c of report.crimeCatalog) {
+        const found = c.methods.find((m) => m.id === params.filters?.crimeMethodId);
+        if (found) {
+          methodName = found.name;
+          break;
+        }
+      }
+      filterParts.push(`Usul: ${methodName}`);
+    }
+    if (params.filters?.proceduralStage) {
+      filterParts.push(`Bosqich: ${params.filters.proceduralStage}`);
+    }
+    if (params.filters?.platform) filterParts.push(`Platforma: ${params.filters.platform}`);
+    if (params.filters?.isSolved === 'true') filterParts.push('Fosh etilgan');
+    if (params.filters?.isSolved === 'false') filterParts.push('Fosh etilmagan');
+    if (params.filters?.linkState === 'linked') filterParts.push('Ariza bog‘langan');
+    if (params.filters?.linkState === 'unlinked') filterParts.push('Ariza bog‘lanmagan');
+    if (filterParts.length > 0) {
+      ws1.addRow({});
+      const noteRow = ws1.addRow({
+        districtName: sanitizeExcelValue(`Qo‘llanilgan filtrlar: ${filterParts.join(' | ')}`),
+      });
+      noteRow.getCell(2).font = { italic: true, size: 9, color: { argb: 'FF475569' } };
+    }
 
     const ws2 = wb.addWorksheet('Usullar Kesimi', {
       views: [{ state: 'frozen', xSplit: 2, ySplit: 1 }],
