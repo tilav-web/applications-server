@@ -746,7 +746,7 @@ const DETECTED_CRIME_SINGLE_CATEGORIES: TemplateCategoryConfig[] = [
       {
         tag: '{{detected_crime.external_stat_id}}',
         rawKey: 'detected_crime.external_stat_id',
-        label: '1-Shakl Stat ID (external_stat_id)',
+        label: 'Hisob Stat ID (external_stat_id)',
         modelName: 'DetectedCrime',
         sampleValue: '5877663',
       },

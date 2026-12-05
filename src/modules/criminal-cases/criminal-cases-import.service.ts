@@ -241,7 +241,7 @@ export class CriminalCasesImportService {
     const { headerRowNumber, colMap } = this.detectHeaderRow(sheet);
     if (!headerRowNumber || (!colMap.external_stat_id && !colMap.case_number)) {
       throw new BadRequestException(
-        '1-Shakl sarlavha qatori aniqlanmadi. Faylda «id» va «ЖИ рақами» ustunlari bo‘lishi kerak.',
+        'Hisobot sarlavha qatori aniqlanmadi. Faylda «id» va «ЖИ рақами» ustunlari bo‘lishi kerak.',
       );
     }
 

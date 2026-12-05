@@ -477,9 +477,9 @@ export class DetectedCrimesImportTemplateService {
       "Shablonning 1-sahifasidagi A dan AJ gacha (1..36) ustunlari rasmiy tahliliy_hisobot.xlsx bilan ustun-ma-ustun 100% bir xil tartibda joylashtirilgan! Hisobotdagi A6:AJ... qatorlarini shunchaki Ctrl+C qilib shablonning A3 katagiga Ctrl+V qiling va AK ustunidan boshlab qo'shimcha ma'lumotlarni yozib keting!",
     );
     addRuleRow(
-      '2-rejim: Rasmiy 1-Shakl faylini to‘g‘ridan-to‘g‘ri yuklash',
+      '2-rejim: Rasmiy tahliliy hisobot faylini to‘g‘ridan-to‘g‘ri yuklash',
       'tahliliy_hisobot.xlsx (o‘zgartirmasdan)',
-      '1-SHAKL AUTO',
+      'EXCEL HISOBOT AUTO',
       "Statistika tizimidan yuklab olingan tahliliy_hisobot.xlsx faylini shablonga ko'chirmasdan ham to'g'ridan-to'g'ri yuklashingiz mumkin (sarlavha 5-qatorda bo'lsa ham avtomatik taniladi).",
     );
     addRuleRow(

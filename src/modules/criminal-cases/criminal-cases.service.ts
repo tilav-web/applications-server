@@ -535,7 +535,7 @@ export class CriminalCasesService {
       });
       if (dup) {
         throw new ConflictException(
-          `1-Shakl ID (${cleanExternalId}) bilan jinoyat ishi allaqachon mavjud (ЖИ № ${dup.case_number || '-'})`,
+          `Hisob ID (${cleanExternalId}) bilan jinoyat ishi allaqachon mavjud (ЖИ № ${dup.case_number || '-'})`,
         );
       }
     }
@@ -632,7 +632,7 @@ export class CriminalCasesService {
           where: { external_stat_id: nextExt, is_deleted: false },
         });
         if (dup && dup.id !== id) {
-          throw new ConflictException(`1-Shakl ID (${nextExt}) boshqa jinoyat ishida band`);
+          throw new ConflictException(`Hisob ID (${nextExt}) boshqa jinoyat ishida band`);
         }
       }
       existing.external_stat_id = nextExt;
