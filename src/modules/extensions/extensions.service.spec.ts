@@ -1,0 +1,194 @@
+import { ConflictException, ForbiddenException, NotFoundException } from '@nestjs/common';
+
+import { Role } from '../../common/enums/role.enum';
+import { Extension } from './extension.entity';
+import { ExtensionsService } from './extensions.service';
+
+function makeExtension(overrides: Partial<Extension> = {}): Extension {
+  return {
+    id: 'ext-1',
+    code: 'local_voice_bridge',
+    name: 'Ovozli yozish (Local Voice Bridge)',
+    description: 'Voice helper',
+    kind: 'local_bridge',
+    version: '0.1.0',
+    download_url: '/downloads/local-voice-bridge.exe',
+    is_globally_enabled: true,
+    allowed_roles: Object.values(Role),
+    default_config: { port: 18490, lang: 'uz-Latn' },
+    config_schema: [
+      {
+        key: 'lang',
+        label: 'Nutq tili va alifbo',
+        type: 'select',
+        options: [
+          { value: 'uz-Latn', label: "O'zbekcha (Lotin)" },
+          { value: 'uz-Latin-Russian', label: "O'zbekcha + Ruscha (Aralash)" },
+          { value: 'uz-Cyrl', label: "O'zbekcha (Kirill)" },
+          { value: 'en', label: 'Inglizcha (English)' },
+        ],
+      },
+      {
+        key: 'port',
+        label: 'Lokal port',
+        type: 'number',
+        min: 1024,
+        max: 65535,
+      },
+    ],
+    sort_order: 10,
+    created_at: new Date(),
+    updated_at: new Date(),
+    ...overrides,
+  } as Extension;
+}
+
+describe('ExtensionsService', () => {
+  const createService = () => {
+    const extensionRepo = {
+      find: jest.fn(),
+      findOne: jest.fn(),
+      create: jest.fn((v: Record<string, unknown>) => v),
+      save: jest.fn((v: Record<string, unknown>) => Promise.resolve(v)),
+    };
+    const userExtensionRepo = {
+      find: jest.fn(),
+      findOne: jest.fn(),
+      create: jest.fn((v: Record<string, unknown>) => ({ id: 'ue-1', ...v })),
+      save: jest.fn((v: Record<string, unknown>) => Promise.resolve(v)),
+    };
+    const userRepo = {
+      findOne: jest.fn(),
+    };
+
+    const service = new ExtensionsService(
+      extensionRepo as never,
+      userExtensionRepo as never,
+      userRepo as never,
+    );
+
+    return { service, extensionRepo, userExtensionRepo, userRepo };
+  };
+
+  it('returns only extensions allowed for the user role and merges user config', async () => {
+    const { service, extensionRepo, userExtensionRepo, userRepo } = createService();
+    const voiceExt = makeExtension();
+    const restrictedExt = makeExtension({
+      id: 'ext-2',
+      code: 'admin_scanner',
+      allowed_roles: [Role.SUPER_ADMIN],
+    });
+
+    extensionRepo.find.mockResolvedValue([voiceExt, restrictedExt]);
+    userRepo.findOne.mockResolvedValue({ id: 'user-1', auth_id: 'auth-1' });
+    userExtensionRepo.find.mockResolvedValue([
+      {
+        id: 'ue-1',
+        user_id: 'user-1',
+        extension_id: 'ext-1',
+        is_enabled: true,
+        user_config: { lang: 'uz-Latin-Russian' },
+      },
+    ]);
+
+    const res = await service.getMyExtensions('auth-1', Role.BOSS);
+    expect(res).toHaveLength(1);
+    expect(res[0].code).toBe('local_voice_bridge');
+    expect(res[0].kind).toBe('local_bridge');
+    expect(res[0].config_schema).toHaveLength(2);
+    expect(res[0].is_enabled).toBe(true);
+    expect(res[0].effective_config).toEqual({ port: 18490, lang: 'uz-Latin-Russian' });
+  });
+
+  it('rejects updateMyExtension when user role is not allowed', async () => {
+    const { service, extensionRepo, userRepo } = createService();
+    extensionRepo.findOne.mockResolvedValue(
+      makeExtension({ allowed_roles: [Role.SUPER_ADMIN, Role.STAFF] }),
+    );
+    userRepo.findOne.mockResolvedValue({ id: 'user-1', auth_id: 'auth-1' });
+
+    await expect(
+      service.updateMyExtension('auth-1', Role.BOSS, 'local_voice_bridge', { is_enabled: true }),
+    ).rejects.toThrow(ForbiddenException);
+  });
+
+  it('throws NotFoundException for unknown extension code', async () => {
+    const { service, extensionRepo, userRepo } = createService();
+    extensionRepo.findOne.mockResolvedValue(null);
+    userRepo.findOne.mockResolvedValue({ id: 'user-1', auth_id: 'auth-1' });
+
+    await expect(
+      service.updateMyExtension('auth-1', Role.STAFF, 'missing_ext', { is_enabled: true }),
+    ).rejects.toThrow(NotFoundException);
+  });
+
+  it('sanitizes user_config dynamically using config_schema and strips secrets/out-of-range values', async () => {
+    const { service, extensionRepo, userExtensionRepo, userRepo } = createService();
+    const pdfExt = makeExtension({
+      id: 'ext-pdf',
+      code: 'pdf_transfer_parser',
+      name: 'PDF O‘tkazma Analizatori',
+      kind: 'server_tool',
+      default_config: { auto_create_cards: false, max_pages: 50 },
+      config_schema: [
+        { key: 'auto_create_cards', label: 'Kartalarni avto-yaratish', type: 'boolean' },
+        { key: 'max_pages', label: 'Maksimal sahifa', type: 'number', min: 1, max: 200 },
+      ],
+    });
+    extensionRepo.findOne.mockResolvedValue(pdfExt);
+    userRepo.findOne.mockResolvedValue({ id: 'user-1', auth_id: 'auth-1' });
+    userExtensionRepo.findOne.mockResolvedValue(null);
+
+    const res = await service.updateMyExtension('auth-1', Role.STAFF, 'pdf_transfer_parser', {
+      is_enabled: true,
+      user_config: {
+        auto_create_cards: true,
+        max_pages: 100,
+        auth_token: 'secret-should-not-persist',
+        unknown_key: 'strip-me',
+      },
+    });
+
+    expect(res.is_enabled).toBe(true);
+    expect(res.user_config).toEqual({ auto_create_cards: true, max_pages: 100 });
+    expect(res.effective_config).toEqual({ auto_create_cards: true, max_pages: 100 });
+  });
+
+  it('creates a new extension via adminCreateExtension and rejects duplicate code', async () => {
+    const { service, extensionRepo } = createService();
+    extensionRepo.findOne.mockResolvedValueOnce(null);
+
+    const created = await service.adminCreateExtension({
+      code: 'pdf_transfer_parser',
+      name: 'PDF Analizator',
+      kind: 'server_tool',
+      allowed_roles: [Role.SUPER_ADMIN, Role.STAFF],
+      default_config: { auto_match_cards: true },
+    });
+
+    expect(created.code).toBe('pdf_transfer_parser');
+    expect(created.kind).toBe('server_tool');
+
+    extensionRepo.findOne.mockResolvedValueOnce(created);
+    await expect(
+      service.adminCreateExtension({
+        code: 'pdf_transfer_parser',
+        name: 'Duplicate',
+      }),
+    ).rejects.toThrow(ConflictException);
+  });
+
+  it('allows admin to update allowed_roles and global flag', async () => {
+    const { service, extensionRepo } = createService();
+    const ext = makeExtension();
+    extensionRepo.findOne.mockResolvedValue(ext);
+
+    const updated = await service.adminUpdateExtension('local_voice_bridge', {
+      is_globally_enabled: false,
+      allowed_roles: [Role.SUPER_ADMIN, Role.STAFF],
+    });
+
+    expect(updated.is_globally_enabled).toBe(false);
+    expect(updated.allowed_roles).toEqual([Role.SUPER_ADMIN, Role.STAFF]);
+  });
+});

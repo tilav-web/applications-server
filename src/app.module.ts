@@ -13,6 +13,7 @@ import { SecurityExceptionFilter } from './modules/audit/security-exception.filt
 import { AuthModule } from './modules/auth/auth.module';
 import { CriminalCasesModule } from './modules/criminal-cases/criminal-cases.module';
 import { DetectedCrimesModule } from './modules/detected-crimes/detected-crimes.module';
+import { ExtensionsModule } from './modules/extensions/extensions.module';
 import { FinancialFlowModule } from './modules/financial-flow/financial-flow.module';
 import { ImportJobsModule } from './modules/import-jobs/import-jobs.module';
 import { IntelligenceModule } from './modules/intelligence/intelligence.module';
@@ -82,6 +83,7 @@ import { UsersModule } from './modules/users/users.module';
     ApplicationsModule,
     CriminalCasesModule,
     DetectedCrimesModule,
+    ExtensionsModule,
     FinancialFlowModule,
     ImportJobsModule,
     IntelligenceModule,
