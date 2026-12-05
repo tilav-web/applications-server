@@ -3,6 +3,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import * as ExcelJS from 'exceljs';
 import { In, Repository } from 'typeorm';
 
+import { ApplicationRepeatType } from '../../../common/enums/appeal-classification.enum';
 import type { JwtAccessPayload } from '../../../common/types/jwt-payload.interface';
 import { getAllowedDistrictIds } from '../../../common/utils/district-scope.util';
 import {
@@ -11,6 +12,10 @@ import {
 } from '../../../common/utils/dual-script-search.util';
 import { sanitizeExcelValue } from '../../../common/utils/excel-style.util';
 import { escapeLikePattern } from '../../../common/utils/normalization.util';
+import {
+  parseOptionalBooleanFlag,
+  parseOptionalReportNumber,
+} from '../../../common/utils/report-filter.util';
 import { User } from '../../users/user.entity';
 import { Application } from '../application.entity';
 import { shouldIncludeInDamageTotal } from '../application-chain.util';
@@ -154,6 +159,92 @@ export class ApplicationsReportsService {
     private readonly userRepo: Repository<User>,
   ) {}
 
+  private computeApplicationLossUzs(app: Application): number {
+    if (!shouldIncludeInDamageTotal(app.repeat_type)) return 0;
+    const seenTransferIds = new Set<string>();
+    let sum = 0;
+    const addTransfer = (tr?: Transfer | null) => {
+      if (!tr) return;
+      if (tr.id) {
+        if (seenTransferIds.has(tr.id)) return;
+        seenTransferIds.add(tr.id);
+      }
+      if (tr.is_transit) return;
+      if (!tr.currency || tr.currency.toUpperCase() === 'UZS') {
+        sum += Number(tr.amount || 0);
+      }
+    };
+    addTransfer(app.transfer);
+    for (const cf of app.custom_fields || []) addTransfer(cf.transfer);
+    for (const dmg of app.damages || []) {
+      if (!dmg.currency || dmg.currency.toUpperCase() === 'UZS') {
+        sum += Number(dmg.amount || 0);
+      }
+    }
+    return sum;
+  }
+
+  private isCriminalCaseApplication(app: Application): boolean {
+    if (app.criminal_case_id) return true;
+    const code = (app.application_status?.code || app.status || '').toUpperCase();
+    if (
+      code === 'JINOYAT_ISHI_QOZGATILDI' ||
+      code === 'JINOYAT_ISHI' ||
+      code.includes('JI_') ||
+      (code.includes('JINOYAT') && !code.includes('RAD'))
+    ) {
+      return true;
+    }
+    const decName = (app.decision_type?.name || '').toLowerCase();
+    if (decName.includes('rad')) return false;
+    return decName.includes('jinoyat') || decName.includes('j/i') || decName.includes('j/і');
+  }
+
+  private matchesReportFiltersInMemory(
+    app: Application,
+    dto?: {
+      districtId?: string;
+      crimeId?: string;
+      minAmount?: number;
+      maxAmount?: number;
+      repeatType?: string;
+      hasCriminalCase?: string;
+    },
+  ): boolean {
+    if (!dto) return true;
+    if (dto.districtId?.trim() && (app.district_id || app.district?.id) !== dto.districtId.trim()) {
+      return false;
+    }
+    if (dto.crimeId?.trim() && (app.crime_id || app.crime?.id) !== dto.crimeId.trim()) {
+      return false;
+    }
+    const minAmt = parseOptionalReportNumber(dto.minAmount);
+    const maxAmt = parseOptionalReportNumber(dto.maxAmount);
+    if (minAmt !== undefined || maxAmt !== undefined) {
+      const amount = this.computeApplicationLossUzs(app);
+      if (minAmt !== undefined && amount < minAmt) return false;
+      if (maxAmt !== undefined && amount > maxAmt) return false;
+    }
+    if (dto.repeatType?.trim()) {
+      const rt = dto.repeatType.trim().toUpperCase();
+      const isRepeat =
+        app.repeat_type === ApplicationRepeatType.REPEAT ||
+        app.repeat_type === ApplicationRepeatType.DUPLICATE ||
+        app.repeat_type === ApplicationRepeatType.SUPPLEMENTAL;
+      if (rt === 'ALL_REPEAT' || rt === 'REPEAT_GROUP') {
+        if (!isRepeat) return false;
+      } else if (rt === 'PRIMARY') {
+        if (isRepeat) return false;
+      } else if (String(app.repeat_type || ApplicationRepeatType.PRIMARY).toUpperCase() !== rt) {
+        return false;
+      }
+    }
+    const ccFlag = parseOptionalBooleanFlag(dto.hasCriminalCase);
+    if (ccFlag === 'true' && !this.isCriminalCaseApplication(app)) return false;
+    if (ccFlag === 'false' && this.isCriminalCaseApplication(app)) return false;
+    return true;
+  }
+
   // =========================================================================
   // 1. VILOYAT TEZKOR STATISTIK HISOBOTI (OPERATIONAL MATRIX)
   // =========================================================================
@@ -202,7 +293,9 @@ export class ApplicationsReportsService {
       .leftJoinAndSelect('app.application_status', 'application_status')
       .leftJoinAndSelect('app.rejection_reason', 'rejection_reason')
       .leftJoinAndSelect('app.decision_type', 'decision_type')
+      .leftJoinAndSelect('app.damages', 'damages')
       .leftJoinAndSelect('app.custom_fields', 'custom_fields')
+      .leftJoinAndSelect('custom_fields.transfer', 'cf_transfer')
       .where('app.is_deleted = false')
       .andWhere('COALESCE(app.date, app.created_at) >= :yearStart', { yearStart })
       .andWhere('COALESCE(app.date, app.created_at) <= :dayEnd', { dayEnd });
@@ -217,6 +310,9 @@ export class ApplicationsReportsService {
 
     if (dto?.districtId?.trim()) {
       appQb.andWhere('app.district_id = :reqDistrictId', { reqDistrictId: dto.districtId.trim() });
+    }
+    if (dto?.crimeId?.trim()) {
+      appQb.andWhere('app.crime_id = :reqCrimeId', { reqCrimeId: dto.crimeId.trim() });
     }
 
     const applications = await appQb.getMany();
@@ -285,6 +381,7 @@ export class ApplicationsReportsService {
 
     // Arizalarni taqsimlaymiz
     for (const app of applications) {
+      if (!this.matchesReportFiltersInMemory(app, dto)) continue;
       const appDate = new Date(app.date || app.created_at);
       const isDaily = appDate >= dayStart && appDate <= dayEnd;
       const isMonthly = appDate >= monthStart && appDate <= dayEnd;
@@ -345,6 +442,9 @@ export class ApplicationsReportsService {
       }
 
       const row = rowsMap.get(distName)!;
+      if (!row.district_id && (app.district_id || app.district?.id)) {
+        row.district_id = app.district_id || app.district?.id || null;
+      }
       const crimeName = (app.crime?.article || app.crime?.title || '').toLowerCase();
       const status = (app.application_status?.code || app.status || '').toUpperCase();
       const statusCategory = String(app.application_status?.category || '').toUpperCase();
@@ -496,7 +596,9 @@ export class ApplicationsReportsService {
       }
     }
 
-    const rows = Array.from(rowsMap.values());
+    const rows = Array.from(rowsMap.values()).filter(
+      (r) => !dto?.districtId?.trim() || r.district_id === dto.districtId.trim(),
+    );
 
     // JAMI hisoblagichi
     const total: OperationalMatrixRow = {
@@ -637,6 +739,12 @@ export class ApplicationsReportsService {
       .leftJoinAndSelect('app.district', 'district')
       .leftJoinAndSelect('app.crime', 'crime')
       .leftJoinAndSelect('app.department_service', 'department_service')
+      .leftJoinAndSelect('app.application_status', 'application_status')
+      .leftJoinAndSelect('app.decision_type', 'decision_type')
+      .leftJoinAndSelect('app.transfer', 'transfer')
+      .leftJoinAndSelect('app.damages', 'damages')
+      .leftJoinAndSelect('app.custom_fields', 'custom_fields')
+      .leftJoinAndSelect('custom_fields.transfer', 'cf_transfer')
       .where('app.is_deleted = false')
       .andWhere('COALESCE(app.date, app.created_at) >= :periodStart', { periodStart })
       .andWhere('COALESCE(app.date, app.created_at) <= :periodEnd', { periodEnd });
@@ -647,6 +755,14 @@ export class ApplicationsReportsService {
       } else {
         deptQb.andWhere('app.district_id IN (:...allowedDistrictIds)', { allowedDistrictIds });
       }
+    }
+    if (dto?.districtId?.trim()) {
+      deptQb.andWhere('app.district_id = :deptDistrictId', {
+        deptDistrictId: dto.districtId.trim(),
+      });
+    }
+    if (dto?.crimeId?.trim()) {
+      deptQb.andWhere('app.crime_id = :deptCrimeId', { deptCrimeId: dto.crimeId.trim() });
     }
 
     const applications = await deptQb.getMany();
@@ -679,6 +795,7 @@ export class ApplicationsReportsService {
     });
 
     for (const app of applications) {
+      if (!this.matchesReportFiltersInMemory(app, dto)) continue;
       const appDate = new Date(app.date || app.created_at);
       const isDaily = appDate >= dayStart && appDate <= dayEnd;
 
@@ -711,6 +828,9 @@ export class ApplicationsReportsService {
       }
 
       const row = rowsMap.get(distName)!;
+      if (!row.district_id && (app.district_id || app.district?.id)) {
+        row.district_id = app.district_id || app.district?.id || null;
+      }
       const deptCode = (
         app.department_service?.short_name ||
         app.department_service?.name ||
@@ -814,7 +934,9 @@ export class ApplicationsReportsService {
       }
     }
 
-    const rows = Array.from(rowsMap.values());
+    const rows = Array.from(rowsMap.values()).filter(
+      (r) => !dto?.districtId?.trim() || r.district_id === dto.districtId.trim(),
+    );
 
     const total: DepartmentServicesRow = {
       index: 0,
@@ -884,6 +1006,7 @@ export class ApplicationsReportsService {
       .leftJoinAndSelect('app.district', 'district')
       .leftJoinAndSelect('app.crime', 'crime')
       .leftJoinAndSelect('app.crime_method', 'crime_method')
+      .leftJoinAndSelect('app.application_status', 'application_status')
       .leftJoinAndSelect('app.source', 'source')
       .leftJoinAndSelect('app.awareness_status', 'awareness_status')
       .leftJoinAndSelect('app.created_by', 'created_by')
@@ -983,6 +1106,75 @@ export class ApplicationsReportsService {
 
     if (dto.crimeId) {
       qb.andWhere('app.crime_id = :cId', { cId: dto.crimeId });
+    }
+
+    if (dto.crimeMethodId) {
+      qb.andWhere('app.crime_method_id = :cmId', { cmId: dto.crimeMethodId });
+    }
+
+    if (dto.status?.trim()) {
+      const st = dto.status.trim().toUpperCase();
+      if (st === 'REJECTED') {
+        qb.andWhere("UPPER(COALESCE(application_status.code, app.status, '')) LIKE '%RAD%'");
+      } else if (st === 'RESOLVED') {
+        qb.andWhere(
+          `(
+            UPPER(COALESCE(application_status.code, app.status, '')) LIKE '%HAL%'
+            OR UPPER(COALESCE(application_status.code, app.status, '')) LIKE '%JI_%'
+            OR UPPER(COALESCE(application_status.category, '')) = 'CLOSED'
+          ) AND UPPER(COALESCE(application_status.code, app.status, '')) NOT LIKE '%RAD%'`,
+        );
+      } else if (st === 'NEW') {
+        qb.andWhere(
+          `(
+            UPPER(COALESCE(application_status.category, '')) IN ('OPEN', 'NEW')
+            OR UPPER(COALESCE(application_status.code, app.status, '')) = 'YANGI'
+          )
+          AND UPPER(COALESCE(application_status.code, app.status, '')) NOT LIKE '%RAD%'
+          AND UPPER(COALESCE(application_status.code, app.status, '')) NOT LIKE '%HAL%'`,
+        );
+      } else if (st === 'IN_PROGRESS') {
+        qb.andWhere(
+          `UPPER(COALESCE(application_status.code, app.status, '')) NOT LIKE '%RAD%'
+          AND UPPER(COALESCE(application_status.code, app.status, '')) NOT LIKE '%HAL%'
+          AND UPPER(COALESCE(application_status.code, app.status, '')) NOT LIKE '%JI_%'
+          AND UPPER(COALESCE(application_status.category, '')) != 'CLOSED'
+          AND UPPER(COALESCE(application_status.category, '')) NOT IN ('OPEN', 'NEW')
+          AND UPPER(COALESCE(application_status.code, app.status, '')) != 'YANGI'`,
+        );
+      }
+    }
+
+    const ccFlag = parseOptionalBooleanFlag(dto.hasCriminalCase);
+    if (ccFlag === 'true' || ccFlag === 'false') {
+      const criminalCaseCondition = `(
+        app.criminal_case_id IS NOT NULL
+        OR UPPER(COALESCE(application_status.code, app.status, '')) IN ('JINOYAT_ISHI', 'JINOYAT_ISHI_QOZGATILDI')
+        OR UPPER(COALESCE(application_status.code, app.status, '')) LIKE '%JI_%'
+        OR (
+          UPPER(COALESCE(application_status.code, app.status, '')) LIKE '%JINOYAT%'
+          AND UPPER(COALESCE(application_status.code, app.status, '')) NOT LIKE '%RAD%'
+        )
+        OR EXISTS (
+          SELECT 1 FROM decision_types dt
+          WHERE dt.id = app.decision_type_id
+            AND (LOWER(dt.name) LIKE '%jinoyat%' OR LOWER(dt.name) LIKE '%j/i%')
+            AND LOWER(dt.name) NOT LIKE '%rad%'
+        )
+      )`;
+      qb.andWhere(ccFlag === 'true' ? criminalCaseCondition : `NOT ${criminalCaseCondition}`);
+    }
+
+    const minAmt = parseOptionalReportNumber(dto.minAmount);
+    const maxAmt = parseOptionalReportNumber(dto.maxAmount);
+    if (minAmt !== undefined || maxAmt !== undefined) {
+      const lossSubquery = `(CASE WHEN app.repeat_type = 'DUPLICATE' THEN 0 ELSE ((SELECT COALESCE(SUM(t.amount), 0) FROM transfers t WHERE (t.id = app.transfer_id OR t.application_id = app.id) AND COALESCE(t.is_transit, false) = false AND (t.currency IS NULL OR UPPER(t.currency) = 'UZS')) + (SELECT COALESCE(SUM(d.amount), 0) FROM application_damages d WHERE d.application_id = app.id AND (d.currency IS NULL OR UPPER(d.currency) = 'UZS'))) END)`;
+      if (minAmt !== undefined) {
+        qb.andWhere(`${lossSubquery} >= :minAmount`, { minAmount: minAmt });
+      }
+      if (maxAmt !== undefined) {
+        qb.andWhere(`${lossSubquery} <= :maxAmount`, { maxAmount: maxAmt });
+      }
     }
 
     if (dto.startDate) {

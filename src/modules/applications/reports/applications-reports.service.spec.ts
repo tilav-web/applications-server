@@ -346,5 +346,73 @@ describe('ApplicationsReportsService', () => {
       expect(filledSheet.getRow(4).getCell(9).value).toBe('ЖАМИ ЗАРАР:');
       expect(filledSheet.getRow(4).getCell(10).value).toEqual({ formula: 'SUM(J3:J3)' });
     });
+
+    it('filters getOperationalMatrix and getDepartmentServices by minAmount/maxAmount, crimeId, districtId, and hasCriminalCase', async () => {
+      const now = new Date('2026-12-05T10:00:00.000Z');
+      const apps: Partial<Application>[] = [
+        {
+          id: 'a-small',
+          date: now,
+          district_id: 'd-qarshi',
+          district: { id: 'd-qarshi', name: 'Qarshi sh.' } as never,
+          crime_id: 'c-fraud',
+          crime: { id: 'c-fraud', article: '168-modda Firibgarlik' } as never,
+          transfer: { id: 't1', amount: 500_000, currency: 'UZS' } as never,
+          status: 'YANGI',
+        },
+        {
+          id: 'a-mid',
+          date: now,
+          district_id: 'd-qarshi',
+          district: { id: 'd-qarshi', name: 'Qarshi sh.' } as never,
+          crime_id: 'c-fraud',
+          crime: { id: 'c-fraud', article: '168-modda Firibgarlik' } as never,
+          criminal_case_id: 'cc-1',
+          transfer: { id: 't2', amount: 4_000_000, currency: 'UZS' } as never,
+          status: 'HAL_QILINDI',
+        },
+        {
+          id: 'a-high',
+          date: now,
+          district_id: 'd-koson',
+          district: { id: 'd-koson', name: 'Koson t.' } as never,
+          crime_id: 'c-theft',
+          crime: { id: 'c-theft', article: "169-modda O'g'rilik" } as never,
+          transfer: { id: 't3', amount: 25_000_000, currency: 'UZS' } as never,
+          status: 'JARAYONDA',
+        },
+      ];
+
+      applicationRepo.createQueryBuilder.mockImplementation(() =>
+        createMockQb({ getMany: jest.fn().mockResolvedValue(apps) }),
+      );
+
+      const matrixFiltered = await service.getOperationalMatrix(
+        {
+          date: '2026-12-05',
+          minAmount: 1_000_000,
+          maxAmount: 12_000_000,
+          districtId: 'd-qarshi',
+          hasCriminalCase: 'true',
+          crimeId: 'c-fraud',
+        },
+        ADMIN_USER,
+      );
+      expect(matrixFiltered.total.daily_total).toBe(1);
+      expect(matrixFiltered.rows).toHaveLength(1);
+      expect(matrixFiltered.rows[0]?.district_name).toBe('Qarshi sh.');
+
+      const servicesFiltered = await service.getDepartmentServices(
+        {
+          date: '2026-12-05',
+          minAmount: 1_000_000,
+          maxAmount: 12_000_000,
+          hasCriminalCase: 'true',
+        },
+        ADMIN_USER,
+      );
+      expect(servicesFiltered.total.total.daily).toBe(1);
+      expect(servicesFiltered.total.total.period).toBe(1);
+    });
   });
 });

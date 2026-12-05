@@ -9,6 +9,30 @@ export class OperationalMatrixQueryDto {
   @IsOptional()
   @IsString()
   districtId?: string;
+
+  @IsOptional()
+  @IsString()
+  crimeId?: string;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  minAmount?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  maxAmount?: number;
+
+  @IsOptional()
+  @IsString()
+  repeatType?: string;
+
+  @IsOptional()
+  @IsString()
+  hasCriminalCase?: string;
 }
 
 export class DepartmentServicesQueryDto {
@@ -23,6 +47,30 @@ export class DepartmentServicesQueryDto {
   @IsOptional()
   @IsDateString()
   endDate?: string;
+
+  @IsOptional()
+  @IsString()
+  districtId?: string;
+
+  @IsOptional()
+  @IsString()
+  crimeId?: string;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  minAmount?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  maxAmount?: number;
+
+  @IsOptional()
+  @IsString()
+  hasCriminalCase?: string;
 }
 
 export class RegistryReportQueryDto {
@@ -57,6 +105,30 @@ export class RegistryReportQueryDto {
   @IsOptional()
   @IsString()
   crimeId?: string;
+
+  @IsOptional()
+  @IsString()
+  crimeMethodId?: string;
+
+  @IsOptional()
+  @IsString()
+  status?: string;
+
+  @IsOptional()
+  @IsString()
+  hasCriminalCase?: string;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  minAmount?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  maxAmount?: number;
 
   @IsOptional()
   @IsDateString()
