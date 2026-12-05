@@ -121,6 +121,7 @@ export class DistrictsService implements OnApplicationBootstrap {
       region_id: dto.region_id ?? null,
       latitude: dto.latitude ?? null,
       longitude: dto.longitude ?? null,
+      population: dto.population ?? null,
     });
 
     try {
@@ -218,6 +219,9 @@ export class DistrictsService implements OnApplicationBootstrap {
     }
     if (dto.longitude !== undefined) {
       district.longitude = dto.longitude;
+    }
+    if (dto.population !== undefined) {
+      district.population = dto.population;
     }
     await this.districtRepo.save(district);
     return this.findOne(id);

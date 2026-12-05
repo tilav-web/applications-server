@@ -513,6 +513,7 @@ export class ApplicationsStatisticsService {
         region_id: string | null;
         latitude: number | null;
         longitude: number | null;
+        population: number | null;
         count: number;
         totalLoss: number;
       }
@@ -615,6 +616,7 @@ export class ApplicationsStatisticsService {
           region_id: app.district.region_id ?? null,
           latitude: app.district.latitude ?? null,
           longitude: app.district.longitude ?? null,
+          population: app.district.population ?? null,
           count: 0,
           totalLoss: 0,
         };
@@ -886,6 +888,7 @@ export class ApplicationsStatisticsService {
           region_id: d.region_id ?? null,
           latitude: d.latitude ?? null,
           longitude: d.longitude ?? null,
+          population: d.population ?? null,
           count: 0,
           totalLoss: 0,
         });

@@ -1324,6 +1324,7 @@ export class DetectedCrimesService {
         region_id: string | null;
         latitude: number | null;
         longitude: number | null;
+        population: number | null;
         count: number;
         totalLoss: number;
       }
@@ -1335,6 +1336,7 @@ export class DetectedCrimesService {
         region_id: d.region_id ?? null,
         latitude: d.latitude ?? null,
         longitude: d.longitude ?? null,
+        population: d.population ?? null,
         count: 0,
         totalLoss: 0,
       });

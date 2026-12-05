@@ -1,5 +1,14 @@
 import { Type } from 'class-transformer';
-import { IsNumber, IsOptional, IsString, IsUUID, Max, MaxLength, Min } from 'class-validator';
+import {
+  IsInt,
+  IsNumber,
+  IsOptional,
+  IsString,
+  IsUUID,
+  Max,
+  MaxLength,
+  Min,
+} from 'class-validator';
 
 export class CreateDistrictDto {
   @IsOptional()
@@ -24,4 +33,11 @@ export class CreateDistrictDto {
   @Min(-180)
   @Max(180)
   longitude?: number | null;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt({ message: 'Aholi soni butun son bo‘lishi kerak' })
+  @Min(1, { message: 'Aholi soni 0 dan katta bo‘lishi kerak' })
+  @Max(50_000_000, { message: 'Aholi soni juda katta' })
+  population?: number | null;
 }

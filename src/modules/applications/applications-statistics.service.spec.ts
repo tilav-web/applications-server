@@ -258,8 +258,8 @@ describe('ApplicationsStatisticsService', () => {
         createMockQb({ getRawOne: jest.fn().mockResolvedValue({ loss: '500000' }) }),
       );
       districtRepo.find.mockResolvedValue([
-        { id: 'd1', name: 'Qarshi sh.', region: { code: 'QASHQADARYO' } },
-        { id: 'd2', name: 'Koson t.', region: { code: 'QASHQADARYO' } },
+        { id: 'd1', name: 'Qarshi sh.', population: 295000, region: { code: 'QASHQADARYO' } },
+        { id: 'd2', name: 'Koson t.', population: 310000, region: { code: 'QASHQADARYO' } },
         { id: 'd-other-region', name: 'Toshkent', region: { code: 'TOSHKENT' } },
       ]);
 
@@ -286,8 +286,9 @@ describe('ApplicationsStatisticsService', () => {
       // Awareness percentage computed over known statuses (1 informed / 2 known = 50%)
       expect(stats.byAwarenessStatus.informedPercent).toBe(50);
 
-      // Only Qashqadaryo districts prefilled with 0s (Toshkent excluded)
+      // Only Qashqadaryo districts prefilled with 0s (Toshkent excluded) + population preserved
       expect(stats.byDistrict.map((d) => d.id)).toEqual(['d1', 'd2']);
+      expect(stats.byDistrict.find((d) => d.id === 'd2')?.population).toBe(310000);
     });
 
     it('swaps reversed custom startDate/endDate, clamps > 5-year spans, and handles empty results with 0s', async () => {

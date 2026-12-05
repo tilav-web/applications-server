@@ -41,6 +41,13 @@ export class District extends BaseEntity {
   })
   longitude: number | null;
 
+  @Column({
+    name: 'population',
+    type: 'integer',
+    nullable: true,
+  })
+  population: number | null;
+
   @ManyToOne(() => Region, (region) => region.districts, {
     nullable: true,
     onDelete: 'SET NULL',
