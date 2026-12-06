@@ -2,12 +2,8 @@ import { Injectable } from '@nestjs/common';
 import * as ExcelJS from 'exceljs';
 
 import {
-  APPEAL_TYPE_LABELS,
-  AppealType,
   ApplicationRepeatType,
   REPEAT_TYPE_LABELS,
-  SUBMISSION_FORM_LABELS,
-  SubmissionForm,
 } from '../../../common/enums/appeal-classification.enum';
 import { APPLICATION_DAMAGE_TYPE_LABELS } from '../../../common/enums/damage-type.enum';
 import {
@@ -184,11 +180,9 @@ export class ApplicationsExcelService {
       { header: "Mas'ul Ijrochi", key: 'officer', width: 22 }, // AA (27)
       { header: 'Tafsilot (Fabula)', key: 'description', width: 45 }, // AB (28)
       { header: 'Xodim Qaydlari', key: 'notes', width: 32 }, // AC (29)
-      { header: 'Murojaat Turi', key: 'appeal_type', width: 16 }, // AD (30)
-      { header: 'Murojaat Shakli', key: 'submission_form', width: 16 }, // AE (31)
-      { header: 'Takroriylik', key: 'repeat_type', width: 18 }, // AF (32)
-      { header: 'Asosiy Ariza Raqami', key: 'root_app_num', width: 20 }, // AG (33)
-      { header: "Targ'ibot Holati", key: 'awareness_status', width: 38 }, // AH (34)
+      { header: 'Takroriylik', key: 'repeat_type', width: 18 }, // AD (30)
+      { header: 'Asosiy Ariza Raqami', key: 'root_app_num', width: 20 }, // AE (31)
+      { header: "Targ'ibot Holati", key: 'awareness_status', width: 38 }, // AF (32)
       ...dynamicColumns.map((col) => ({
         header: col.header,
         key: `dyn_${col.key}`,
@@ -316,9 +310,6 @@ export class ApplicationsExcelService {
           officer: officerStr,
           description: app.description || '—',
           notes: app.officer_notes || '—',
-          appeal_type: APPEAL_TYPE_LABELS[app.appeal_type || AppealType.APPEAL] || 'Ariza',
-          submission_form:
-            SUBMISSION_FORM_LABELS[app.submission_form || SubmissionForm.WRITTEN] || 'Yozma',
           repeat_type:
             app.repeat_type && app.repeat_type !== ApplicationRepeatType.PRIMARY
               ? `${REPEAT_TYPE_LABELS[app.repeat_type] || app.repeat_type} (#${app.repeat_sequence || 2})`

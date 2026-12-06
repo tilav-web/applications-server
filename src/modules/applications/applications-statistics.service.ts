@@ -4,11 +4,7 @@ import * as ExcelJS from 'exceljs';
 import type { Response } from 'express';
 import { In, Repository } from 'typeorm';
 
-import {
-  AppealType,
-  ApplicationRepeatType,
-  SubmissionForm,
-} from '../../common/enums/appeal-classification.enum';
+import { ApplicationRepeatType } from '../../common/enums/appeal-classification.enum';
 import { ApplicationStatus } from '../../common/enums/application-status.enum';
 import type { JwtAccessPayload } from '../../common/types/jwt-payload.interface';
 import { getAllowedDistrictIds } from '../../common/utils/district-scope.util';
@@ -507,16 +503,6 @@ export class ApplicationsStatisticsService {
       duplicate: 0,
       supplemental: 0,
     };
-    const byAppealType = {
-      appeal: 0,
-      complaint: 0,
-      proposal: 0,
-    };
-    const bySubmissionForm = {
-      written: 0,
-      oral: 0,
-      electronic: 0,
-    };
 
     const districtMap = new Map<
       string,
@@ -571,19 +557,11 @@ export class ApplicationsStatisticsService {
       else if (bucket === 'RESOLVED') resolvedCount++;
       else rejectedCount++;
 
-      // Murojaat tasnifi va takroriylik hisoblagichlari
+      // Takroriylik hisoblagichlari
       if (app.repeat_type === ApplicationRepeatType.REPEAT) byRepeatType.repeat++;
       else if (app.repeat_type === ApplicationRepeatType.DUPLICATE) byRepeatType.duplicate++;
       else if (app.repeat_type === ApplicationRepeatType.SUPPLEMENTAL) byRepeatType.supplemental++;
       else byRepeatType.primary++;
-
-      if (app.appeal_type === AppealType.COMPLAINT) byAppealType.complaint++;
-      else if (app.appeal_type === AppealType.PROPOSAL) byAppealType.proposal++;
-      else byAppealType.appeal++;
-
-      if (app.submission_form === SubmissionForm.ORAL) bySubmissionForm.oral++;
-      else if (app.submission_form === SubmissionForm.ELECTRONIC) bySubmissionForm.electronic++;
-      else bySubmissionForm.written++;
 
       // Targ'ibot holati hisoblagichlari
       if (app.awareness_status) {
@@ -1115,7 +1093,6 @@ export class ApplicationsStatisticsService {
         citizen_name: a.citizen?.full_name?.trim() || null,
         district_name: a.district?.name || null,
         crime_article: a.crime?.article || null,
-        appeal_type: a.appeal_type || AppealType.APPEAL,
         repeat_type: a.repeat_type || ApplicationRepeatType.PRIMARY,
         repeat_sequence: a.repeat_sequence || 1,
         amount: getAppTotalLoss(a) || null,
@@ -1162,8 +1139,6 @@ export class ApplicationsStatisticsService {
         },
       },
       byRepeatType,
-      byAppealType,
-      bySubmissionForm,
       byAwarenessStatus,
       timeline,
       byStatus,

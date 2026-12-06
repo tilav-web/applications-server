@@ -1291,9 +1291,6 @@ export class DocumentsService {
       if (typeof filters.repeat_type === 'string' && filters.repeat_type.trim()) {
         qb.andWhere('app.repeat_type = :repeat_type', { repeat_type: filters.repeat_type.trim() });
       }
-      if (typeof filters.appeal_type === 'string' && filters.appeal_type.trim()) {
-        qb.andWhere('app.appeal_type = :appeal_type', { appeal_type: filters.appeal_type.trim() });
-      }
       if (typeof filters.row_color === 'string' && filters.row_color.trim()) {
         const rc = filters.row_color.trim().toLowerCase();
         if (rc === 'any') {

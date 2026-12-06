@@ -1,12 +1,6 @@
 import {
-  APPEAL_TYPE_LABELS,
-  AppealType,
-  APPLICANT_TYPE_LABELS,
-  ApplicantType,
   ApplicationRepeatType,
   REPEAT_TYPE_LABELS,
-  SUBMISSION_FORM_LABELS,
-  SubmissionForm,
 } from '../../../../common/enums/appeal-classification.enum';
 import { formatTitleCase, formatUzbekName } from '../../../../common/utils/name-formatter.util';
 import { splitFullNameParts } from '../../../../common/utils/normalization.util';
@@ -656,16 +650,6 @@ export function buildTemplateContext(
       updated_at: formatDateUzbek(application.updated_at, script),
       deadline_at: application.deadline_at ? formatDateUzbek(application.deadline_at, script) : '',
       deadline_short: formatShortDateDots(application.deadline_at),
-      appeal_type: adapt(
-        APPEAL_TYPE_LABELS[application.appeal_type || AppealType.APPEAL] || 'Ariza',
-      ),
-      submission_form: adapt(
-        SUBMISSION_FORM_LABELS[application.submission_form || SubmissionForm.WRITTEN] || 'Yozma',
-      ),
-      applicant_type: adapt(
-        APPLICANT_TYPE_LABELS[application.applicant_type || ApplicantType.INDIVIDUAL] ||
-          'Yakka tartibdagi',
-      ),
       repeat_type: adapt(
         REPEAT_TYPE_LABELS[application.repeat_type || ApplicationRepeatType.PRIMARY] || 'Birlamchi',
       ),

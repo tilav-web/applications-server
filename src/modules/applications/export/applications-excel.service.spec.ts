@@ -1,8 +1,4 @@
-import {
-  AppealType,
-  ApplicationRepeatType,
-  SubmissionForm,
-} from '../../../common/enums/appeal-classification.enum';
+import { ApplicationRepeatType } from '../../../common/enums/appeal-classification.enum';
 import { ApplicationDamageType } from '../../../common/enums/damage-type.enum';
 import type { Application } from '../application.entity';
 import type { Transfer } from '../transfers/transfer.entity';
@@ -30,8 +26,6 @@ describe('ApplicationsExcelService', () => {
           gender: 'male',
           phone_number: '998901234567',
         } as never,
-        appeal_type: AppealType.APPEAL,
-        submission_form: SubmissionForm.ELECTRONIC,
         repeat_type: ApplicationRepeatType.PRIMARY,
         crime_method: {
           name: 'Telegram',

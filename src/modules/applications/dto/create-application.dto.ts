@@ -12,12 +12,7 @@ import {
   ValidateNested,
 } from 'class-validator';
 
-import {
-  AppealType,
-  ApplicantType,
-  ApplicationRepeatType,
-  SubmissionForm,
-} from '../../../common/enums/appeal-classification.enum';
+import { ApplicationRepeatType } from '../../../common/enums/appeal-classification.enum';
 import { CustomFieldType } from '../../../common/enums/custom-field-type.enum';
 import { ApplicationDamageType } from '../../../common/enums/damage-type.enum';
 
@@ -206,19 +201,7 @@ export class CreateApplicationDto {
   @IsString()
   status_change_note?: string | null;
 
-  // Murojaat tasnifi va takroriy/dublikat zanjiri (O'RQ-445)
-  @IsOptional()
-  @IsEnum(AppealType)
-  appeal_type?: AppealType;
-
-  @IsOptional()
-  @IsEnum(SubmissionForm)
-  submission_form?: SubmissionForm;
-
-  @IsOptional()
-  @IsEnum(ApplicantType)
-  applicant_type?: ApplicantType;
-
+  // Takroriy/dublikat zanjiri (O'RQ-445)
   @IsOptional()
   @IsEnum(ApplicationRepeatType)
   repeat_type?: ApplicationRepeatType;

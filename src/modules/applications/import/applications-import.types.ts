@@ -1,12 +1,6 @@
 import {
-  APPEAL_TYPE_LABELS,
-  AppealType,
-  APPLICANT_TYPE_LABELS,
-  ApplicantType,
   ApplicationRepeatType,
   REPEAT_TYPE_LABELS,
-  SUBMISSION_FORM_LABELS,
-  SubmissionForm,
 } from '../../../common/enums/appeal-classification.enum';
 import {
   APPLICATION_DAMAGE_TYPE_LABELS,
@@ -37,9 +31,6 @@ export type ImportDropdownKey =
   | 'districts'
   | 'sources'
   | 'department_services'
-  | 'appeal_types'
-  | 'submission_forms'
-  | 'applicant_types'
   | 'repeat_types'
   | 'crimes'
   | 'crime_methods'
@@ -358,30 +349,6 @@ export const APP_IMPORT_COLUMNS: ImportColumnDef[] = [
     width: 24,
     group: 'core',
     dropdownKey: 'department_services',
-  },
-  {
-    key: 'appeal_type',
-    header: 'Murojaat turi (Enum)',
-    width: 18,
-    group: 'classification',
-    dropdownKey: 'appeal_types',
-    sampleValue: APPEAL_TYPE_LABELS[AppealType.APPEAL],
-  },
-  {
-    key: 'submission_form',
-    header: 'Murojaat shakli (Enum)',
-    width: 20,
-    group: 'classification',
-    dropdownKey: 'submission_forms',
-    sampleValue: SUBMISSION_FORM_LABELS[SubmissionForm.WRITTEN],
-  },
-  {
-    key: 'applicant_type',
-    header: 'Murojaatchi turi (Enum)',
-    width: 24,
-    group: 'classification',
-    dropdownKey: 'applicant_types',
-    sampleValue: APPLICANT_TYPE_LABELS[ApplicantType.INDIVIDUAL],
   },
   {
     key: 'awareness_note',

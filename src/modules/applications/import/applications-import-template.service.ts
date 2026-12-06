@@ -4,14 +4,8 @@ import * as ExcelJS from 'exceljs';
 import { In, Repository } from 'typeorm';
 
 import {
-  APPEAL_TYPE_LABELS,
-  AppealType,
-  APPLICANT_TYPE_LABELS,
-  ApplicantType,
   ApplicationRepeatType,
   REPEAT_TYPE_LABELS,
-  SUBMISSION_FORM_LABELS,
-  SubmissionForm,
 } from '../../../common/enums/appeal-classification.enum';
 import {
   APPLICATION_DAMAGE_TYPE_LABELS,
@@ -271,9 +265,6 @@ export class ApplicationsImportTemplateService {
       districts: districtNames,
       sources: sourceNames,
       department_services: deptServiceNames,
-      appeal_types: Object.values(AppealType).map((k) => APPEAL_TYPE_LABELS[k]),
-      submission_forms: Object.values(SubmissionForm).map((k) => SUBMISSION_FORM_LABELS[k]),
-      applicant_types: Object.values(ApplicantType).map((k) => APPLICANT_TYPE_LABELS[k]),
       repeat_types: Object.values(ApplicationRepeatType).map((k) => REPEAT_TYPE_LABELS[k]),
       crimes: crimeLabels,
       crime_methods: crimeMethodNames,
@@ -611,49 +602,6 @@ export class ApplicationsImportTemplateService {
     ws.addRow([]);
     addSectionHeader("2. BARCHA ENUM QIYMATLARI (O'ZBEKCHA NOMI VA TIZIM KODI)");
     addRuleRow('Maydon', 'Exceldagi nomi', 'Tizim kodi', 'Qachon tanlanadi');
-
-    for (const val of Object.values(AppealType)) {
-      addRuleRow(
-        'Murojaat turi',
-        APPEAL_TYPE_LABELS[val],
-        val,
-        val === AppealType.APPEAL
-          ? 'Default. Huquq va manfaatlarni himoya qilish / jinoyat haqida xabar'
-          : val === AppealType.COMPLAINT
-            ? 'Buzilgan huquqlarni tiklash yoki qaror ustidan shikoyat'
-            : 'Faoliyatni takomillashtirish yuzasidan taklif',
-      );
-    }
-
-    for (const val of Object.values(SubmissionForm)) {
-      addRuleRow(
-        'Murojaat shakli',
-        SUBMISSION_FORM_LABELS[val],
-        val,
-        val === SubmissionForm.WRITTEN
-          ? "Default. Qog'oz / pochta orqali yozma ariza"
-          : val === SubmissionForm.ORAL
-            ? "Shaxsiy qabul, 102/112 qo'ng'iroq"
-            : 'my.gov.uz, pm.gov.uz, elektron pochta',
-      );
-    }
-
-    for (const val of Object.values(ApplicantType)) {
-      addRuleRow(
-        'Murojaatchi turi',
-        APPLICANT_TYPE_LABELS[val],
-        val,
-        val === ApplicantType.INDIVIDUAL
-          ? 'Default. Jismoniy shaxs'
-          : val === ApplicantType.COLLECTIVE
-            ? '2 va undan ortiq fuqaro jamoaviy murojaati'
-            : val === ApplicantType.LEGAL_ENTITY
-              ? 'Tashkilot / yuridik shaxs xabari'
-              : val === ApplicantType.ANONYMOUS
-                ? 'Anonim xabar'
-                : 'JPK 324-modda: aybini bo‘yniga olish arzi',
-      );
-    }
 
     for (const val of Object.values(ApplicationRepeatType)) {
       addRuleRow(

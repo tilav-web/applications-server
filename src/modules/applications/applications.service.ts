@@ -10,12 +10,7 @@ import { isUUID } from 'class-validator';
 import type { Response } from 'express';
 import { type EntityManager, ILike, In, Repository } from 'typeorm';
 
-import {
-  AppealType,
-  ApplicantType,
-  ApplicationRepeatType,
-  SubmissionForm,
-} from '../../common/enums/appeal-classification.enum';
+import { ApplicationRepeatType } from '../../common/enums/appeal-classification.enum';
 import { ApplicationDamageType } from '../../common/enums/damage-type.enum';
 import { Role } from '../../common/enums/role.enum';
 import type { PaginatedResult } from '../../common/interfaces/pagination.interface';
@@ -479,9 +474,6 @@ export class ApplicationsService {
       const application = txAppRepo.create({
         ...applicationData,
         ...resolved,
-        appeal_type: dto.appeal_type || AppealType.APPEAL,
-        submission_form: dto.submission_form || SubmissionForm.WRITTEN,
-        applicant_type: dto.applicant_type || ApplicantType.INDIVIDUAL,
         ...chainResolved,
         repeat_reason: dto.repeat_reason?.trim() || null,
         is_review_terminated: Boolean(dto.is_review_terminated),
@@ -574,8 +566,6 @@ export class ApplicationsService {
           relations_filter?: string;
           sla_filter?: string;
           repeat_type?: string;
-          appeal_type?: string;
-          submission_form?: string;
           awareness_status_id?: string;
           external_system_id?: string;
           external_system_status?: string;
@@ -610,8 +600,6 @@ export class ApplicationsService {
     let relations_filter: string | undefined;
     let sla_filter: string | undefined;
     let repeat_type: string | undefined;
-    let appeal_type: string | undefined;
-    let submission_form: string | undefined;
     let awareness_status_id: string | undefined;
     let external_system_id: string | undefined;
     let external_system_status: string | undefined;
@@ -642,8 +630,6 @@ export class ApplicationsService {
       relations_filter = pageOrParams.relations_filter;
       sla_filter = pageOrParams.sla_filter;
       repeat_type = pageOrParams.repeat_type;
-      appeal_type = pageOrParams.appeal_type;
-      submission_form = pageOrParams.submission_form;
       awareness_status_id = pageOrParams.awareness_status_id;
       external_system_id = pageOrParams.external_system_id;
       external_system_status = pageOrParams.external_system_status;
@@ -932,16 +918,6 @@ export class ApplicationsService {
         '(app.awareness_status_id IS NULL OR NOT EXISTS (SELECT 1 FROM awareness_statuses aws WHERE aws.id = app.awareness_status_id AND aws.is_informed = true))',
       );
     }
-    if (appeal_type && appeal_type.trim()) {
-      qb.andWhere('app.appeal_type = :appeal_type', {
-        appeal_type: appeal_type.trim().toUpperCase(),
-      });
-    }
-    if (submission_form && submission_form.trim()) {
-      qb.andWhere('app.submission_form = :submission_form', {
-        submission_form: submission_form.trim().toUpperCase(),
-      });
-    }
     if (awareness_status_id && isUUID(awareness_status_id.trim())) {
       qb.andWhere('app.awareness_status_id = :awareness_status_id', {
         awareness_status_id: awareness_status_id.trim(),
@@ -1155,8 +1131,6 @@ export class ApplicationsService {
       max_amount?: string | number;
       relations_filter?: string;
       repeat_type?: string;
-      appeal_type?: string;
-      submission_form?: string;
       awareness_status_id?: string;
       external_system_id?: string;
       external_system_status?: string;
@@ -1522,9 +1496,6 @@ export class ApplicationsService {
         id: a.id,
         application_number: a.application_number,
         date: a.date || a.created_at,
-        appeal_type: a.appeal_type,
-        submission_form: a.submission_form,
-        applicant_type: a.applicant_type,
         repeat_type: a.repeat_type,
         repeat_sequence: a.repeat_sequence,
         repeat_reason: a.repeat_reason,
@@ -1583,7 +1554,6 @@ export class ApplicationsService {
       id: a.id,
       application_number: a.application_number,
       date: a.date || a.created_at,
-      appeal_type: a.appeal_type,
       repeat_type: a.repeat_type,
       repeat_sequence: a.repeat_sequence,
       root_application_id: a.root_application_id,

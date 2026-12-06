@@ -10,12 +10,7 @@ import {
 } from 'typeorm';
 
 import { BaseEntity } from '../../common/database/base.entity';
-import {
-  AppealType,
-  ApplicantType,
-  ApplicationRepeatType,
-  SubmissionForm,
-} from '../../common/enums/appeal-classification.enum';
+import { ApplicationRepeatType } from '../../common/enums/appeal-classification.enum';
 import type { CriminalCase } from '../criminal-cases/entities/criminal-case.entity';
 import { User } from '../users/user.entity';
 import { ApplicationStatusHistory } from './application-status-history.entity';
@@ -54,7 +49,6 @@ export interface SuspectTreeNode {
 @Index('IDX_applications_transfer_id', ['transfer_id'])
 @Index('IDX_applications_created_by_id', ['created_by_id'])
 @Index('IDX_applications_deadline_at', ['deadline_at'])
-@Index('IDX_applications_appeal_type', ['appeal_type'])
 @Index('IDX_applications_repeat_type', ['repeat_type'])
 @Index('IDX_applications_parent_application_id', ['parent_application_id'])
 @Index('IDX_applications_root_application_id', ['root_application_id'])
@@ -150,32 +144,8 @@ export class Application extends BaseEntity {
   closed_at: Date | null;
 
   // ==========================================================================
-  // MUROJAAT TASNIFI VA TAKRORIY / DUBLIKAT / QO'SHIMCHA ZANJIRI (O'RQ-445)
+  // TAKRORIY / DUBLIKAT / QO'SHIMCHA ZANJIRI (O'RQ-445)
   // ==========================================================================
-  @Column({
-    name: 'appeal_type',
-    type: 'varchar',
-    length: 30,
-    default: AppealType.APPEAL,
-  })
-  appeal_type: AppealType;
-
-  @Column({
-    name: 'submission_form',
-    type: 'varchar',
-    length: 30,
-    default: SubmissionForm.WRITTEN,
-  })
-  submission_form: SubmissionForm;
-
-  @Column({
-    name: 'applicant_type',
-    type: 'varchar',
-    length: 30,
-    default: ApplicantType.INDIVIDUAL,
-  })
-  applicant_type: ApplicantType;
-
   @Column({
     name: 'repeat_type',
     type: 'varchar',

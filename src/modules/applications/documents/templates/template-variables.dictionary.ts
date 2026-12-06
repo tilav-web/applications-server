@@ -228,20 +228,6 @@ const APPLICATION_CATEGORY: TemplateCategoryConfig = {
       sampleValue: 'JPK 83-modda 2-qismi',
     },
     {
-      tag: '{{application.appeal_type}}',
-      rawKey: 'application.appeal_type',
-      label: 'Murojaat turi (appeal_type)',
-      modelName: 'Application',
-      sampleValue: 'Ariza',
-    },
-    {
-      tag: '{{application.submission_form}}',
-      rawKey: 'application.submission_form',
-      label: 'Murojaat shakli (submission_form)',
-      modelName: 'Application',
-      sampleValue: 'Elektron',
-    },
-    {
       tag: '{{application.repeat_type}}',
       rawKey: 'application.repeat_type',
       label: 'Takroriylik darajasi (repeat_type)',

@@ -6,14 +6,8 @@ import * as ExcelJS from 'exceljs';
 import { type EntityManager, In, Repository } from 'typeorm';
 
 import {
-  APPEAL_TYPE_LABELS,
-  AppealType,
-  APPLICANT_TYPE_LABELS,
-  ApplicantType,
   ApplicationRepeatType,
   REPEAT_TYPE_LABELS,
-  SUBMISSION_FORM_LABELS,
-  SubmissionForm,
 } from '../../../common/enums/appeal-classification.enum';
 import { CustomFieldType } from '../../../common/enums/custom-field-type.enum';
 import {
@@ -157,9 +151,6 @@ interface ParsedApplicationRow {
   districtName: string | null;
   sourceId: string | null;
   departmentServiceId: string | null;
-  appealType: AppealType;
-  submissionForm: SubmissionForm;
-  applicantType: ApplicantType;
   repeatType: ApplicationRepeatType;
   parentApplicationNumber: string | null;
   parentApplicationId: string | null;
@@ -255,9 +246,6 @@ interface ReferenceCatalog {
   suspectFieldsByKey: Map<string, SuspectFieldConfig>;
 }
 
-const APPEAL_TYPE_LOOKUP = buildEnumLookup<AppealType>(APPEAL_TYPE_LABELS);
-const SUBMISSION_FORM_LOOKUP = buildEnumLookup<SubmissionForm>(SUBMISSION_FORM_LABELS);
-const APPLICANT_TYPE_LOOKUP = buildEnumLookup<ApplicantType>(APPLICANT_TYPE_LABELS);
 const REPEAT_TYPE_LOOKUP = buildEnumLookup<ApplicationRepeatType>(REPEAT_TYPE_LABELS);
 const DAMAGE_TYPE_LOOKUP = buildEnumLookup<ApplicationDamageType>(APPLICATION_DAMAGE_TYPE_LABELS);
 const GENDER_LOOKUP = new Map<string, 'male' | 'female'>([
@@ -1097,55 +1085,7 @@ export class ApplicationsImportService {
         }
       }
 
-      // O'RQ-445 Enumlari
-      const appealTypeText = this.extractText(getCellVal('appeal_type'));
-      let appealType = AppealType.APPEAL;
-      if (appealTypeText) {
-        const found = APPEAL_TYPE_LOOKUP.get(normalizeLookupKey(appealTypeText));
-        if (!found) {
-          this.addCellError(
-            cellErrors,
-            errors,
-            'appeal_type',
-            `«${appealTypeText}» murojaat turi noto'g'ri (Ariza, Shikoyat, Taklif)`,
-          );
-        } else {
-          appealType = found;
-        }
-      }
-
-      const submissionFormText = this.extractText(getCellVal('submission_form'));
-      let submissionForm = SubmissionForm.WRITTEN;
-      if (submissionFormText) {
-        const found = SUBMISSION_FORM_LOOKUP.get(normalizeLookupKey(submissionFormText));
-        if (!found) {
-          this.addCellError(
-            cellErrors,
-            errors,
-            'submission_form',
-            `«${submissionFormText}» murojaat shakli noto'g'ri (Yozma, Og'zaki, Elektron)`,
-          );
-        } else {
-          submissionForm = found;
-        }
-      }
-
-      const applicantTypeText = this.extractText(getCellVal('applicant_type'));
-      let applicantType = ApplicantType.INDIVIDUAL;
-      if (applicantTypeText) {
-        const found = APPLICANT_TYPE_LOOKUP.get(normalizeLookupKey(applicantTypeText));
-        if (!found) {
-          this.addCellError(
-            cellErrors,
-            errors,
-            'applicant_type',
-            `«${applicantTypeText}» murojaatchi turi noto'g'ri`,
-          );
-        } else {
-          applicantType = found;
-        }
-      }
-
+      // O'RQ-445 Takroriylik darajasi
       const repeatTypeText = this.extractText(getCellVal('repeat_type'));
       let repeatType = ApplicationRepeatType.PRIMARY;
       if (repeatTypeText) {
@@ -1759,9 +1699,6 @@ export class ApplicationsImportService {
         districtName,
         sourceId,
         departmentServiceId,
-        appealType,
-        submissionForm,
-        applicantType,
         repeatType,
         parentApplicationNumber,
         parentApplicationId: null,
@@ -3331,9 +3268,6 @@ export class ApplicationsImportService {
             district_id: row.districtId,
             source_id: row.sourceId,
             department_service_id: row.departmentServiceId,
-            appeal_type: row.appealType,
-            submission_form: row.submissionForm,
-            applicant_type: row.applicantType,
             ...chainResolved,
             repeat_reason: row.repeatReason,
             crime_id: row.crimeId,

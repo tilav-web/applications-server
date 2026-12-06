@@ -1,10 +1,6 @@
 import type { Repository } from 'typeorm';
 
-import {
-  AppealType,
-  ApplicationRepeatType,
-  SubmissionForm,
-} from '../../common/enums/appeal-classification.enum';
+import { ApplicationRepeatType } from '../../common/enums/appeal-classification.enum';
 import { ApplicationStatus } from '../../common/enums/application-status.enum';
 import { Role } from '../../common/enums/role.enum';
 import type { JwtAccessPayload } from '../../common/types/jwt-payload.interface';
@@ -182,8 +178,6 @@ describe('ApplicationsStatisticsService', () => {
             category: ApplicationStatusCategory.CLOSED,
           } as never,
           repeat_type: ApplicationRepeatType.PRIMARY,
-          appeal_type: AppealType.APPEAL,
-          submission_form: SubmissionForm.ELECTRONIC,
           date: today,
           created_at: today,
           district: { id: 'd1', name: 'Qarshi sh.', region_id: 'r1' } as never,
@@ -202,8 +196,6 @@ describe('ApplicationsStatisticsService', () => {
           status: ApplicationStatus.YANGI,
           application_status: { code: 'YANGI', category: ApplicationStatusCategory.OPEN } as never,
           repeat_type: ApplicationRepeatType.DUPLICATE,
-          appeal_type: AppealType.COMPLAINT,
-          submission_form: SubmissionForm.WRITTEN,
           date: today,
           created_at: today,
           district: { id: 'd1', name: 'Qarshi sh.', region_id: 'r1' } as never,
