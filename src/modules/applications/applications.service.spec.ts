@@ -786,6 +786,51 @@ describe('ApplicationsService', () => {
     });
   });
 
+  describe('exportToExcel', () => {
+    it('hydrates citizen occupation, workplace, and suspect_tree relations for full Excel export', async () => {
+      const res = { setHeader: jest.fn(), end: jest.fn() } as unknown as Response;
+      const listItem = {
+        id: UUID_1,
+        citizen: { id: 'c1', full_name: 'Ali Valiyev' },
+      };
+      const hydratedItem = {
+        id: UUID_1,
+        workplace: { id: 'wp-1', name: '1-son maktab' },
+        suspect_tree: [{ label: 'Telefon', value: '998901112233' }],
+        citizen: {
+          id: 'c1',
+          full_name: 'Ali Valiyev',
+          occupation_category: { id: 'oc-1', name: "Ta'lim sohasi" },
+          occupation: { id: 'occ-1', name: "O'qituvchi" },
+          workplace: { id: 'wp-1', name: '1-son maktab' },
+        },
+      };
+
+      const qb = createMockQb({
+        getManyAndCount: jest.fn().mockResolvedValue([[{ id: UUID_1 }], 1]),
+      });
+      applicationRepo.createQueryBuilder.mockReturnValue(qb);
+      applicationRepo.find.mockResolvedValueOnce([listItem]).mockResolvedValueOnce([hydratedItem]);
+
+      await service.exportToExcel({}, res, ADMIN_USER);
+
+      const findCalls = applicationRepo.find.mock.calls as Array<
+        [{ relations?: { workplace?: boolean; citizen?: Record<string, boolean> } }]
+      >;
+      const lastFindArg = findCalls.at(-1)?.[0];
+      expect(lastFindArg?.relations?.workplace).toBe(true);
+      expect(lastFindArg?.relations?.citizen).toMatchObject({
+        occupation_category: true,
+        occupation: true,
+        workplace: true,
+      });
+      expect(excelService.generateWorkbook).toHaveBeenCalledWith(
+        [expect.objectContaining({ id: UUID_1, suspect_tree: hydratedItem.suspect_tree })],
+        expect.any(Map),
+      );
+    });
+  });
+
   describe('updateRowColor & bulkUpdateRowColor', () => {
     it('rejects invalid color, clears actor fields on null color, and broadcasts realtime update', async () => {
       await expect(service.updateRowColor(UUID_1, 'neon-pink', ADMIN_USER)).rejects.toThrow(

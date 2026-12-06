@@ -414,5 +414,80 @@ describe('ApplicationsReportsService', () => {
       expect(servicesFiltered.total.total.daily).toBe(1);
       expect(servicesFiltered.total.total.period).toBe(1);
     });
+
+    it('adds Касб_тоифалари sheet to operational matrix, department services, and registry exports and includes occupation columns in registry', async () => {
+      const targetDay = new Date('2026-11-28T10:00:00.000Z');
+      const apps: Partial<Application>[] = [
+        {
+          id: 'app-occ-1',
+          date: targetDay,
+          created_at: targetDay,
+          district_id: 'd-qarshi',
+          district: { id: 'd-qarshi', name: 'Qarshi sh.' } as never,
+          work_position: 'Bosh hisobchi',
+          workplace: { name: '=HYPERLINK("bad")' } as never,
+          citizen: {
+            full_name: 'Karim Olimov',
+            occupation_category: { name: 'Bank-moliya sohasi' },
+            occupation: { name: 'Hisobchi' },
+          } as never,
+          transfer: { id: 'tr-occ-1', amount: 1_200_000, currency: 'UZS' } as never,
+        },
+        {
+          id: 'app-occ-2',
+          date: new Date('2026-11-10T10:00:00.000Z'),
+          created_at: new Date('2026-11-10T10:00:00.000Z'),
+          district_id: 'd-koson',
+          district: { id: 'd-koson', name: 'Koson t.' } as never,
+          citizen: {
+            full_name: 'Nodira Saidova',
+          } as never,
+          transfer: { id: 'tr-occ-2', amount: 300_000, currency: 'UZS' } as never,
+        },
+      ];
+
+      applicationRepo.createQueryBuilder.mockImplementation(() =>
+        createMockQb({
+          getMany: jest.fn().mockResolvedValue(apps),
+          getManyAndCount: jest.fn().mockResolvedValue([apps, apps.length]),
+        }),
+      );
+
+      const matrixWb = await service.exportOperationalMatrixExcel(
+        { date: '2026-11-28' },
+        ADMIN_USER,
+      );
+      const matrixOccSheet = matrixWb.getWorksheet('Касб_тоифалари')!;
+      expect(matrixOccSheet).toBeDefined();
+      expect(matrixOccSheet.getCell('B5').value).toBe('Bank-moliya sohasi');
+      expect(matrixOccSheet.getCell('C5').value).toBe(1); // daily count
+      expect(matrixOccSheet.getCell('G5').value).toBe(1_200_000); // loss
+      expect(matrixOccSheet.getCell('I5').value).toBe('\'=HYPERLINK("bad") (1)');
+      expect(matrixOccSheet.getCell('B6').value).toBe('Кўрсатилмаган');
+
+      const deptWb = await service.exportDepartmentServicesExcel(
+        { date: '2026-11-28' },
+        ADMIN_USER,
+      );
+      const deptOccSheet = deptWb.getWorksheet('Касб_тоифалари')!;
+      expect(deptOccSheet).toBeDefined();
+      expect(deptOccSheet.getCell('B5').value).toBe('Bank-moliya sohasi');
+      expect(deptOccSheet.getCell('D5').value).toBe(1); // total period count
+
+      const regWb = await service.exportRegistryExcel({}, ADMIN_USER);
+      const regSheet = regWb.getWorksheet('Мурожаатлар_реестри')!;
+      expect(regSheet.getCell(1, 19).value).toBe('Касб\nтоифаси');
+      expect(regSheet.getCell(1, 20).value).toBe('Касб\nтури');
+      expect(regSheet.getCell(1, 21).value).toBe('Иш жойи /\nташкилот');
+      expect(regSheet.getCell(1, 22).value).toBe('Лавозими');
+      expect(regSheet.getRow(3).getCell(19).value).toBe('Bank-moliya sohasi');
+      expect(regSheet.getRow(3).getCell(20).value).toBe('Hisobchi');
+      expect(regSheet.getRow(3).getCell(21).value).toBe('\'=HYPERLINK("bad")');
+      expect(regSheet.getRow(3).getCell(22).value).toBe('Bosh hisobchi');
+
+      const regOccSheet = regWb.getWorksheet('Касб_тоифалари')!;
+      expect(regOccSheet).toBeDefined();
+      expect(regOccSheet.getCell('B5').value).toBe('Bank-moliya sohasi');
+    });
   });
 });

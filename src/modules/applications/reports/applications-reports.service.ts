@@ -21,6 +21,7 @@ import { Application } from '../application.entity';
 import { shouldIncludeInDamageTotal } from '../application-chain.util';
 import { Crime } from '../crimes/crime.entity';
 import { District } from '../districts/district.entity';
+import { OccupationCategory } from '../occupations/occupation-category.entity';
 import { Transfer } from '../transfers/transfer.entity';
 import {
   DepartmentServicesQueryDto,
@@ -144,7 +145,23 @@ export interface RegistryReportItem {
   phone_number: string;
   birth_date: string;
   awareness_status: string;
+  occupation_category: string;
+  occupation: string;
+  workplace: string;
+  work_position: string;
 }
+
+interface OccupationAnalysisInput {
+  dateMs?: number;
+  districtName: string;
+  occupationCategory: string;
+  occupation: string;
+  workplace: string;
+  lossAmount: number;
+}
+
+const UNSPECIFIED_OCCUPATION_CATEGORY = 'Кўрсатилмаган';
+const UNSPECIFIED_DISTRICT_NAME = "Hududi ko'rsatilmagan";
 
 @Injectable()
 export class ApplicationsReportsService {
@@ -245,6 +262,399 @@ export class ApplicationsReportsService {
     return true;
   }
 
+  private resolveDistrictDisplayName(rawName?: string | null): string {
+    const trimmed = rawName?.trim();
+    if (!trimmed) return UNSPECIFIED_DISTRICT_NAME;
+    const matched = QASHQADARYO_ORDERED_DISTRICTS.find(
+      (d) =>
+        d.toLowerCase() === trimmed.toLowerCase() ||
+        d.toLowerCase().includes(trimmed.toLowerCase()),
+    );
+    return matched || trimmed;
+  }
+
+  private async loadActiveOccupationCategoryNames(): Promise<string[]> {
+    try {
+      const repo = this.applicationRepo.manager?.getRepository(OccupationCategory);
+      if (!repo) return [];
+      const cats = await repo.find({
+        where: { is_active: true },
+        order: { sort_order: 'ASC', name: 'ASC' },
+      });
+      return cats.map((c) => c.name?.trim()).filter((n): n is string => Boolean(n));
+    } catch {
+      return [];
+    }
+  }
+
+  private formatTopCounts(counts: Map<string, number>, limit = 3): string {
+    if (counts.size === 0) return '—';
+    return Array.from(counts.entries())
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+      .slice(0, limit)
+      .map(([name, cnt]) => `${name} (${cnt})`)
+      .join(', ');
+  }
+
+  private mapApplicationsToOccupationInputs(
+    applications: Application[],
+  ): OccupationAnalysisInput[] {
+    return applications.map((app) => {
+      const appDate = new Date(app.date || app.created_at);
+      return {
+        dateMs: Number.isNaN(appDate.getTime()) ? undefined : appDate.getTime(),
+        districtName: this.resolveDistrictDisplayName(app.district?.name),
+        occupationCategory:
+          app.citizen?.occupation_category?.name?.trim() || UNSPECIFIED_OCCUPATION_CATEGORY,
+        occupation: app.citizen?.occupation?.name?.trim() || '',
+        workplace: (app.workplace?.name || app.citizen?.workplace?.name || '').trim(),
+        lossAmount: this.computeApplicationLossUzs(app),
+      };
+    });
+  }
+
+  private async appendOccupationCategoriesSheet(
+    workbook: ExcelJS.Workbook,
+    params: {
+      title: string;
+      inputs: OccupationAnalysisInput[];
+      totalLabel: string;
+      dailyRange?: { startMs: number; endMs: number };
+      secondaryRange?: { label: string; startMs: number; endMs: number };
+      districtFilterName?: string | null;
+    },
+  ): Promise<void> {
+    const sheet = workbook.addWorksheet('Касб_тоифалари', {
+      views: [{ state: 'frozen', xSplit: 2, ySplit: 4 }],
+    });
+
+    const catalogNames = await this.loadActiveOccupationCategoryNames();
+    const seenCategories = new Set<string>(catalogNames);
+    for (const item of params.inputs) {
+      seenCategories.add(item.occupationCategory || UNSPECIFIED_OCCUPATION_CATEGORY);
+    }
+
+    const orderedCategories = Array.from(seenCategories).sort((a, b) => {
+      if (a === UNSPECIFIED_OCCUPATION_CATEGORY) return 1;
+      if (b === UNSPECIFIED_OCCUPATION_CATEGORY) return -1;
+      const idxA = catalogNames.indexOf(a);
+      const idxB = catalogNames.indexOf(b);
+      if (idxA !== -1 && idxB !== -1) return idxA - idxB;
+      if (idxA !== -1) return -1;
+      if (idxB !== -1) return 1;
+      return a.localeCompare(b);
+    });
+
+    if (orderedCategories.length === 0) {
+      orderedCategories.push(UNSPECIFIED_OCCUPATION_CATEGORY);
+    }
+
+    interface CatBucket {
+      daily: number;
+      secondary: number;
+      total: number;
+      loss: number;
+      occupations: Map<string, number>;
+      workplaces: Map<string, number>;
+    }
+
+    const buckets = new Map<string, CatBucket>();
+    for (const cat of orderedCategories) {
+      buckets.set(cat, {
+        daily: 0,
+        secondary: 0,
+        total: 0,
+        loss: 0,
+        occupations: new Map(),
+        workplaces: new Map(),
+      });
+    }
+
+    const matrixCounts = new Map<string, Map<string, number>>();
+    for (const dist of QASHQADARYO_ORDERED_DISTRICTS) {
+      matrixCounts.set(dist, new Map());
+    }
+
+    let grandTotalCount = 0;
+    for (const item of params.inputs) {
+      const cat = item.occupationCategory || UNSPECIFIED_OCCUPATION_CATEGORY;
+      const bucket = buckets.get(cat)!;
+      bucket.total += 1;
+      bucket.loss += item.lossAmount;
+      grandTotalCount += 1;
+
+      if (
+        params.dailyRange &&
+        item.dateMs !== undefined &&
+        item.dateMs >= params.dailyRange.startMs &&
+        item.dateMs <= params.dailyRange.endMs
+      ) {
+        bucket.daily += 1;
+      }
+      if (
+        params.secondaryRange &&
+        item.dateMs !== undefined &&
+        item.dateMs >= params.secondaryRange.startMs &&
+        item.dateMs <= params.secondaryRange.endMs
+      ) {
+        bucket.secondary += 1;
+      }
+      if (item.occupation) {
+        bucket.occupations.set(item.occupation, (bucket.occupations.get(item.occupation) || 0) + 1);
+      }
+      if (item.workplace) {
+        bucket.workplaces.set(item.workplace, (bucket.workplaces.get(item.workplace) || 0) + 1);
+      }
+
+      const dist = item.districtName || UNSPECIFIED_DISTRICT_NAME;
+      if (!matrixCounts.has(dist)) {
+        matrixCounts.set(dist, new Map());
+      }
+      const distMap = matrixCounts.get(dist)!;
+      distMap.set(cat, (distMap.get(cat) || 0) + 1);
+    }
+
+    const hasDaily = Boolean(params.dailyRange);
+    const hasSecondary = Boolean(params.secondaryRange);
+
+    const summaryHeaders: Array<{ text: string; width: number }> = [
+      { text: '№', width: 6 },
+      { text: 'Касб тоифаси', width: 30 },
+    ];
+    if (hasDaily) summaryHeaders.push({ text: '1 кунда', width: 13 });
+    if (hasSecondary && params.secondaryRange) {
+      summaryHeaders.push({ text: params.secondaryRange.label, width: 14 });
+    }
+    summaryHeaders.push(
+      { text: params.totalLabel, width: 16 },
+      { text: 'Улуш (%)', width: 12 },
+      { text: 'Моддий зарар (сўм)', width: 22 },
+      { text: 'Асосий касб турлари (Топ 3)', width: 38 },
+      { text: 'Асосий иш жойлари / ташкилотлар (Топ 3)', width: 38 },
+    );
+
+    sheet.mergeCells(`A1:${sheet.getColumn(summaryHeaders.length).letter}1`);
+    const titleCell = sheet.getCell('A1');
+    titleCell.value = sanitizeExcelValue(params.title);
+    titleCell.font = { name: 'Calibri', size: 13, bold: true, color: { argb: 'FF0F172A' } };
+    titleCell.alignment = { horizontal: 'center', vertical: 'middle' };
+    sheet.getRow(1).height = 28;
+
+    sheet.mergeCells(`A3:${sheet.getColumn(summaryHeaders.length).letter}3`);
+    const subTitle1 = sheet.getCell('A3');
+    subTitle1.value = '1. КАСБ ТОИФАЛАРИ КЕСИМИДА УМУМИЙ ТАҲЛИЛ';
+    subTitle1.font = { name: 'Calibri', size: 11, bold: true, color: { argb: 'FF1E3A5F' } };
+    subTitle1.alignment = { horizontal: 'left', vertical: 'middle' };
+    sheet.getRow(3).height = 22;
+
+    const headerRow = sheet.getRow(4);
+    headerRow.height = 28;
+    summaryHeaders.forEach((h, idx) => {
+      const col = idx + 1;
+      const cell = headerRow.getCell(col);
+      cell.value = h.text;
+      cell.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF0F172A' } };
+      cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEF3C7' } };
+      cell.border = {
+        top: { style: 'thin', color: { argb: 'FF94A3B8' } },
+        left: { style: 'thin', color: { argb: 'FF94A3B8' } },
+        bottom: { style: 'thin', color: { argb: 'FF94A3B8' } },
+        right: { style: 'thin', color: { argb: 'FF94A3B8' } },
+      };
+      sheet.getColumn(col).width = Math.max(sheet.getColumn(col).width || 0, h.width);
+    });
+
+    const firstSummaryRow = 5;
+    let curRow = firstSummaryRow;
+    const totalColOffset = 2 + (hasDaily ? 1 : 0) + (hasSecondary ? 1 : 0) + 1;
+    const shareColIdx = totalColOffset + 1;
+    const lossColIdx = totalColOffset + 2;
+
+    orderedCategories.forEach((catName, idx) => {
+      const b = buckets.get(catName)!;
+      const sharePct =
+        grandTotalCount > 0 ? Number(((b.total / grandTotalCount) * 100).toFixed(1)) : 0;
+      const rowVals: Array<string | number> = [idx + 1, sanitizeExcelValue(catName)];
+      if (hasDaily) rowVals.push(b.daily);
+      if (hasSecondary) rowVals.push(b.secondary);
+      rowVals.push(
+        b.total,
+        sharePct,
+        b.loss,
+        sanitizeExcelValue(this.formatTopCounts(b.occupations)),
+        sanitizeExcelValue(this.formatTopCounts(b.workplaces)),
+      );
+
+      const xlRow = sheet.getRow(curRow);
+      xlRow.values = rowVals;
+      xlRow.height = 22;
+      xlRow.eachCell((cell, colNum) => {
+        cell.font = { name: 'Calibri', size: 10, bold: colNum === 2 };
+        cell.alignment = {
+          vertical: 'middle',
+          horizontal:
+            colNum === 2 || colNum > lossColIdx
+              ? 'left'
+              : colNum === lossColIdx
+                ? 'right'
+                : 'center',
+          wrapText: colNum > lossColIdx,
+        };
+        if (colNum === shareColIdx) cell.numFmt = '0.0';
+        if (colNum === lossColIdx) cell.numFmt = '#,##0 "UZS"';
+        cell.border = {
+          top: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+          left: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+          bottom: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+          right: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+        };
+      });
+      curRow++;
+    });
+
+    const lastSummaryRow = curRow - 1;
+    const summaryTotalRow = sheet.getRow(curRow);
+    const summaryTotalVals: Array<string | number | { formula: string }> = ['', 'ЖАМИ'];
+    for (let c = 3; c <= summaryHeaders.length; c++) {
+      if (c === shareColIdx) {
+        summaryTotalVals.push(grandTotalCount > 0 ? 100 : 0);
+      } else if (c <= lossColIdx) {
+        const colLetter = sheet.getColumn(c).letter;
+        summaryTotalVals.push({
+          formula: `SUM(${colLetter}${firstSummaryRow}:${colLetter}${lastSummaryRow})`,
+        });
+      } else {
+        summaryTotalVals.push('');
+      }
+    }
+    summaryTotalRow.values = summaryTotalVals;
+    summaryTotalRow.height = 24;
+    summaryTotalRow.eachCell((cell, colNum) => {
+      cell.font = { name: 'Calibri', size: 10, bold: true };
+      cell.alignment = {
+        vertical: 'middle',
+        horizontal: colNum === 2 ? 'left' : colNum === lossColIdx ? 'right' : 'center',
+      };
+      if (colNum === shareColIdx) cell.numFmt = '0.0';
+      if (colNum === lossColIdx) cell.numFmt = '#,##0 "UZS"';
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFEDD5' } };
+      cell.border = {
+        top: { style: 'medium', color: { argb: 'FF475569' } },
+        bottom: { style: 'double', color: { argb: 'FF475569' } },
+        left: { style: 'thin', color: { argb: 'FF94A3B8' } },
+        right: { style: 'thin', color: { argb: 'FF94A3B8' } },
+      };
+    });
+
+    // 2. Hududlar x Kasb toifalari matritsasi
+    const matrixStartRow = curRow + 2;
+    const matrixColsCount = orderedCategories.length + 3;
+    const matrixEndColLetter = sheet.getColumn(matrixColsCount).letter;
+
+    sheet.mergeCells(`A${matrixStartRow}:${matrixEndColLetter}${matrixStartRow}`);
+    const subTitle2 = sheet.getCell(`A${matrixStartRow}`);
+    subTitle2.value = '2. ҲУДУДЛАР ВА КАСБ ТОИФАЛАРИ КЕСИМИДА ТАҚСИМОТ';
+    subTitle2.font = { name: 'Calibri', size: 11, bold: true, color: { argb: 'FF1E3A5F' } };
+    subTitle2.alignment = { horizontal: 'left', vertical: 'middle' };
+    sheet.getRow(matrixStartRow).height = 22;
+
+    const mHeaderRowNum = matrixStartRow + 1;
+    const mHeaderRow = sheet.getRow(mHeaderRowNum);
+    mHeaderRow.height = 30;
+    const mHeaders = [
+      '№',
+      'Шаҳар / туман',
+      ...orderedCategories.map((c) => sanitizeExcelValue(c)),
+      'ЖАМИ',
+    ];
+    mHeaders.forEach((txt, idx) => {
+      const col = idx + 1;
+      const cell = mHeaderRow.getCell(col);
+      cell.value = txt;
+      cell.font = { name: 'Calibri', size: 9, bold: true };
+      cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE0F2FE' } };
+      cell.border = {
+        top: { style: 'thin', color: { argb: 'FF94A3B8' } },
+        left: { style: 'thin', color: { argb: 'FF94A3B8' } },
+        bottom: { style: 'thin', color: { argb: 'FF94A3B8' } },
+        right: { style: 'thin', color: { argb: 'FF94A3B8' } },
+      };
+      if (col >= 3 && (sheet.getColumn(col).width || 0) < 15) {
+        sheet.getColumn(col).width = 16;
+      }
+    });
+
+    const filteredDistrictNames = Array.from(matrixCounts.keys()).filter((d) => {
+      if (!params.districtFilterName) return true;
+      return d === params.districtFilterName;
+    });
+
+    const firstMatrixDataRow = mHeaderRowNum + 1;
+    let mCurRow = firstMatrixDataRow;
+    const lastCatColLetter = sheet.getColumn(orderedCategories.length + 2).letter;
+
+    filteredDistrictNames.forEach((distName, idx) => {
+      const distMap = matrixCounts.get(distName)!;
+      const rowVals: Array<string | number | { formula: string }> = [
+        idx + 1,
+        sanitizeExcelValue(distName),
+        ...orderedCategories.map((cat) => distMap.get(cat) || 0),
+        { formula: `SUM(C${mCurRow}:${lastCatColLetter}${mCurRow})` },
+      ];
+      const xlRow = sheet.getRow(mCurRow);
+      xlRow.values = rowVals;
+      xlRow.height = 20;
+      xlRow.eachCell((cell, colNum) => {
+        cell.font = {
+          name: 'Calibri',
+          size: 10,
+          bold: colNum === 2 || colNum === matrixColsCount,
+        };
+        cell.alignment = {
+          vertical: 'middle',
+          horizontal: colNum === 2 ? 'left' : 'center',
+        };
+        cell.border = {
+          top: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+          left: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+          bottom: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+          right: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+        };
+      });
+      mCurRow++;
+    });
+
+    if (mCurRow > firstMatrixDataRow) {
+      const lastMatrixDataRow = mCurRow - 1;
+      const mTotalRow = sheet.getRow(mCurRow);
+      const mTotalVals: Array<string | number | { formula: string }> = ['', 'ЖАМИ'];
+      for (let c = 3; c <= matrixColsCount; c++) {
+        const colLetter = sheet.getColumn(c).letter;
+        mTotalVals.push({
+          formula: `SUM(${colLetter}${firstMatrixDataRow}:${colLetter}${lastMatrixDataRow})`,
+        });
+      }
+      mTotalRow.values = mTotalVals;
+      mTotalRow.height = 24;
+      mTotalRow.eachCell((cell, colNum) => {
+        cell.font = { name: 'Calibri', size: 10, bold: true };
+        cell.alignment = { vertical: 'middle', horizontal: colNum === 2 ? 'left' : 'center' };
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFEDD5' } };
+        cell.border = {
+          top: { style: 'medium', color: { argb: 'FF475569' } },
+          bottom: { style: 'double', color: { argb: 'FF475569' } },
+          left: { style: 'thin', color: { argb: 'FF94A3B8' } },
+          right: { style: 'thin', color: { argb: 'FF94A3B8' } },
+        };
+      });
+    }
+
+    sheet.getColumn(1).width = 6;
+    sheet.getColumn(2).width = 30;
+  }
+
   // =========================================================================
   // 1. VILOYAT TEZKOR STATISTIK HISOBOTI (OPERATIONAL MATRIX)
   // =========================================================================
@@ -255,6 +665,26 @@ export class ApplicationsReportsService {
     date: string;
     rows: OperationalMatrixRow[];
     total: OperationalMatrixRow;
+  }> {
+    const res = await this.getOperationalMatrixInternal(dto, currentUser);
+    return {
+      date: res.date,
+      rows: res.rows,
+      total: res.total,
+    };
+  }
+
+  private async getOperationalMatrixInternal(
+    dto?: OperationalMatrixQueryDto,
+    currentUser?: JwtAccessPayload,
+  ): Promise<{
+    date: string;
+    rows: OperationalMatrixRow[];
+    total: OperationalMatrixRow;
+    filteredApps: Application[];
+    dayStart: Date;
+    dayEnd: Date;
+    monthStart: Date;
   }> {
     const allowedDistrictIds = await getAllowedDistrictIds(this.userRepo, currentUser);
     const parsedTarget = dto?.date ? new Date(dto.date) : new Date();
@@ -289,6 +719,10 @@ export class ApplicationsReportsService {
       .leftJoinAndSelect('app.district', 'district')
       .leftJoinAndSelect('app.crime', 'crime')
       .leftJoinAndSelect('app.citizen', 'citizen')
+      .leftJoinAndSelect('app.workplace', 'workplace')
+      .leftJoinAndSelect('citizen.occupation_category', 'occ_category')
+      .leftJoinAndSelect('citizen.occupation', 'occupation')
+      .leftJoinAndSelect('citizen.workplace', 'citizen_workplace')
       .leftJoinAndSelect('app.transfer', 'transfer')
       .leftJoinAndSelect('app.application_status', 'application_status')
       .leftJoinAndSelect('app.rejection_reason', 'rejection_reason')
@@ -380,8 +814,10 @@ export class ApplicationsReportsService {
     });
 
     // Arizalarni taqsimlaymiz
+    const filteredApps: Application[] = [];
     for (const app of applications) {
       if (!this.matchesReportFiltersInMemory(app, dto)) continue;
+      filteredApps.push(app);
       const appDate = new Date(app.date || app.created_at);
       const isDaily = appDate >= dayStart && appDate <= dayEnd;
       const isMonthly = appDate >= monthStart && appDate <= dayEnd;
@@ -682,6 +1118,10 @@ export class ApplicationsReportsService {
       date: targetDateStr,
       rows,
       total,
+      filteredApps,
+      dayStart,
+      dayEnd,
+      monthStart,
     };
   }
 
@@ -695,6 +1135,25 @@ export class ApplicationsReportsService {
     date: string;
     rows: DepartmentServicesRow[];
     total: DepartmentServicesRow;
+  }> {
+    const res = await this.getDepartmentServicesInternal(dto, currentUser);
+    return {
+      date: res.date,
+      rows: res.rows,
+      total: res.total,
+    };
+  }
+
+  private async getDepartmentServicesInternal(
+    dto?: DepartmentServicesQueryDto,
+    currentUser?: JwtAccessPayload,
+  ): Promise<{
+    date: string;
+    rows: DepartmentServicesRow[];
+    total: DepartmentServicesRow;
+    filteredApps: Application[];
+    dayStart: Date;
+    dayEnd: Date;
   }> {
     const allowedDistrictIds = await getAllowedDistrictIds(this.userRepo, currentUser);
     const parsedTarget = dto?.date ? new Date(dto.date) : new Date();
@@ -738,6 +1197,11 @@ export class ApplicationsReportsService {
       .createQueryBuilder('app')
       .leftJoinAndSelect('app.district', 'district')
       .leftJoinAndSelect('app.crime', 'crime')
+      .leftJoinAndSelect('app.citizen', 'citizen')
+      .leftJoinAndSelect('app.workplace', 'workplace')
+      .leftJoinAndSelect('citizen.occupation_category', 'occ_category')
+      .leftJoinAndSelect('citizen.occupation', 'occupation')
+      .leftJoinAndSelect('citizen.workplace', 'citizen_workplace')
       .leftJoinAndSelect('app.department_service', 'department_service')
       .leftJoinAndSelect('app.application_status', 'application_status')
       .leftJoinAndSelect('app.decision_type', 'decision_type')
@@ -794,8 +1258,10 @@ export class ApplicationsReportsService {
       });
     });
 
+    const filteredApps: Application[] = [];
     for (const app of applications) {
       if (!this.matchesReportFiltersInMemory(app, dto)) continue;
+      filteredApps.push(app);
       const appDate = new Date(app.date || app.created_at);
       const isDaily = appDate >= dayStart && appDate <= dayEnd;
 
@@ -978,6 +1444,9 @@ export class ApplicationsReportsService {
       date: targetDateStr,
       rows,
       total,
+      filteredApps,
+      dayStart,
+      dayEnd,
     };
   }
 
@@ -1003,6 +1472,10 @@ export class ApplicationsReportsService {
     const qb = this.applicationRepo
       .createQueryBuilder('app')
       .leftJoinAndSelect('app.citizen', 'citizen')
+      .leftJoinAndSelect('app.workplace', 'workplace')
+      .leftJoinAndSelect('citizen.occupation_category', 'occ_category')
+      .leftJoinAndSelect('citizen.occupation', 'occupation')
+      .leftJoinAndSelect('citizen.workplace', 'citizen_workplace')
       .leftJoinAndSelect('app.district', 'district')
       .leftJoinAndSelect('app.crime', 'crime')
       .leftJoinAndSelect('app.crime_method', 'crime_method')
@@ -1321,6 +1794,10 @@ export class ApplicationsReportsService {
           ? new Date(app.citizen.birth_date).toISOString().substring(0, 10)
           : '—',
         awareness_status: app.awareness_status?.name || '—',
+        occupation_category: app.citizen?.occupation_category?.name || '—',
+        occupation: app.citizen?.occupation?.name || '—',
+        workplace: app.workplace?.name || app.citizen?.workplace?.name || '—',
+        work_position: app.work_position || app.citizen?.work_position || '—',
       };
     });
 
@@ -1340,7 +1817,7 @@ export class ApplicationsReportsService {
     dto?: OperationalMatrixQueryDto,
     currentUser?: JwtAccessPayload,
   ): Promise<ExcelJS.Workbook> {
-    const data = await this.getOperationalMatrix(dto, currentUser);
+    const data = await this.getOperationalMatrixInternal(dto, currentUser);
     const workbook = new ExcelJS.Workbook();
     workbook.creator = 'E-cyber';
     workbook.created = new Date();
@@ -1629,7 +2106,20 @@ export class ApplicationsReportsService {
       sheet.getColumn(c).width = 9;
     }
 
-    return Promise.resolve(workbook);
+    await this.appendOccupationCategoriesSheet(workbook, {
+      title: `${data.date} КУНИДАГИ МУРОЖААТЛАРНИНГ КАСБ ТОИФАЛАРИ КЕСИМИДАГИ ТАҲЛИЛИ`,
+      inputs: this.mapApplicationsToOccupationInputs(data.filteredApps),
+      dailyRange: { startMs: data.dayStart.getTime(), endMs: data.dayEnd.getTime() },
+      secondaryRange: {
+        label: 'Ой бошидан',
+        startMs: data.monthStart.getTime(),
+        endMs: data.dayEnd.getTime(),
+      },
+      totalLabel: 'Йил бошидан',
+      districtFilterName: dto?.districtId?.trim() ? data.rows[0]?.district_name || null : undefined,
+    });
+
+    return workbook;
   }
 
   // =========================================================================
@@ -1639,7 +2129,7 @@ export class ApplicationsReportsService {
     dto?: DepartmentServicesQueryDto,
     currentUser?: JwtAccessPayload,
   ): Promise<ExcelJS.Workbook> {
-    const data = await this.getDepartmentServices(dto, currentUser);
+    const data = await this.getDepartmentServicesInternal(dto, currentUser);
     const workbook = new ExcelJS.Workbook();
     workbook.creator = 'E-cyber';
     workbook.created = new Date();
@@ -1774,7 +2264,15 @@ export class ApplicationsReportsService {
       sheet.getColumn(c).width = 12;
     }
 
-    return Promise.resolve(workbook);
+    await this.appendOccupationCategoriesSheet(workbook, {
+      title: `СОҲАВИЙ ХИЗМАТЛАР ВА КАСБ ТОИФАЛАРИ ТАҲЛИЛИ (${data.date})`,
+      inputs: this.mapApplicationsToOccupationInputs(data.filteredApps),
+      dailyRange: { startMs: data.dayStart.getTime(), endMs: data.dayEnd.getTime() },
+      totalLabel: 'Давр давомида',
+      districtFilterName: dto?.districtId?.trim() ? data.rows[0]?.district_name || null : undefined,
+    });
+
+    return workbook;
   }
 
   // =========================================================================
@@ -1819,6 +2317,10 @@ export class ApplicationsReportsService {
       { text: 'Аризачининг\nтелефон рақами', width: 18, fill: 'FFBBF7D0' },
       { text: 'Туғилган куни,\nойи, йили', width: 15, fill: 'FFBBF7D0' },
       { text: 'Тарғибот\nҳолати', width: 34, fill: 'FFE0E7FF' },
+      { text: 'Касб\nтоифаси', width: 24, fill: 'FFFEF3C7' },
+      { text: 'Касб\nтури', width: 24, fill: 'FFFEF3C7' },
+      { text: 'Иш жойи /\nташкилот', width: 28, fill: 'FFFEF3C7' },
+      { text: 'Лавозими', width: 22, fill: 'FFFEF3C7' },
     ];
 
     headers.forEach((h, idx) => {
@@ -1877,6 +2379,10 @@ export class ApplicationsReportsService {
         sanitizeExcelValue(item.phone_number),
         sanitizeExcelValue(item.birth_date),
         sanitizeExcelValue(item.awareness_status),
+        sanitizeExcelValue(item.occupation_category),
+        sanitizeExcelValue(item.occupation),
+        sanitizeExcelValue(item.workplace),
+        sanitizeExcelValue(item.work_position),
       ];
 
       row.height = 24;
@@ -1886,7 +2392,7 @@ export class ApplicationsReportsService {
           vertical: 'middle',
           horizontal:
             colNumber === 10 ? 'right' : [1, 4, 6, 16, 17].includes(colNumber) ? 'center' : 'left',
-          wrapText: [8, 11, 12, 13].includes(colNumber),
+          wrapText: [8, 11, 12, 13, 19, 20, 21].includes(colNumber),
         };
         if (colNumber === 10 && typeof cell.value === 'number') {
           cell.numFmt = '#,##0 "UZS"';
@@ -1926,6 +2432,28 @@ export class ApplicationsReportsService {
       totalRow.getCell(10).numFmt = '#,##0 "UZS"';
     }
 
-    return Promise.resolve(workbook);
+    const occInputs: OccupationAnalysisInput[] = data.items.map((item) => ({
+      districtName: this.resolveDistrictDisplayName(item.district),
+      occupationCategory:
+        item.occupation_category && item.occupation_category !== '—'
+          ? item.occupation_category
+          : UNSPECIFIED_OCCUPATION_CATEGORY,
+      occupation: item.occupation && item.occupation !== '—' ? item.occupation : '',
+      workplace: item.workplace && item.workplace !== '—' ? item.workplace : '',
+      lossAmount: item.loss_amount || 0,
+    }));
+
+    await this.appendOccupationCategoriesSheet(workbook, {
+      title: 'БАТАФСИЛ РЕЕСТР БЎЙИЧА КАСБ ТОИФАЛАРИ ТАҲЛИЛИ',
+      inputs: occInputs,
+      totalLabel: 'Жами мурожаатлар',
+      districtFilterName: dto.districtId?.trim()
+        ? data.items[0]
+          ? this.resolveDistrictDisplayName(data.items[0].district)
+          : null
+        : undefined,
+    });
+
+    return workbook;
   }
 }

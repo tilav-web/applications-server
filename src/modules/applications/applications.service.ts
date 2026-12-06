@@ -1179,8 +1179,61 @@ export class ApplicationsService {
     );
 
     const appIds = result.items.map((a) => a.id);
+    let exportItems = result.items;
     const extraTransfersMap = new Map<string, Transfer[]>();
     if (appIds.length > 0) {
+      const hydratedApps = await this.applicationRepo.find({
+        where: { id: In(appIds), is_deleted: false },
+        relations: {
+          application_status: true,
+          awareness_status: true,
+          source: true,
+          department_service: true,
+          rejection_reason: true,
+          decision_type: true,
+          created_by: true,
+          root_application: true,
+          parent_application: true,
+          workplace: true,
+          citizen: {
+            district: true,
+            neighborhood: true,
+            occupation_category: true,
+            occupation: true,
+            workplace: true,
+          },
+          district: true,
+          crime: true,
+          crime_method: { fields: true },
+          card: true,
+          damages: true,
+          transfer: {
+            payment_provider: true,
+            sender_card: { bank: true, citizen: true },
+            receiver_card: { bank: true, citizen: true },
+            receiver_identifier: true,
+          },
+          custom_fields: {
+            card: { bank: true },
+            transfer: {
+              payment_provider: true,
+              sender_card: { bank: true, citizen: true },
+              receiver_card: { bank: true, citizen: true },
+              receiver_identifier: true,
+            },
+          },
+        },
+      });
+      if (Array.isArray(hydratedApps) && hydratedApps.length > 0) {
+        const hydratedById = new Map(hydratedApps.map((app) => [app.id, app]));
+        exportItems = result.items.map((listItem) => {
+          const full = hydratedById.get(listItem.id);
+          if (!full) return listItem;
+          full.relations_summary = listItem.relations_summary;
+          return full;
+        });
+      }
+
       const linkedTransfers = await this.transferRepo.find({
         where: { application_id: In(appIds) },
         relations: {
@@ -1199,7 +1252,7 @@ export class ApplicationsService {
       }
     }
 
-    const workbook = await this.excelService.generateWorkbook(result.items, extraTransfersMap);
+    const workbook = await this.excelService.generateWorkbook(exportItems, extraTransfersMap);
 
     const now = new Date();
     const dateStr = now.toISOString().slice(0, 10);
