@@ -332,7 +332,6 @@ export class ApplicationsStatisticsService {
       .leftJoinAndSelect('app.crime', 'crime')
       .leftJoinAndSelect('app.crime_method', 'crime_method')
       .leftJoinAndSelect('transfer.payment_provider', 'payment_provider')
-      .leftJoinAndSelect('app.custom_fields', 'custom_fields')
       .where('app.is_deleted = false')
       .andWhere('COALESCE(app.date, app.created_at) BETWEEN :start AND :end', { start, end });
 
@@ -355,26 +354,30 @@ export class ApplicationsStatisticsService {
     const extraTransfersByApp = new Map<string, Transfer[]>();
     const damagesByApp = new Map<string, ApplicationDamage[]>();
     if (appIds.length > 0) {
-      const [extraTransfers, allDamages] = await Promise.all([
-        this.transferRepo.find({
-          where: { application_id: In(appIds) },
-          relations: { payment_provider: true },
-        }),
-        this.damageRepo.find({
-          where: { application_id: In(appIds) },
-        }),
-      ]);
-      for (const tr of extraTransfers) {
-        if (!tr.application_id) continue;
-        const arr = extraTransfersByApp.get(tr.application_id) || [];
-        arr.push(tr);
-        extraTransfersByApp.set(tr.application_id, arr);
-      }
-      for (const dmg of allDamages) {
-        if (!dmg.application_id) continue;
-        const arr = damagesByApp.get(dmg.application_id) || [];
-        arr.push(dmg);
-        damagesByApp.set(dmg.application_id, arr);
+      const CHUNK = 1000;
+      for (let i = 0; i < appIds.length; i += CHUNK) {
+        const chunk = appIds.slice(i, i + CHUNK);
+        const [extraTransfers, allDamages] = await Promise.all([
+          this.transferRepo.find({
+            where: { application_id: In(chunk) },
+            relations: { payment_provider: true },
+          }),
+          this.damageRepo.find({
+            where: { application_id: In(chunk) },
+          }),
+        ]);
+        for (const tr of extraTransfers) {
+          if (!tr.application_id) continue;
+          const arr = extraTransfersByApp.get(tr.application_id) || [];
+          arr.push(tr);
+          extraTransfersByApp.set(tr.application_id, arr);
+        }
+        for (const dmg of allDamages) {
+          if (!dmg.application_id) continue;
+          const arr = damagesByApp.get(dmg.application_id) || [];
+          arr.push(dmg);
+          damagesByApp.set(dmg.application_id, arr);
+        }
       }
     }
 
@@ -1256,21 +1259,25 @@ export class ApplicationsStatisticsService {
     const extraTransfersByApp = new Map<string, Transfer[]>();
     const damagesByApp = new Map<string, ApplicationDamage[]>();
     if (appIds.length > 0) {
-      const [extraTransfers, allDamages] = await Promise.all([
-        this.transferRepo.find({ where: { application_id: In(appIds) } }),
-        this.damageRepo.find({ where: { application_id: In(appIds) } }),
-      ]);
-      for (const tr of extraTransfers) {
-        if (!tr.application_id) continue;
-        const arr = extraTransfersByApp.get(tr.application_id) || [];
-        arr.push(tr);
-        extraTransfersByApp.set(tr.application_id, arr);
-      }
-      for (const dmg of allDamages) {
-        if (!dmg.application_id) continue;
-        const arr = damagesByApp.get(dmg.application_id) || [];
-        arr.push(dmg);
-        damagesByApp.set(dmg.application_id, arr);
+      const CHUNK = 1000;
+      for (let i = 0; i < appIds.length; i += CHUNK) {
+        const chunk = appIds.slice(i, i + CHUNK);
+        const [extraTransfers, allDamages] = await Promise.all([
+          this.transferRepo.find({ where: { application_id: In(chunk) } }),
+          this.damageRepo.find({ where: { application_id: In(chunk) } }),
+        ]);
+        for (const tr of extraTransfers) {
+          if (!tr.application_id) continue;
+          const arr = extraTransfersByApp.get(tr.application_id) || [];
+          arr.push(tr);
+          extraTransfersByApp.set(tr.application_id, arr);
+        }
+        for (const dmg of allDamages) {
+          if (!dmg.application_id) continue;
+          const arr = damagesByApp.get(dmg.application_id) || [];
+          arr.push(dmg);
+          damagesByApp.set(dmg.application_id, arr);
+        }
       }
     }
 
@@ -1917,7 +1924,8 @@ export class ApplicationsStatisticsService {
     });
 
     const dateTag = new Date().toISOString().slice(0, 10);
-    const fileName = `Arizalar_Tumanlar_Statistikasi_${report.period}_${dateTag}.xlsx`;
+    const safePeriod = String(report.period || 'all').replace(/[^a-zA-Z0-9_-]/g, '') || 'all';
+    const fileName = `Arizalar_Tumanlar_Statistikasi_${safePeriod}_${dateTag}.xlsx`;
     params.res.setHeader(
       'Content-Type',
       'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',

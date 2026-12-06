@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException } from '@nestjs/common';
 import type { EntityManager, Repository } from 'typeorm';
 
 import { CustomFieldType } from '../../common/enums/custom-field-type.enum';
@@ -696,5 +696,120 @@ describe('ApplicationsResolverService (multi-transfer create & edit)', () => {
         manager,
       ),
     ).rejects.toThrow(BadRequestException);
+  });
+
+  it('blocks IDOR overwrite of a transfer belonging to another application', async () => {
+    store.transfers.set('tr-victim-other', {
+      id: 'tr-victim-other',
+      application_id: 'app-other-district',
+      amount: 5000000,
+    });
+
+    await expect(
+      service.processCustomFields(
+        [
+          {
+            type: CustomFieldType.TRANSFER,
+            transfer_id: 'tr-victim-other',
+            inline_transfer: {
+              amount: 1,
+              receiver_card_number: '8600 1111 2222 3333',
+            },
+          },
+        ],
+        'app-attacker',
+        manager,
+      ),
+    ).rejects.toThrow(ForbiddenException);
+
+    // Original transfer must remain untouched
+    expect(store.transfers.get('tr-victim-other')?.amount).toBe(5000000);
+  });
+
+  it('rejects self-referencing and cross-application parent_transfer_id', async () => {
+    store.transfers.set('tr-own', {
+      id: 'tr-own',
+      application_id: 'app-1',
+      amount: 100000,
+    });
+    store.transfers.set('tr-foreign', {
+      id: 'tr-foreign',
+      application_id: 'app-other',
+      amount: 200000,
+    });
+
+    await expect(
+      service.processCustomFields(
+        [
+          {
+            type: CustomFieldType.TRANSFER,
+            transfer_id: 'tr-own',
+            inline_transfer: {
+              is_transit: true,
+              parent_transfer_id: 'tr-own',
+              amount: 100000,
+            },
+          },
+        ],
+        'app-1',
+        manager,
+      ),
+    ).rejects.toThrow(BadRequestException);
+
+    await expect(
+      service.processCustomFields(
+        [
+          {
+            type: CustomFieldType.TRANSFER,
+            inline_transfer: {
+              is_transit: true,
+              parent_transfer_id: 'tr-foreign',
+              amount: 100000,
+            },
+          },
+        ],
+        'app-1',
+        manager,
+      ),
+    ).rejects.toThrow(ForbiddenException);
+  });
+
+  it('resolves parent_client_key even when child transit hop appears before parent in custom_fields', async () => {
+    const cfEntities = await service.processCustomFields(
+      [
+        {
+          type: CustomFieldType.TRANSFER,
+          entity_role: 'TRANSIT',
+          client_key: 'child_hop',
+          inline_transfer: {
+            is_transit: true,
+            parent_client_key: 'parent_hop',
+            sender_card_number: '8600 7777 8888 9999',
+            receiver_card_number: '9860 1111 2222 3333',
+            amount: 300000,
+          },
+          order: 1,
+        },
+        {
+          type: CustomFieldType.TRANSFER,
+          entity_role: 'TRANSIT',
+          client_key: 'parent_hop',
+          inline_transfer: {
+            is_transit: true,
+            sender_card_number: '8600 1111 2222 3333',
+            receiver_card_number: '8600 7777 8888 9999',
+            amount: 500000,
+          },
+          order: 2,
+        },
+      ],
+      'app-out-of-order',
+      manager,
+    );
+
+    const childTransfer = store.transfers.get(cfEntities[0].transfer_id!);
+    const parentTransfer = store.transfers.get(cfEntities[1].transfer_id!);
+    expect(parentTransfer?.id).toBeDefined();
+    expect(childTransfer?.parent_transfer_id).toBe(parentTransfer?.id);
   });
 });

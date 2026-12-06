@@ -13,6 +13,7 @@ interface MockQueryBuilder {
   select: jest.Mock;
   addSelect: jest.Mock;
   innerJoin: jest.Mock;
+  where: jest.Mock;
   andWhere: jest.Mock;
   groupBy: jest.Mock;
   addGroupBy: jest.Mock;
@@ -20,6 +21,7 @@ interface MockQueryBuilder {
   skip: jest.Mock;
   take: jest.Mock;
   limit: jest.Mock;
+  getOne: jest.Mock;
   getMany: jest.Mock;
   getManyAndCount: jest.Mock;
   getRawOne: jest.Mock;

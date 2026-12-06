@@ -594,15 +594,25 @@ export class IntelligenceSyncService {
    * Bir vaqtdagi chaqiruvlar bitta per-app mutex orqali ketma-ket bajariladi va
    * tranzaksiya + ON CONFLICT DO NOTHING bilan MANUAL_OFFICER / CONFIRMED_MATCH bilan kolliziya bermaydi.
    */
+  private readonly pendingResyncApps = new Set<string>();
+
   async syncApplicationById(applicationId: string): Promise<void> {
     const existing = this.syncingApps.get(applicationId);
     if (existing) {
+      this.pendingResyncApps.add(applicationId);
       return existing;
     }
 
-    const promise = this.performSyncApplicationById(applicationId).finally(() => {
-      this.syncingApps.delete(applicationId);
-    });
+    const promise = (async () => {
+      try {
+        await this.performSyncApplicationById(applicationId);
+        while (this.pendingResyncApps.delete(applicationId)) {
+          await this.performSyncApplicationById(applicationId);
+        }
+      } finally {
+        this.syncingApps.delete(applicationId);
+      }
+    })();
     this.syncingApps.set(applicationId, promise);
     return promise;
   }
@@ -714,11 +724,19 @@ export class IntelligenceSyncService {
     const appTransfers: Transfer[] = [];
     if (app.transfer) appTransfers.push(app.transfer);
 
+    const cfTransferIds = new Set<string>(
+      (Array.isArray(app.custom_fields) ? app.custom_fields : [])
+        .map((cf) => cf.transfer?.id)
+        .filter((id): id is string => Boolean(id)),
+    );
+
     const extraAppTransfers = await this.transferRepo.find({
       where: { application_id: app.id },
       relations: { sender_card: true, receiver_card: true, receiver_identifier: true, card: true },
     });
     for (const et of extraAppTransfers) {
+      // Custom-field transfers are processed in section 4 with their explicit cfRole (avoid duplicate conflicting roles)
+      if (cfTransferIds.has(et.id)) continue;
       if (!appTransfers.some((t) => t.id === et.id)) {
         appTransfers.push(et);
       }
@@ -1033,11 +1051,7 @@ export class IntelligenceSyncService {
       if (!val) continue;
       const ownerCitId = ev.seized_from_citizen_id || null;
       if (ev.evidence_type === 'BANK_CARD') {
-        const card = await this.upsertCard(val, { citizenId: ownerCitId });
-        if (card && ownerCitId && !card.citizen_id) {
-          card.citizen_id = ownerCitId;
-          await this.cardRepo.save(card);
-        }
+        await this.upsertCard(val, { citizenId: ownerCitId });
       } else if (ev.evidence_type === 'PHONE' || ev.evidence_type === 'SIM_CARD') {
         const digits = val.replace(/\D/g, '');
         if (digits.length === 15 && !digits.startsWith('998')) {

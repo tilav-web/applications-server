@@ -1136,6 +1136,7 @@ export class ApplicationsService {
       external_system_status?: string;
       missing_external_system_id?: string;
       row_color?: string;
+      has_criminal_case?: string;
     },
     res: Response,
     currentUser?: JwtAccessPayload,

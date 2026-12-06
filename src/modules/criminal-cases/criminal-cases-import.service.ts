@@ -4,6 +4,7 @@ import * as ExcelJS from 'exceljs';
 import { ILike, IsNull, Repository } from 'typeorm';
 
 import type { JwtAccessPayload } from '../../common/types/jwt-payload.interface';
+import { getAllowedDistrictIds } from '../../common/utils/district-scope.util';
 import {
   escapeLikePattern,
   getApostropheVariants,
@@ -249,6 +250,7 @@ export class CriminalCasesImportService {
       ? await this.userRepo.findOne({ where: { auth_id: currentUser.sub } })
       : null;
     const actorUserId = actorUser?.id || null;
+    const allowedDistrictIds = await getAllowedDistrictIds(this.userRepo, currentUser);
 
     // Master jadvallar keshlari (import davomida N+1 so'rov va dublikat yaratilishining oldini oladi)
     const allDistricts = await this.districtRepo.find();
@@ -357,13 +359,30 @@ export class CriminalCasesImportService {
         // 1. Master ob'ektlarni AGENTS.md qoidasiga muvofiq dublikatsiz bog'lash
         const districtNameRaw = getStr('district_name');
         const district = districtNameRaw
-          ? await this.findOrCreateDistrict(districtNameRaw, allDistricts)
+          ? this.lookupExistingDistrict(districtNameRaw, allDistricts)
           : null;
 
         const cyberDistrictNameRaw = getStr('cyber_district_name');
         const cyberDistrict = cyberDistrictNameRaw
-          ? await this.findOrCreateDistrict(cyberDistrictNameRaw, allDistricts)
+          ? this.lookupExistingDistrict(cyberDistrictNameRaw, allDistricts)
           : null;
+
+        if (allowedDistrictIds !== null) {
+          const allowedPrimary = !!district?.id && allowedDistrictIds.includes(district.id);
+          const allowedCyber = !!cyberDistrict?.id && allowedDistrictIds.includes(cyberDistrict.id);
+          if (!allowedPrimary && !allowedCyber) {
+            result.errorCount++;
+            if (result.errors.length < 100) {
+              result.errors.push({
+                rowNumber: r,
+                external_stat_id: externalStatId || null,
+                message:
+                  'Ushbu qator sizga biriktirilmagan tumanga tegishli (import ruxsat etilmagan)',
+              });
+            }
+            continue;
+          }
+        }
 
         const neighborhoodNameRaw = getStr('neighborhood_name');
         const neighborhood =
@@ -439,6 +458,24 @@ export class CriminalCasesImportService {
           existing = await this.criminalCaseRepo.findOne({
             where: { case_number: ILike(escapeLikePattern(caseNumber)), is_deleted: false },
           });
+        }
+
+        if (existing && allowedDistrictIds !== null) {
+          const existingAllowed =
+            (!!existing.district_id && allowedDistrictIds.includes(existing.district_id)) ||
+            (!!existing.cyber_district_id &&
+              allowedDistrictIds.includes(existing.cyber_district_id));
+          if (!existingAllowed) {
+            result.errorCount++;
+            if (result.errors.length < 100) {
+              result.errors.push({
+                rowNumber: r,
+                external_stat_id: externalStatId || null,
+                message: 'Mavjud jinoyat ishi boshqa tumanga tegishli (yangilash taqiqlangan)',
+              });
+            }
+            continue;
+          }
         }
 
         const statFlags: CriminalCaseStatFlags = {
@@ -712,7 +749,10 @@ export class CriminalCasesImportService {
     return { headerRowNumber: bestRow, colMap: bestMap };
   }
 
-  private async findOrCreateDistrict(rawName: string, cache: District[]): Promise<District | null> {
+  /**
+   * AGENTS.md §1.A.1: Tumanlar qat'iy master jadval — Excel matnidan dublikat/yangi tuman avto-yaratilmaydi.
+   */
+  private lookupExistingDistrict(rawName: string, cache: District[]): District | null {
     const cleanLatin = normalizeApostrophes(cyrillicToLatinNormalized(rawName))
       .replace(/\s+/g, ' ')
       .trim();
@@ -734,27 +774,7 @@ export class CriminalCasesImportService {
       const cand = normalizeDistrictKey(d.name);
       return cand.stem && cand.stem === target.stem && cand.isCity === target.isCity;
     });
-    if (found) return found;
-
-    // 3. Yaratish (dublikatsiz)
-    const entity = this.districtRepo.create({ name: cleanLatin });
-    try {
-      const saved = await this.districtRepo.save(entity);
-      cache.push(saved);
-      return saved;
-    } catch (err) {
-      if (isPgUniqueViolation(err)) {
-        const variants = getApostropheVariants(cleanLatin);
-        const existing = await this.districtRepo.findOne({
-          where: variants.map((v) => ({ name: ILike(escapeLikePattern(v)) })),
-        });
-        if (existing) {
-          cache.push(existing);
-          return existing;
-        }
-      }
-      throw err;
-    }
+    return found ?? null;
   }
 
   private async findOrCreateNeighborhood(

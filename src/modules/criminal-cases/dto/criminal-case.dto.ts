@@ -1,4 +1,5 @@
 import {
+  ArrayMaxSize,
   ArrayMinSize,
   IsArray,
   IsBoolean,
@@ -189,11 +190,13 @@ export class BulkCriminalCaseIdsDto {
 
   @IsOptional()
   @IsArray()
+  @ArrayMaxSize(1000)
   @IsUUID('4', { each: true })
   ids?: string[];
 
   @IsOptional()
   @IsArray()
+  @ArrayMaxSize(1000)
   @IsUUID('4', { each: true })
   excluded_ids?: string[];
 

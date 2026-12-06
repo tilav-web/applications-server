@@ -384,6 +384,7 @@ export class ApplicationsController {
         external_system_status,
         missing_external_system_id,
         row_color,
+        has_criminal_case,
       },
       res,
       currentUser,

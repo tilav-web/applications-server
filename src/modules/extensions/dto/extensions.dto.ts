@@ -1,11 +1,13 @@
 import { Type } from 'class-transformer';
 import {
+  ArrayMaxSize,
   ArrayUnique,
   IsArray,
   IsBoolean,
   IsEnum,
   IsIn,
   IsInt,
+  IsNotEmpty,
   IsNumber,
   IsObject,
   IsOptional,
@@ -90,6 +92,7 @@ export class AdminCreateExtensionDto {
   code: string;
 
   @IsString()
+  @IsNotEmpty()
   @MaxLength(150)
   name: string;
 
@@ -128,6 +131,7 @@ export class AdminCreateExtensionDto {
 
   @IsOptional()
   @IsArray()
+  @ArrayMaxSize(50)
   @ValidateNested({ each: true })
   @Type(() => ExtensionConfigFieldDto)
   config_schema?: ExtensionConfigFieldDto[];
@@ -181,6 +185,7 @@ export class AdminUpdateExtensionDto {
 
   @IsOptional()
   @IsArray()
+  @ArrayMaxSize(50)
   @ValidateNested({ each: true })
   @Type(() => ExtensionConfigFieldDto)
   config_schema?: ExtensionConfigFieldDto[];

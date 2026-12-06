@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   ConflictException,
   ForbiddenException,
   Global,
@@ -241,9 +242,9 @@ describe('ExtensionsService', () => {
     await moduleRef.close();
   });
 
-  it('returns public release metadata without sensitive fields', async () => {
+  it('returns public release metadata without sensitive fields and hides non-bridge tools', async () => {
     const { service, extensionRepo } = createService();
-    extensionRepo.findOne.mockResolvedValue(
+    extensionRepo.findOne.mockResolvedValueOnce(
       makeExtension({ version: '0.2.0', download_url: '/downloads/local-voice-bridge.exe' }),
     );
 
@@ -255,5 +256,70 @@ describe('ExtensionsService', () => {
       download_url: '/downloads/local-voice-bridge.exe',
       is_globally_enabled: true,
     });
+    expect(extensionRepo.findOne).toHaveBeenCalledWith({
+      where: { code: 'local_voice_bridge', kind: 'local_bridge' },
+    });
+
+    extensionRepo.findOne.mockResolvedValueOnce(null);
+    await expect(service.getPublicRelease('internal_server_tool')).rejects.toThrow(
+      NotFoundException,
+    );
+  });
+
+  it('rejects dangerous download_url schemes and path traversal on admin create/update', async () => {
+    const { service, extensionRepo } = createService();
+    extensionRepo.findOne.mockResolvedValue(null);
+
+    await expect(
+      service.adminCreateExtension({
+        code: 'bad_ext_1',
+        name: 'Bad Ext',
+        download_url: 'javascript:alert(1)',
+      }),
+    ).rejects.toThrow(BadRequestException);
+
+    await expect(
+      service.adminCreateExtension({
+        code: 'bad_ext_2',
+        name: 'Bad Ext',
+        download_url: '/downloads/../../etc/passwd',
+      }),
+    ).rejects.toThrow(BadRequestException);
+
+    await expect(
+      service.adminCreateExtension({
+        code: 'bad_ext_3',
+        name: 'Bad Ext',
+        download_url: 'http://169.254.169.254/latest/meta-data/',
+      }),
+    ).rejects.toThrow(BadRequestException);
+
+    const ok = await service.adminCreateExtension({
+      code: 'good_ext',
+      name: 'Good Ext',
+      download_url: '/downloads/local-voice-bridge.exe',
+    });
+    expect(ok.download_url).toBe('/downloads/local-voice-bridge.exe');
+  });
+
+  it('recovers gracefully from concurrent 23505 unique violation in updateMyExtension', async () => {
+    const { service, extensionRepo, userExtensionRepo, userRepo } = createService();
+    extensionRepo.findOne.mockResolvedValue(makeExtension());
+    userRepo.findOne.mockResolvedValue({ id: 'user-1', auth_id: 'auth-1' });
+    userExtensionRepo.findOne.mockResolvedValueOnce(null).mockResolvedValueOnce({
+      id: 'ue-existing',
+      user_id: 'user-1',
+      extension_id: 'ext-1',
+      is_enabled: false,
+      user_config: {},
+    });
+    userExtensionRepo.save
+      .mockRejectedValueOnce({ code: '23505' })
+      .mockImplementationOnce((v: Record<string, unknown>) => Promise.resolve(v));
+
+    const res = await service.updateMyExtension('auth-1', Role.STAFF, 'local_voice_bridge', {
+      is_enabled: true,
+    });
+    expect(res.is_enabled).toBe(true);
   });
 });

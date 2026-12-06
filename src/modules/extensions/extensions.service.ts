@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   ConflictException,
   ForbiddenException,
   Injectable,
@@ -10,6 +11,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 
 import { Role } from '../../common/enums/role.enum';
+import { isPgUniqueViolation } from '../../common/utils/normalization.util';
 import { User } from '../users/user.entity';
 import {
   AdminCreateExtensionDto,
@@ -178,7 +180,7 @@ export class ExtensionsService implements OnModuleInit {
     const defaults = ext.default_config ?? {};
     for (const [key, val] of Object.entries(raw)) {
       if (SECRET_KEY_PATTERN.test(key)) continue;
-      if (!(key in defaults)) continue;
+      if (!Object.prototype.hasOwnProperty.call(defaults, key)) continue;
       const expectedType = typeof defaults[key];
       if (expectedType === 'boolean' && typeof val === 'boolean') {
         clean[key] = val;
@@ -190,6 +192,53 @@ export class ExtensionsService implements OnModuleInit {
     }
 
     return clean;
+  }
+
+  private validateDownloadUrl(rawUrl: string | null | undefined): string | null {
+    if (rawUrl === undefined || rawUrl === null) return null;
+    const trimmed = rawUrl.trim();
+    if (!trimmed) return null;
+
+    if (trimmed.startsWith('/')) {
+      if (
+        trimmed.startsWith('//') ||
+        trimmed.includes('..') ||
+        !/^\/[a-zA-Z0-9._/-]+$/.test(trimmed)
+      ) {
+        throw new BadRequestException(
+          "download_url nisbiy manzili faqat xavfsiz '/downloads/...' formatida bo'lishi kerak",
+        );
+      }
+      return trimmed;
+    }
+
+    let parsed: URL;
+    try {
+      parsed = new URL(trimmed);
+    } catch {
+      throw new BadRequestException("download_url noto'g'ri URL formatida");
+    }
+
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      throw new BadRequestException(
+        "download_url faqat http://, https:// yoki /... bo'lishi kerak",
+      );
+    }
+    const host = parsed.hostname.toLowerCase();
+    if (!host || host === '169.254.169.254' || host === 'metadata.google.internal') {
+      throw new BadRequestException('download_url manzili ruxsat etilmagan');
+    }
+    return trimmed;
+  }
+
+  private sanitizeDefaultConfig(raw: Record<string, unknown> | undefined): Record<string, unknown> {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+    const out: Record<string, unknown> = {};
+    for (const [key, val] of Object.entries(raw)) {
+      if (SECRET_KEY_PATTERN.test(key)) continue;
+      out[key] = val;
+    }
+    return out;
   }
 
   private isRoleAllowed(ext: Extension, role: Role): boolean {
@@ -289,8 +338,30 @@ export class ExtensionsService implements OnModuleInit {
       }
     }
 
-    const saved = await this.userExtensionRepo.save(row);
-    return this.toMyExtensionItem(ext, saved);
+    try {
+      const saved = await this.userExtensionRepo.save(row);
+      return this.toMyExtensionItem(ext, saved);
+    } catch (err) {
+      if (isPgUniqueViolation(err)) {
+        const existingRow = await this.userExtensionRepo.findOne({
+          where: { user_id: user.id, extension_id: ext.id },
+        });
+        if (existingRow) {
+          if (typeof dto.is_enabled === 'boolean') {
+            existingRow.is_enabled = dto.is_enabled;
+          }
+          if (dto.user_config !== undefined) {
+            existingRow.user_config = {
+              ...(existingRow.user_config ?? {}),
+              ...this.sanitizeUserConfig(ext, dto.user_config),
+            };
+          }
+          const saved = await this.userExtensionRepo.save(existingRow);
+          return this.toMyExtensionItem(ext, saved);
+        }
+      }
+      throw err;
+    }
   }
 
   async listAllForAdmin(): Promise<Extension[]> {
@@ -301,6 +372,16 @@ export class ExtensionsService implements OnModuleInit {
 
   async adminCreateExtension(dto: AdminCreateExtensionDto): Promise<Extension> {
     const code = dto.code.trim().toLowerCase();
+    const name = dto.name.trim();
+    if (!name) {
+      throw new BadRequestException("Kengaytma nomi bo'sh bo'lishi mumkin emas");
+    }
+    const version = dto.version !== undefined ? dto.version.trim() : '0.1.0';
+    if (!version) {
+      throw new BadRequestException("Kengaytma versiyasi bo'sh bo'lishi mumkin emas");
+    }
+    const downloadUrl = this.validateDownloadUrl(dto.download_url);
+
     const existing = await this.extensionRepo.findOne({ where: { code } });
     if (existing) {
       throw new ConflictException(`"${code}" kodli qo'shimcha imkoniyat allaqachon mavjud`);
@@ -308,14 +389,14 @@ export class ExtensionsService implements OnModuleInit {
 
     const entity = this.extensionRepo.create({
       code,
-      name: dto.name.trim(),
+      name,
       description: dto.description ?? null,
       kind: dto.kind ?? 'local_bridge',
-      version: dto.version?.trim() || '0.1.0',
-      download_url: dto.download_url ?? null,
+      version,
+      download_url: downloadUrl,
       is_globally_enabled: dto.is_globally_enabled ?? true,
       allowed_roles: dto.allowed_roles ?? Object.values(Role),
-      default_config: dto.default_config ?? {},
+      default_config: this.sanitizeDefaultConfig(dto.default_config),
       config_schema: dto.config_schema ?? [],
       sort_order: dto.sort_order ?? 100,
     });
@@ -324,21 +405,38 @@ export class ExtensionsService implements OnModuleInit {
   }
 
   async adminUpdateExtension(code: string, dto: AdminUpdateExtensionDto): Promise<Extension> {
-    const ext = await this.extensionRepo.findOne({ where: { code } });
+    const cleanCode = code.trim().toLowerCase();
+    const ext = await this.extensionRepo.findOne({ where: { code: cleanCode } });
     if (!ext) {
-      throw new NotFoundException(`Qo'shimcha imkoniyat topilmadi: ${code}`);
+      throw new NotFoundException(`Qo'shimcha imkoniyat topilmadi: ${cleanCode}`);
     }
 
-    if (dto.name !== undefined) ext.name = dto.name.trim();
+    if (dto.name !== undefined) {
+      const trimmedName = dto.name.trim();
+      if (!trimmedName) {
+        throw new BadRequestException("Kengaytma nomi bo'sh bo'lishi mumkin emas");
+      }
+      ext.name = trimmedName;
+    }
     if (dto.description !== undefined) ext.description = dto.description;
     if (dto.kind !== undefined) ext.kind = dto.kind;
-    if (dto.version !== undefined) ext.version = dto.version.trim();
-    if (dto.download_url !== undefined) ext.download_url = dto.download_url;
+    if (dto.version !== undefined) {
+      const trimmedVer = dto.version.trim();
+      if (!trimmedVer) {
+        throw new BadRequestException("Kengaytma versiyasi bo'sh bo'lishi mumkin emas");
+      }
+      ext.version = trimmedVer;
+    }
+    if (dto.download_url !== undefined) {
+      ext.download_url = this.validateDownloadUrl(dto.download_url);
+    }
     if (dto.is_globally_enabled !== undefined) {
       ext.is_globally_enabled = dto.is_globally_enabled;
     }
     if (dto.allowed_roles !== undefined) ext.allowed_roles = dto.allowed_roles;
-    if (dto.default_config !== undefined) ext.default_config = dto.default_config;
+    if (dto.default_config !== undefined) {
+      ext.default_config = this.sanitizeDefaultConfig(dto.default_config);
+    }
     if (dto.config_schema !== undefined) ext.config_schema = dto.config_schema;
     if (dto.sort_order !== undefined) ext.sort_order = dto.sort_order;
 
@@ -346,9 +444,15 @@ export class ExtensionsService implements OnModuleInit {
   }
 
   async getPublicRelease(code: string): Promise<PublicExtensionRelease> {
-    const ext = await this.extensionRepo.findOne({ where: { code } });
-    if (!ext) {
+    const cleanCode = code.trim().toLowerCase();
+    if (!/^[a-z0-9_]{2,80}$/.test(cleanCode)) {
       throw new NotFoundException(`Qo'shimcha imkoniyat topilmadi: ${code}`);
+    }
+    const ext = await this.extensionRepo.findOne({
+      where: { code: cleanCode, kind: 'local_bridge' },
+    });
+    if (!ext) {
+      throw new NotFoundException(`Qo'shimcha imkoniyat topilmadi: ${cleanCode}`);
     }
     return {
       code: ext.code,

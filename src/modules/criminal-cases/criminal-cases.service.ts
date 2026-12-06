@@ -165,6 +165,19 @@ function resolveDateWindow(query?: { period?: string; startDate?: string; endDat
   return { from: null, to: null };
 }
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const MAX_BULK_FILTER_DELETE = 2000;
+
+function assertOptionalUuid(value: string | undefined, fieldName: string): string | undefined {
+  if (!value) return undefined;
+  const trimmed = value.trim();
+  if (!trimmed) return undefined;
+  if (!UUID_RE.test(trimmed)) {
+    throw new BadRequestException(`Noto'g'ri UUID formati: ${fieldName}`);
+  }
+  return trimmed;
+}
+
 @Injectable()
 export class CriminalCasesService {
   constructor(
@@ -191,6 +204,17 @@ export class CriminalCasesService {
     @InjectRepository(User)
     private readonly userRepo: Repository<User>,
   ) {}
+
+  private async runInTransaction<T>(
+    work: (ccRepo: Repository<CriminalCase>, appRepo: Repository<Application>) => Promise<T>,
+  ): Promise<T> {
+    if (this.criminalCaseRepo.manager?.transaction) {
+      return this.criminalCaseRepo.manager.transaction(async (manager) =>
+        work(manager.getRepository(CriminalCase), manager.getRepository(Application)),
+      );
+    }
+    return work(this.criminalCaseRepo, this.applicationRepo);
+  }
 
   private assertCanWrite(currentUser?: JwtAccessPayload): void {
     if (currentUser?.role === Role.BOSS) {
@@ -227,19 +251,22 @@ export class CriminalCasesService {
       );
     }
 
-    if (query.district_id) {
+    const districtId = assertOptionalUuid(query.district_id, 'district_id');
+    if (districtId) {
       qb.andWhere('(cc.district_id = :districtId OR cc.cyber_district_id = :districtId)', {
-        districtId: query.district_id,
+        districtId,
       });
     }
 
-    if (query.crime_id) {
-      qb.andWhere('cc.crime_id = :crimeId', { crimeId: query.crime_id });
+    const crimeId = assertOptionalUuid(query.crime_id, 'crime_id');
+    if (crimeId) {
+      qb.andWhere('cc.crime_id = :crimeId', { crimeId });
     }
 
-    if (query.crime_method_id) {
+    const crimeMethodId = assertOptionalUuid(query.crime_method_id, 'crime_method_id');
+    if (crimeMethodId) {
       qb.andWhere('cc.crime_method_id = :crimeMethodId', {
-        crimeMethodId: query.crime_method_id,
+        crimeMethodId,
       });
     }
 
@@ -523,6 +550,11 @@ export class CriminalCasesService {
 
   async create(dto: CreateCriminalCaseDto, currentUser?: JwtAccessPayload): Promise<CriminalCase> {
     this.assertCanWrite(currentUser);
+    const allowedDistrictIds = await getAllowedDistrictIds(this.userRepo, currentUser);
+    this.assertCaseDistrictAccess(allowedDistrictIds, {
+      district_id: dto.district_id || null,
+      cyber_district_id: dto.cyber_district_id || null,
+    });
 
     const actor = currentUser
       ? await this.userRepo.findOne({ where: { auth_id: currentUser.sub } })
@@ -685,6 +717,11 @@ export class CriminalCasesService {
     if (dto.neighborhood_id !== undefined) existing.neighborhood_id = dto.neighborhood_id || null;
     if (dto.cyber_district_id !== undefined)
       existing.cyber_district_id = dto.cyber_district_id || null;
+
+    if (dto.district_id !== undefined || dto.cyber_district_id !== undefined) {
+      const allowedDistrictIds = await getAllowedDistrictIds(this.userRepo, currentUser);
+      this.assertCaseDistrictAccess(allowedDistrictIds, existing);
+    }
     if (dto.sector !== undefined) existing.sector = dto.sector?.trim() || null;
     if (dto.card_approval_status !== undefined)
       existing.card_approval_status = dto.card_approval_status?.trim() || null;
@@ -778,18 +815,20 @@ export class CriminalCasesService {
       ? await this.userRepo.findOne({ where: { auth_id: currentUser.sub } })
       : null;
 
-    // Bog'langan arizalardan FK ni uzish
-    await this.applicationRepo
-      .createQueryBuilder()
-      .update(Application)
-      .set({ criminal_case_id: null })
-      .where('criminal_case_id = :ccId', { ccId: cc.id })
-      .execute();
+    // Bog'langan arizalardan FK ni uzish va jinoyat ishini bitta tranzaksiyada soft-delete qilish
+    await this.runInTransaction(async (ccRepo, appRepo) => {
+      await appRepo
+        .createQueryBuilder()
+        .update(Application)
+        .set({ criminal_case_id: null })
+        .where('criminal_case_id = :ccId', { ccId: cc.id })
+        .execute();
 
-    await this.criminalCaseRepo.update(cc.id, {
-      is_deleted: true,
-      deleted_at: new Date(),
-      deleted_by_id: actor?.id || null,
+      await ccRepo.update(cc.id, {
+        is_deleted: true,
+        deleted_at: new Date(),
+        deleted_by_id: actor?.id || null,
+      });
     });
 
     return { success: true };
@@ -800,6 +839,18 @@ export class CriminalCasesService {
     currentUser?: JwtAccessPayload,
   ): Promise<{ success: boolean; affected: number }> {
     this.assertCanWrite(currentUser);
+    const isFilterMode = !Array.isArray(input) && input.mode === 'filter';
+    if (
+      isFilterMode &&
+      currentUser &&
+      currentUser.role !== Role.SUPER_ADMIN &&
+      currentUser.role !== Role.ADMIN
+    ) {
+      throw new ForbiddenException(
+        "Filtr bo'yicha ommaviy o'chirish faqat Super Admin yoki Admin uchun ruxsat etilgan",
+      );
+    }
+
     const allowedDistrictIds = await getAllowedDistrictIds(this.userRepo, currentUser);
     const actor = currentUser
       ? await this.userRepo.findOne({ where: { auth_id: currentUser.sub } })
@@ -809,29 +860,36 @@ export class CriminalCasesService {
     if (targetIds.length === 0) {
       return { success: true, affected: 0 };
     }
+    if (isFilterMode && targetIds.length > MAX_BULK_FILTER_DELETE) {
+      throw new BadRequestException(
+        `Bir vaqtda ko'pi bilan ${MAX_BULK_FILTER_DELETE} ta yozuvni filtr bo'yicha o'chirish mumkin (topildi: ${targetIds.length}). Iltimos, filtrni aniqlashtiring.`,
+      );
+    }
 
     const now = new Date();
     const CHUNK = 1000;
-    for (let i = 0; i < targetIds.length; i += CHUNK) {
-      const chunk = targetIds.slice(i, i + CHUNK);
-      await this.applicationRepo
-        .createQueryBuilder()
-        .update(Application)
-        .set({ criminal_case_id: null })
-        .where('criminal_case_id IN (:...chunk)', { chunk })
-        .execute();
+    await this.runInTransaction(async (ccRepo, appRepo) => {
+      for (let i = 0; i < targetIds.length; i += CHUNK) {
+        const chunk = targetIds.slice(i, i + CHUNK);
+        await appRepo
+          .createQueryBuilder()
+          .update(Application)
+          .set({ criminal_case_id: null })
+          .where('criminal_case_id IN (:...chunk)', { chunk })
+          .execute();
 
-      await this.criminalCaseRepo
-        .createQueryBuilder()
-        .update(CriminalCase)
-        .set({
-          is_deleted: true,
-          deleted_at: now,
-          deleted_by_id: actor?.id || null,
-        })
-        .where('id IN (:...chunk)', { chunk })
-        .execute();
-    }
+        await ccRepo
+          .createQueryBuilder()
+          .update(CriminalCase)
+          .set({
+            is_deleted: true,
+            deleted_at: now,
+            deleted_by_id: actor?.id || null,
+          })
+          .where('id IN (:...chunk)', { chunk })
+          .execute();
+      }
+    });
 
     return { success: true, affected: targetIds.length };
   }
@@ -1249,6 +1307,7 @@ export class CriminalCasesService {
       };
     }
 
+    const validatedDistrictId = assertOptionalUuid(query.district_id, 'district_id');
     const { from, to } = resolveDateWindow(query);
 
     // 1. Qo'zg'atilgan jinoyatlar statistikasi
@@ -1284,9 +1343,9 @@ export class CriminalCasesService {
         { allowedIds: allowedDistrictIds },
       );
     }
-    if (query.district_id) {
+    if (validatedDistrictId) {
       ccQb.andWhere('(cc.district_id = :dId OR cc.cyber_district_id = :dId)', {
-        dId: query.district_id,
+        dId: validatedDistrictId,
       });
     }
     if (from) {

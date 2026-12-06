@@ -1,4 +1,4 @@
-import { ConflictException, ForbiddenException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException } from '@nestjs/common';
 
 import { Role } from '../../common/enums/role.enum';
 import { ApplicationStatusCategory } from '../applications/statuses/application-status.entity';
@@ -29,11 +29,17 @@ describe('CriminalCasesService', () => {
         Promise.resolve(where?.id === 'cc-1' ? { ...ccData } : null),
       ),
       find: jest.fn(() => Promise.resolve([{ ...ccData }])),
+      create: jest.fn((data: Record<string, unknown>) => ({ id: 'cc-new', ...data })),
+      save: jest.fn((data: Record<string, unknown>) => Promise.resolve(data)),
       createQueryBuilder: jest.fn(() => {
         const qb = {
+          leftJoin: () => qb,
+          select: () => qb,
           update: () => qb,
           set: () => qb,
           where: () => qb,
+          andWhere: () => qb,
+          getRawMany: () => Promise.resolve([]),
           execute: () => Promise.resolve({ affected: 1 }),
         };
         return qb;
@@ -41,7 +47,7 @@ describe('CriminalCasesService', () => {
     };
 
     const applicationRepo = {
-      find: jest.fn(() => Promise.resolve([])),
+      find: jest.fn((): Promise<Array<Record<string, unknown>>> => Promise.resolve([])),
       save: jest.fn((app: Record<string, unknown>) => {
         savedApps.push({ ...app });
         return Promise.resolve(app);
@@ -276,13 +282,13 @@ describe('CriminalCasesService', () => {
     };
     criminalCaseRepo.createQueryBuilder
       .mockReturnValueOnce(filterQb as never)
-      .mockReturnValueOnce(updateQb);
+      .mockReturnValueOnce(updateQb as never);
 
     const res = await service.bulkUpdateSolved(
       {
         mode: 'filter',
         excluded_ids: ['cc-excluded-1'],
-        filters: { is_solved: 'false', district_id: 'dist-koson' },
+        filters: { is_solved: 'false', district_id: '11111111-1111-4111-8111-111111111111' },
       },
       true,
       { sub: 'auth-admin', role: Role.ADMIN } as never,
@@ -292,5 +298,40 @@ describe('CriminalCasesService', () => {
     expect(andWhereCalls.some(([sql]) => sql.includes('NOT IN (:...excludedIds)'))).toBe(true);
     expect(andWhereCalls.some(([sql]) => sql.includes('cc.is_solved = false'))).toBe(true);
     expect(updateQb.execute).toHaveBeenCalledTimes(1);
+  });
+
+  it('blocks DISTRICT_OFFICER from creating a criminal case in another district before save', async () => {
+    const { service, criminalCaseRepo } = buildService();
+
+    await expect(
+      service.create(
+        {
+          case_number: 'M0011/2026-999',
+          district_id: 'dist-koson',
+        },
+        { sub: 'auth-district-qarshi', role: Role.DISTRICT_OFFICER } as never,
+      ),
+    ).rejects.toThrow(ForbiddenException);
+
+    expect(criminalCaseRepo.save).not.toHaveBeenCalled();
+  });
+
+  it('blocks non-admin from filter-based bulkRemove and rejects malformed UUID filters', async () => {
+    const { service } = buildService();
+
+    await expect(
+      service.bulkRemove({ mode: 'filter', filters: {} }, {
+        sub: 'auth-district-koson',
+        role: Role.STAFF,
+      } as never),
+    ).rejects.toThrow(ForbiddenException);
+
+    await expect(
+      service.bulkUpdateSolved(
+        { mode: 'filter', filters: { district_id: 'not-a-valid-uuid' } },
+        true,
+        { sub: 'auth-admin', role: Role.ADMIN } as never,
+      ),
+    ).rejects.toThrow(BadRequestException);
   });
 });

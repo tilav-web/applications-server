@@ -1,4 +1,9 @@
-import { BadRequestException, ConflictException, Injectable } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  Injectable,
+} from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { type EntityManager, ILike, Repository } from 'typeorm';
 
@@ -399,6 +404,7 @@ export class ApplicationsResolverService {
     tData: Record<string, unknown>,
     opts: {
       existingTransferId: string | null;
+      allowedPrimaryTransferId?: string | null;
       senderCardId: string | null;
       applicationId: string | null;
       defaultCustomFieldType: TransferCustomFieldType;
@@ -579,12 +585,49 @@ export class ApplicationsResolverService {
       );
     }
 
-    // Mavjud transfer bo'lsa (tahrirlash rejimida) — barcha maydonlarni bazada yangilaymiz
+    if (parentTransferId) {
+      if (opts.existingTransferId && parentTransferId === opts.existingTransferId) {
+        throw new BadRequestException('O‘tkazma o‘ziga ota-o‘tkazma bo‘la olmaydi');
+      }
+      const parentRow = await transferRepo.findOne({
+        where: { id: parentTransferId },
+        select: { id: true, application_id: true },
+      });
+      if (!parentRow) {
+        throw new BadRequestException('Tanlangan ota-o‘tkazma topilmadi');
+      }
+      const parentOwnedByCurrentApp =
+        (opts.applicationId && parentRow.application_id === opts.applicationId) ||
+        (opts.allowedPrimaryTransferId && parentRow.id === opts.allowedPrimaryTransferId) ||
+        !parentRow.application_id;
+      if (!parentOwnedByCurrentApp) {
+        throw new ForbiddenException('Ota-o‘tkazma boshqa arizaga tegishli');
+      }
+    }
+
+    const rawTransferFields = Array.isArray(tData.custom_fields)
+      ? tData.custom_fields
+      : Array.isArray(tData.transfer_custom_fields)
+        ? tData.transfer_custom_fields
+        : null;
+
+    // Mavjud transfer bo'lsa (tahrirlash rejimida) — faqat shu arizaga tegishli bo'lsa yangilaymiz
     if (opts.existingTransferId) {
       const existingTransfer = await transferRepo.findOne({
         where: { id: opts.existingTransferId },
       });
       if (existingTransfer) {
+        const isOwnedByCurrentApp =
+          (opts.applicationId && existingTransfer.application_id === opts.applicationId) ||
+          (opts.allowedPrimaryTransferId &&
+            existingTransfer.id === opts.allowedPrimaryTransferId) ||
+          (!opts.applicationId && !existingTransfer.application_id);
+        if (!isOwnedByCurrentApp) {
+          throw new ForbiddenException(
+            'Boshqa arizaga tegishli o‘tkazmani o‘zgartirish mumkin emas',
+          );
+        }
+
         existingTransfer.amount = parsedAmount;
         existingTransfer.currency = currency;
         existingTransfer.payment_provider_id = providerId;
@@ -608,6 +651,31 @@ export class ApplicationsResolverService {
           existingTransfer.application_id = opts.applicationId;
         }
         await transferRepo.save(existingTransfer);
+
+        if (rawTransferFields && rawTransferFields.length > 0) {
+          if (typeof transferCustomFieldRepo.delete === 'function') {
+            await transferCustomFieldRepo.delete({ transfer_id: existingTransfer.id });
+          }
+          const tFields = rawTransferFields.map((tf: Record<string, unknown>, idx: number) =>
+            transferCustomFieldRepo.create({
+              transfer_id: existingTransfer.id,
+              label: typeof tf.label === 'string' ? tf.label : 'Qo‘shimcha ma‘lumot',
+              key: typeof tf.key === 'string' ? tf.key : `field_${idx}`,
+              type: (typeof tf.type === 'string'
+                ? tf.type
+                : opts.defaultCustomFieldType) as TransferCustomFieldType,
+              value: tf.value ?? null,
+              card_id: typeof tf.card_id === 'string' ? tf.card_id : null,
+              citizen_id: typeof tf.citizen_id === 'string' ? tf.citizen_id : null,
+              bank_id: typeof tf.bank_id === 'string' ? tf.bank_id : null,
+              payment_provider_id:
+                typeof tf.payment_provider_id === 'string' ? tf.payment_provider_id : null,
+              order: idx,
+            }),
+          );
+          await transferCustomFieldRepo.save(tFields);
+        }
+
         return existingTransfer.id;
       }
     }
@@ -648,11 +716,6 @@ export class ApplicationsResolverService {
     });
     const savedTransfer = await transferRepo.save(createdTransfer);
 
-    const rawTransferFields = Array.isArray(tData.custom_fields)
-      ? tData.custom_fields
-      : Array.isArray(tData.transfer_custom_fields)
-        ? tData.transfer_custom_fields
-        : null;
     if (rawTransferFields && rawTransferFields.length > 0) {
       const tFields = rawTransferFields.map((tf: Record<string, unknown>, idx: number) =>
         transferCustomFieldRepo.create({
@@ -692,6 +755,7 @@ export class ApplicationsResolverService {
     const bankRepo = manager.getRepository(Bank);
 
     const clientKeyToTransferId = new Map<string, string>();
+    const pendingParentLinks: Array<{ transferId: string; parentClientKey: string }> = [];
     if (opts?.primaryTransferId) {
       clientKeyToTransferId.set('__primary__', opts.primaryTransferId);
     }
@@ -1011,18 +1075,23 @@ export class ApplicationsResolverService {
           typeof inlineTr.parent_transfer_id === 'string' && inlineTr.parent_transfer_id.trim()
             ? inlineTr.parent_transfer_id.trim()
             : null;
-        const resolvedParentTransferId =
-          (parentClientKey ? clientKeyToTransferId.get(parentClientKey) : null) ||
-          explicitParentTransferId ||
-          null;
+        const resolvedByClientKey = parentClientKey
+          ? (clientKeyToTransferId.get(parentClientKey) ?? null)
+          : null;
+        const resolvedParentTransferId = resolvedByClientKey || explicitParentTransferId || null;
 
         transferId = await this.upsertTransferFromInlineData(manager, inlineTr, {
           existingTransferId: transferId,
+          allowedPrimaryTransferId: opts?.primaryTransferId ?? null,
           senderCardId: cardId,
           applicationId,
           defaultCustomFieldType: TransferCustomFieldType.TEXT,
           parentTransferId: resolvedParentTransferId,
         });
+
+        if (transferId && parentClientKey && !resolvedByClientKey) {
+          pendingParentLinks.push({ transferId, parentClientKey });
+        }
       }
 
       if (transferId && typeof f.client_key === 'string' && f.client_key.trim()) {
@@ -1045,6 +1114,19 @@ export class ApplicationsResolverService {
           order: f.order ?? 0,
         }),
       );
+    }
+
+    // 2-pass: agar child tranzit hop parentdan oldin kelgan bo'lsa, parent_transfer_id ni bog'laymiz
+    if (pendingParentLinks.length > 0) {
+      const transferRepo = manager.getRepository(Transfer);
+      for (const link of pendingParentLinks) {
+        const resolvedParentId = clientKeyToTransferId.get(link.parentClientKey);
+        if (!resolvedParentId) continue;
+        if (resolvedParentId === link.transferId) {
+          throw new BadRequestException('O‘tkazma o‘ziga ota-o‘tkazma bo‘la olmaydi');
+        }
+        await transferRepo.update(link.transferId, { parent_transfer_id: resolvedParentId });
+      }
     }
 
     return entities;
@@ -1076,6 +1158,7 @@ export class ApplicationsResolverService {
     let rejectionReasonId = dto.rejection_reason_id !== undefined ? dto.rejection_reason_id : null;
     let decisionTypeId = dto.decision_type_id !== undefined ? dto.decision_type_id : null;
 
+    let existingAppTransferId: string | null = null;
     if (applicationId) {
       const existingApp = await applicationRepo.findOne({
         where: { id: applicationId },
@@ -1094,6 +1177,7 @@ export class ApplicationsResolverService {
         },
       });
       if (existingApp) {
+        existingAppTransferId = existingApp.transfer_id ?? null;
         if (
           !citizenId &&
           existingApp.citizen_id &&
@@ -1495,6 +1579,7 @@ export class ApplicationsResolverService {
     if (dto.transfer_data && Object.keys(dto.transfer_data).length > 0) {
       transferId = await this.upsertTransferFromInlineData(manager, dto.transfer_data, {
         existingTransferId: transferId,
+        allowedPrimaryTransferId: existingAppTransferId,
         senderCardId: cardId,
         applicationId: applicationId || null,
         defaultCustomFieldType: TransferCustomFieldType.STRING,
@@ -1503,10 +1588,21 @@ export class ApplicationsResolverService {
       const transferRepo = manager.getRepository(Transfer);
       const existingTransfer = await transferRepo.findOne({
         where: { id: transferId },
-        select: { id: true, sender_card_id: true },
+        select: { id: true, sender_card_id: true, application_id: true },
       });
-      if (existingTransfer && existingTransfer.sender_card_id !== cardId) {
-        await transferRepo.update(transferId, { sender_card_id: cardId });
+      if (existingTransfer) {
+        const isOwned =
+          (applicationId && existingTransfer.application_id === applicationId) ||
+          (existingAppTransferId && existingTransfer.id === existingAppTransferId) ||
+          !existingTransfer.application_id;
+        if (!isOwned) {
+          throw new ForbiddenException(
+            'Boshqa arizaga tegishli o‘tkazmani biriktirish mumkin emas',
+          );
+        }
+        if (existingTransfer.sender_card_id !== cardId) {
+          await transferRepo.update(transferId, { sender_card_id: cardId });
+        }
       }
     }
 
@@ -1523,8 +1619,9 @@ export class ApplicationsResolverService {
       statusCode = st.code || st.name;
     } else if (dto.status && dto.status.trim()) {
       const cleanStatus = dto.status.trim();
+      const escapedStatus = escapeLikePattern(cleanStatus);
       const st = await statusRepo.findOne({
-        where: [{ code: ILike(cleanStatus) }, { name: ILike(cleanStatus) }],
+        where: [{ code: ILike(escapedStatus) }, { name: ILike(escapedStatus) }],
       });
       if (!st) {
         throw new BadRequestException(

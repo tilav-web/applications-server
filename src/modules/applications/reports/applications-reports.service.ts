@@ -1615,6 +1615,18 @@ export class ApplicationsReportsService {
           AND UPPER(COALESCE(application_status.category, '')) NOT IN ('OPEN', 'NEW')
           AND UPPER(COALESCE(application_status.code, app.status, '')) != 'YANGI'`,
         );
+      } else {
+        const rawStatus = dto.status.trim();
+        const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+          rawStatus,
+        );
+        if (isUuid) {
+          qb.andWhere('app.status_id = :exactStatusId', { exactStatusId: rawStatus });
+        } else {
+          qb.andWhere("UPPER(COALESCE(application_status.code, app.status, '')) = :exactStatus", {
+            exactStatus: st,
+          });
+        }
       }
     }
 

@@ -74,6 +74,8 @@ export class ImportJobsService implements OnModuleInit, OnModuleDestroy {
   private readonly jobsMap = new Map<string, ImportJobState>();
   private readonly userJobIdsMap = new Map<string, string[]>();
   private readonly lastPersistAt = new Map<string, number>();
+  private readonly saveChains = new Map<string, Promise<void>>();
+  private readonly maxInMemoryJobs = 100;
 
   /** Redis/BullMQ o'chiq bo'lsa lokal ketma-ket navbat zanjiri */
   private fallbackChain: Promise<void> = Promise.resolve();
@@ -95,6 +97,8 @@ export class ImportJobsService implements OnModuleInit, OnModuleDestroy {
 
   async onModuleInit(): Promise<void> {
     await fs.mkdir(this.tempDir, { recursive: true }).catch(() => undefined);
+    // Cleanup orphaned temp .xlsx files older than 2 hours from prior crashes/restarts
+    await this.cleanupStaleTempFiles();
 
     if (process.env.DISABLE_BACKGROUND_JOBS === 'true') {
       return;
@@ -251,7 +255,18 @@ export class ImportJobsService implements OnModuleInit, OnModuleDestroy {
     };
 
     if (this.isBullReady && this.queue) {
-      await this.queue.add(params.entityType, payload, { jobId });
+      try {
+        await this.queue.add(params.entityType, payload, { jobId });
+      } catch (err) {
+        await fs.unlink(filePath).catch(() => undefined);
+        initialState.status = 'FAILED';
+        initialState.phaseLabel = 'Navbatga qo‘yishda xatolik yuz berdi';
+        initialState.errorMessage =
+          err instanceof Error ? err.message : 'Import navbatiga ulanib bo‘lmadi';
+        initialState.finishedAt = new Date().toISOString();
+        await this.saveState(initialState, true);
+        throw err;
+      }
     } else {
       // Redis ulanmagan holatda ham ketma-ket (FIFO) fonda ishlaydi
       this.fallbackChain = this.fallbackChain
@@ -294,13 +309,16 @@ export class ImportJobsService implements OnModuleInit, OnModuleDestroy {
   }
 
   async getJobById(jobId: string, currentUser?: JwtAccessPayload): Promise<ImportJobState> {
+    if (!currentUser) {
+      throw new ForbiddenException('Foydalanuvchi aniqlanmadi');
+    }
     const state = await this.loadState(jobId);
     if (!state) {
       throw new NotFoundException('Import jarayoni topilmadi yoki muddati tugagan');
     }
 
-    const isPrivileged = currentUser?.role === Role.SUPER_ADMIN || currentUser?.role === Role.ADMIN;
-    if (currentUser && !isPrivileged && state.authSub !== currentUser.sub) {
+    const isPrivileged = currentUser.role === Role.SUPER_ADMIN || currentUser.role === Role.ADMIN;
+    if (!isPrivileged && state.authSub !== currentUser.sub) {
       throw new ForbiddenException('Ushbu import jarayonini ko‘rishga ruxsat yo‘q');
     }
 
@@ -510,8 +528,54 @@ export class ImportJobsService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  private async cleanupStaleTempFiles(): Promise<void> {
+    try {
+      const files = await fs.readdir(this.tempDir);
+      const cutoff = Date.now() - 2 * 60 * 60 * 1000;
+      for (const name of files) {
+        if (!name.endsWith('.xlsx')) continue;
+        const full = path.join(this.tempDir, name);
+        const stat = await fs.stat(full).catch(() => null);
+        if (stat && stat.mtimeMs < cutoff) {
+          await fs.unlink(full).catch(() => undefined);
+        }
+      }
+    } catch {
+      // ignore temp cleanup errors
+    }
+  }
+
+  private sanitizeStateForStorage(state: ImportJobState): ImportJobState {
+    const copy: ImportJobState = { ...state };
+    if (
+      copy.details?.errorReportBase64 &&
+      copy.details.errorReportBase64.length > 4 * 1024 * 1024
+    ) {
+      copy.details = {
+        ...copy.details,
+        errorReportBase64: null,
+      };
+    }
+    return copy;
+  }
+
+  private setInMemoryState(state: ImportJobState): void {
+    // Refresh insertion order for LRU eviction
+    this.jobsMap.delete(state.jobId);
+    this.jobsMap.set(state.jobId, state);
+    if (this.jobsMap.size > this.maxInMemoryJobs) {
+      const oldestKey = this.jobsMap.keys().next().value;
+      if (oldestKey) {
+        this.jobsMap.delete(oldestKey);
+        this.lastPersistAt.delete(oldestKey);
+        this.saveChains.delete(oldestKey);
+      }
+    }
+  }
+
   private async saveState(state: ImportJobState, forceRedis = false): Promise<void> {
-    this.jobsMap.set(state.jobId, { ...state });
+    const sanitized = this.sanitizeStateForStorage(state);
+    this.setInMemoryState(sanitized);
 
     const now = Date.now();
     const last = this.lastPersistAt.get(state.jobId) || 0;
@@ -520,40 +584,35 @@ export class ImportJobsService implements OnModuleInit, OnModuleDestroy {
     }
     this.lastPersistAt.set(state.jobId, now);
 
-    // Katta base64 hisobotni Redis ga yozishda xavfsizlik: 4MB gacha saqlaymiz
-    const redisCopy: ImportJobState = { ...state };
-    if (
-      redisCopy.details?.errorReportBase64 &&
-      redisCopy.details.errorReportBase64.length > 4 * 1024 * 1024
-    ) {
-      redisCopy.details = {
-        ...redisCopy.details,
-        errorReportBase64: null,
-      };
-    }
-
-    await this.redisService.set(
-      `${JOB_REDIS_PREFIX}${state.jobId}`,
-      JSON.stringify(redisCopy),
-      JOB_TTL_SECONDS,
-    );
+    // Per-job serialized write chain prevents stale progress writes from overwriting COMPLETED/FAILED
+    const prev = this.saveChains.get(state.jobId) || Promise.resolve();
+    const next = prev
+      .catch(() => undefined)
+      .then(async () => {
+        await this.redisService.set(
+          `${JOB_REDIS_PREFIX}${sanitized.jobId}`,
+          JSON.stringify(sanitized),
+          JOB_TTL_SECONDS,
+        );
+      });
+    this.saveChains.set(state.jobId, next);
+    await next;
   }
 
   private async loadState(jobId: string): Promise<ImportJobState | null> {
-    const inMem = this.jobsMap.get(jobId);
-    if (inMem) return inMem;
-
+    // Prefer Redis for multi-instance consistency; fallback to in-memory cache when Redis is offline
     const fromRedisRaw = await this.redisService.get(`${JOB_REDIS_PREFIX}${jobId}`);
     if (fromRedisRaw) {
       try {
         const parsed = JSON.parse(fromRedisRaw) as ImportJobState;
-        this.jobsMap.set(jobId, parsed);
+        this.setInMemoryState(parsed);
         return parsed;
       } catch {
-        return null;
+        // fallback to memory if corrupt
       }
     }
-    return null;
+
+    return this.jobsMap.get(jobId) ?? null;
   }
 
   private async registerUserJob(authSub: string, jobId: string): Promise<void> {

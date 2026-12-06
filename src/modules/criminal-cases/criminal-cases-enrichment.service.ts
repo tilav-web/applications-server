@@ -1,6 +1,6 @@
 import * as crypto from 'node:crypto';
 
-import { Injectable, Logger } from '@nestjs/common';
+import { ConflictException, Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, In, Repository } from 'typeorm';
 
@@ -45,6 +45,7 @@ function maskCardNumber(digits: string): string {
 @Injectable()
 export class CriminalCasesEnrichmentService {
   private readonly logger = new Logger(CriminalCasesEnrichmentService.name);
+  private isReanalyzing = false;
 
   constructor(
     @InjectRepository(CriminalCase)
@@ -279,7 +280,7 @@ export class CriminalCasesEnrichmentService {
         continue;
       }
 
-      const key = parsed.fullName.toLowerCase();
+      const key = `${inv.investigating_organ_id || ''}::${inv.district_id || ''}::${parsed.fullName.toLowerCase()}`;
       const existingCanon = canonicalByLower.get(key);
 
       if (existingCanon && existingCanon.id !== inv.id) {
@@ -321,45 +322,47 @@ export class CriminalCasesEnrichmentService {
    * (masalan tergovchining copy-paste xatosi) ma'lumot sifati ogohlantirishini belgilaydi.
    */
   async refreshDataQualityWarnings(): Promise<number> {
-    await this.dataSource.query(`
-      UPDATE "criminal_cases"
-      SET "has_data_quality_warning" = false, "data_quality_notes" = NULL
-      WHERE "is_deleted" = false AND "has_data_quality_warning" = true;
-    `);
+    return this.dataSource.transaction(async (manager) => {
+      await manager.query(`
+        UPDATE "criminal_cases"
+        SET "has_data_quality_warning" = false, "data_quality_notes" = NULL
+        WHERE "is_deleted" = false AND "has_data_quality_warning" = true;
+      `);
 
-    const flagged = await this.dataSource.query<Array<{ id: string }>>(`
-      WITH suspect_copy_paste AS (
-        SELECT
-          ccc.card_id,
-          c.card_number,
-          COUNT(DISTINCT cc.id) AS case_cnt,
-          COUNT(DISTINCT COALESCE(NULLIF(LOWER(TRIM(cc.victim_full_name)), ''), cc.id::text)) AS victim_cnt
-        FROM "criminal_case_cards" ccc
-        JOIN "criminal_cases" cc ON cc.id = ccc.criminal_case_id AND cc.is_deleted = false
-        JOIN "cards" c ON c.id = ccc.card_id
-        WHERE ccc.role IN ('VICTIM', 'UNKNOWN')
-        GROUP BY ccc.card_id, c.card_number
-        HAVING COUNT(DISTINCT cc.id) >= 3
-           AND COUNT(DISTINCT COALESCE(NULLIF(LOWER(TRIM(cc.victim_full_name)), ''), cc.id::text)) >= 3
-      ),
-      targets AS (
-        SELECT
-          ccc.criminal_case_id,
-          STRING_AGG(DISTINCT (scp.card_number || ' (' || scp.case_cnt || ' ta ishda)'), ', ') AS note
-        FROM "criminal_case_cards" ccc
-        JOIN suspect_copy_paste scp ON scp.card_id = ccc.card_id
-        GROUP BY ccc.criminal_case_id
-      )
-      UPDATE "criminal_cases" cc
-      SET
-        "has_data_quality_warning" = true,
-        "data_quality_notes" = LEFT('Karta bir nechta jabrlanuvchida takrorlangan (copy-paste tekshiruvi): ' || t.note, 255)
-      FROM targets t
-      WHERE cc.id = t.criminal_case_id AND cc.is_deleted = false
-      RETURNING cc.id;
-    `);
+      const flagged = await manager.query<Array<{ id: string }>>(`
+        WITH suspect_copy_paste AS (
+          SELECT
+            ccc.card_id,
+            c.card_number,
+            COUNT(DISTINCT cc.id) AS case_cnt,
+            COUNT(DISTINCT COALESCE(NULLIF(LOWER(TRIM(cc.victim_full_name)), ''), cc.id::text)) AS victim_cnt
+          FROM "criminal_case_cards" ccc
+          JOIN "criminal_cases" cc ON cc.id = ccc.criminal_case_id AND cc.is_deleted = false
+          JOIN "cards" c ON c.id = ccc.card_id
+          WHERE ccc.role IN ('VICTIM', 'UNKNOWN')
+          GROUP BY ccc.card_id, c.card_number
+          HAVING COUNT(DISTINCT cc.id) >= 3
+             AND COUNT(DISTINCT COALESCE(NULLIF(LOWER(TRIM(cc.victim_full_name)), ''), cc.id::text)) >= 3
+        ),
+        targets AS (
+          SELECT
+            ccc.criminal_case_id,
+            STRING_AGG(DISTINCT (scp.card_number || ' (' || scp.case_cnt || ' ta ishda)'), ', ') AS note
+          FROM "criminal_case_cards" ccc
+          JOIN suspect_copy_paste scp ON scp.card_id = ccc.card_id
+          GROUP BY ccc.criminal_case_id
+        )
+        UPDATE "criminal_cases" cc
+        SET
+          "has_data_quality_warning" = true,
+          "data_quality_notes" = LEFT('Karta bir nechta jabrlanuvchida takrorlangan (copy-paste tekshiruvi): ' || t.note, 255)
+        FROM targets t
+        WHERE cc.id = t.criminal_case_id AND cc.is_deleted = false
+        RETURNING cc.id;
+      `);
 
-    return flagged.length;
+      return flagged.length;
+    });
   }
 
   /**
@@ -371,148 +374,156 @@ export class CriminalCasesEnrichmentService {
    * - Copy-paste / ma'lumot sifati anomaliyalari belgilanadi
    */
   async reanalyzeAll(): Promise<ReanalyzeCriminalCasesResult> {
-    this.logger.log('Qo‘zg‘atilgan jinoyatlarni to‘liq qayta tahlil qilish boshlandi...');
+    if (this.isReanalyzing) {
+      throw new ConflictException('Qayta tahlil qilish jarayoni allaqachon ketmoqda');
+    }
+    this.isReanalyzing = true;
+    try {
+      this.logger.log('Qo‘zg‘atilgan jinoyatlarni to‘liq qayta tahlil qilish boshlandi...');
 
-    const { cleanedCount, removedBogusCount } = await this.cleanInvestigators();
-    const methodMap = await this.getCrimeMethodCodeMap();
+      const { cleanedCount, removedBogusCount } = await this.cleanInvestigators();
+      const methodMap = await this.getCrimeMethodCodeMap();
 
-    const totalRowRes = await this.criminalCaseRepo.count({ where: { is_deleted: false } });
-    const BATCH = 500;
+      const totalRowRes = await this.criminalCaseRepo.count({ where: { is_deleted: false } });
+      const BATCH = 500;
 
-    let totalAnalyzed = 0;
-    let solvedCount = 0;
-    let withDamageCount = 0;
-    let withMethodCount = 0;
-    let withVictimCount = 0;
-    let linkedCardsCount = 0;
-    let linkedPhonesCount = 0;
+      let totalAnalyzed = 0;
+      let solvedCount = 0;
+      let withDamageCount = 0;
+      let withMethodCount = 0;
+      let withVictimCount = 0;
+      let linkedCardsCount = 0;
+      let linkedPhonesCount = 0;
 
-    for (let offset = 0; offset < totalRowRes; offset += BATCH) {
-      const batch = await this.criminalCaseRepo.find({
-        where: { is_deleted: false },
-        relations: {
-          crime: true,
-          district: true,
-          neighborhood: true,
-          investigating_organ: true,
-          investigator: true,
-        },
-        order: { id: 'ASC' },
-        skip: offset,
-        take: BATCH,
-      });
-      if (batch.length === 0) break;
-
-      const syncEntries: Array<{
-        criminalCaseId: string;
-        cards: ExtractedCardMention[];
-        phoneNumbers: string[];
-      }> = [];
-
-      const toSave: CriminalCase[] = [];
-
-      for (const cc of batch) {
-        const { proceduralStage, isSolved } = deriveProceduralStageAndSolved({
-          solvedRaw: cc.solved_raw,
-          investigationResult: cc.investigation_result,
-          cardApprovalStatus: cc.card_approval_status,
+      for (let offset = 0; offset < totalRowRes; offset += BATCH) {
+        const batch = await this.criminalCaseRepo.find({
+          where: { is_deleted: false },
+          relations: {
+            crime: true,
+            district: true,
+            neighborhood: true,
+            investigating_organ: true,
+            investigator: true,
+          },
+          order: { id: 'ASC' },
+          skip: offset,
+          take: BATCH,
         });
+        if (batch.length === 0) break;
 
-        const insights = analyzeCriminalCaseFabula(
-          cc.fabula,
-          cc.crime?.article || cc.crime_article_raw,
-        );
+        const syncEntries: Array<{
+          criminalCaseId: string;
+          cards: ExtractedCardMention[];
+          phoneNumbers: string[];
+        }> = [];
 
-        cc.procedural_stage = proceduralStage;
-        cc.is_solved = isSolved;
-        cc.extracted_card_numbers = insights.cardNumbers;
-        cc.extracted_phone_numbers = insights.phoneNumbers;
-        cc.damage_amount =
-          insights.damageAmount !== null ? insights.damageAmount.toFixed(2) : cc.damage_amount;
-        cc.damage_currency =
-          insights.damageAmount !== null ? insights.damageCurrency : cc.damage_currency || 'UZS';
-        cc.crime_method_id = insights.crimeMethodCode
-          ? methodMap.get(insights.crimeMethodCode.toLowerCase()) || cc.crime_method_id
-          : cc.crime_method_id;
-        cc.platform = insights.platform || cc.platform;
-        cc.appeal_channel = insights.appealChannel || cc.appeal_channel;
-        cc.appeal_number_raw = insights.appealNumberRaw || cc.appeal_number_raw;
-        cc.victim_full_name = insights.victimFullName || cc.victim_full_name;
-        cc.victim_birth_date = insights.victimBirthDate || cc.victim_birth_date;
-        cc.fabula_search_latin = buildCriminalCaseSearchLatin({
-          case_number: cc.case_number,
-          external_stat_id: cc.external_stat_id,
-          previous_case_numbers: cc.previous_case_numbers,
-          fabula: cc.fabula,
-          investigator_raw: cc.investigator_raw,
-          investigator_name: cc.investigator?.full_name,
-          organ_name: cc.investigating_organ?.name,
-          district_name: cc.district?.name,
-          neighborhood_name: cc.neighborhood?.name,
-          crime_article: cc.crime?.article || cc.crime_article_raw,
-          officer_notes: cc.officer_notes,
-          victim_full_name: cc.victim_full_name,
-          appeal_number_raw: cc.appeal_number_raw,
-        });
+        const toSave: CriminalCase[] = [];
 
-        toSave.push(cc);
-        if (insights.cards.length > 0 || insights.phoneNumbers.length > 0) {
-          syncEntries.push({
-            criminalCaseId: cc.id,
-            cards: insights.cards,
-            phoneNumbers: insights.phoneNumbers,
+        for (const cc of batch) {
+          const { proceduralStage, isSolved } = deriveProceduralStageAndSolved({
+            solvedRaw: cc.solved_raw,
+            investigationResult: cc.investigation_result,
+            cardApprovalStatus: cc.card_approval_status,
           });
+
+          const insights = analyzeCriminalCaseFabula(
+            cc.fabula,
+            cc.crime?.article || cc.crime_article_raw,
+          );
+
+          cc.procedural_stage = proceduralStage;
+          cc.is_solved = isSolved;
+          cc.extracted_card_numbers = insights.cardNumbers;
+          cc.extracted_phone_numbers = insights.phoneNumbers;
+          cc.damage_amount =
+            insights.damageAmount !== null ? insights.damageAmount.toFixed(2) : cc.damage_amount;
+          cc.damage_currency =
+            insights.damageAmount !== null ? insights.damageCurrency : cc.damage_currency || 'UZS';
+          cc.crime_method_id = insights.crimeMethodCode
+            ? methodMap.get(insights.crimeMethodCode.toLowerCase()) || cc.crime_method_id
+            : cc.crime_method_id;
+          cc.platform = insights.platform || cc.platform;
+          cc.appeal_channel = insights.appealChannel || cc.appeal_channel;
+          cc.appeal_number_raw = insights.appealNumberRaw || cc.appeal_number_raw;
+          cc.victim_full_name = insights.victimFullName || cc.victim_full_name;
+          cc.victim_birth_date = insights.victimBirthDate || cc.victim_birth_date;
+          cc.fabula_search_latin = buildCriminalCaseSearchLatin({
+            case_number: cc.case_number,
+            external_stat_id: cc.external_stat_id,
+            previous_case_numbers: cc.previous_case_numbers,
+            fabula: cc.fabula,
+            investigator_raw: cc.investigator_raw,
+            investigator_name: cc.investigator?.full_name,
+            organ_name: cc.investigating_organ?.name,
+            district_name: cc.district?.name,
+            neighborhood_name: cc.neighborhood?.name,
+            crime_article: cc.crime?.article || cc.crime_article_raw,
+            officer_notes: cc.officer_notes,
+            victim_full_name: cc.victim_full_name,
+            appeal_number_raw: cc.appeal_number_raw,
+          });
+
+          toSave.push(cc);
+          if (insights.cards.length > 0 || insights.phoneNumbers.length > 0) {
+            syncEntries.push({
+              criminalCaseId: cc.id,
+              cards: insights.cards,
+              phoneNumbers: insights.phoneNumbers,
+            });
+          }
+
+          totalAnalyzed++;
+          if (cc.is_solved) solvedCount++;
+          if (cc.damage_amount !== null) withDamageCount++;
+          if (cc.crime_method_id) withMethodCount++;
+          if (cc.victim_full_name) withVictimCount++;
         }
 
-        totalAnalyzed++;
-        if (cc.is_solved) solvedCount++;
-        if (cc.damage_amount !== null) withDamageCount++;
-        if (cc.crime_method_id) withMethodCount++;
-        if (cc.victim_full_name) withVictimCount++;
+        // Relation ob'ektlarini tozalab tezda saqlaymiz (cascade xatolarini oldini olish uchun)
+        await this.criminalCaseRepo.save(
+          toSave.map((c) => ({
+            id: c.id,
+            procedural_stage: c.procedural_stage,
+            is_solved: c.is_solved,
+            extracted_card_numbers: c.extracted_card_numbers,
+            extracted_phone_numbers: c.extracted_phone_numbers,
+            damage_amount: c.damage_amount,
+            damage_currency: c.damage_currency,
+            crime_method_id: c.crime_method_id,
+            platform: c.platform,
+            appeal_channel: c.appeal_channel,
+            appeal_number_raw: c.appeal_number_raw,
+            victim_full_name: c.victim_full_name,
+            victim_birth_date: c.victim_birth_date,
+            fabula_search_latin: c.fabula_search_latin,
+          })),
+          { chunk: 100 },
+        );
+
+        const synced = await this.syncCardsAndPhonesForCases(syncEntries);
+        linkedCardsCount += synced.linkedCardsCount;
+        linkedPhonesCount += synced.linkedPhonesCount;
       }
 
-      // Relation ob'ektlarini tozalab tezda saqlaymiz (cascade xatolarini oldini olish uchun)
-      await this.criminalCaseRepo.save(
-        toSave.map((c) => ({
-          id: c.id,
-          procedural_stage: c.procedural_stage,
-          is_solved: c.is_solved,
-          extracted_card_numbers: c.extracted_card_numbers,
-          extracted_phone_numbers: c.extracted_phone_numbers,
-          damage_amount: c.damage_amount,
-          damage_currency: c.damage_currency,
-          crime_method_id: c.crime_method_id,
-          platform: c.platform,
-          appeal_channel: c.appeal_channel,
-          appeal_number_raw: c.appeal_number_raw,
-          victim_full_name: c.victim_full_name,
-          victim_birth_date: c.victim_birth_date,
-          fabula_search_latin: c.fabula_search_latin,
-        })),
-        { chunk: 100 },
-      );
+      const dataQualityWarningsCount = await this.refreshDataQualityWarnings();
 
-      const synced = await this.syncCardsAndPhonesForCases(syncEntries);
-      linkedCardsCount += synced.linkedCardsCount;
-      linkedPhonesCount += synced.linkedPhonesCount;
+      const summary: ReanalyzeCriminalCasesResult = {
+        totalAnalyzed,
+        solvedCount,
+        withDamageCount,
+        withMethodCount,
+        withVictimCount,
+        linkedCardsCount,
+        linkedPhonesCount,
+        cleanedInvestigatorsCount: cleanedCount,
+        removedBogusInvestigatorsCount: removedBogusCount,
+        dataQualityWarningsCount,
+      };
+
+      this.logger.log(`Qayta tahlil yakunlandi: ${JSON.stringify(summary)}`);
+      return summary;
+    } finally {
+      this.isReanalyzing = false;
     }
-
-    const dataQualityWarningsCount = await this.refreshDataQualityWarnings();
-
-    const summary: ReanalyzeCriminalCasesResult = {
-      totalAnalyzed,
-      solvedCount,
-      withDamageCount,
-      withMethodCount,
-      withVictimCount,
-      linkedCardsCount,
-      linkedPhonesCount,
-      cleanedInvestigatorsCount: cleanedCount,
-      removedBogusInvestigatorsCount: removedBogusCount,
-      dataQualityWarningsCount,
-    };
-
-    this.logger.log(`Qayta tahlil yakunlandi: ${JSON.stringify(summary)}`);
-    return summary;
   }
 }

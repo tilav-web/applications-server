@@ -1,3 +1,5 @@
+import { ForbiddenException } from '@nestjs/common';
+
 import { Role } from '../../common/enums/role.enum';
 import { ImportJobsService } from './import-jobs.service';
 
@@ -83,5 +85,63 @@ describe('ImportJobsService', () => {
     expect(completed.createdCount).toBe(2);
     expect(notified).toHaveLength(1);
     expect((notified[0].payload as { title: string }).title).toContain('Excel import yakunlandi');
+  });
+
+  it('rejects unauthenticated getJobById and prefers fresh Redis state over stale memory cache', async () => {
+    const redisStore = new Map<string, string>();
+    const redisService = {
+      get: jest.fn((k: string) => Promise.resolve(redisStore.get(k) ?? null)),
+      set: jest.fn((k: string, v: string) => {
+        redisStore.set(k, v);
+        return Promise.resolve();
+      }),
+    };
+    const service = new ImportJobsService(
+      { get: jest.fn(() => '') } as never,
+      redisService as never,
+      { notifyUser: jest.fn() } as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      { findOne: jest.fn(() => Promise.resolve({ id: 'u-1', auth_id: 'auth-1' })) } as never,
+    );
+
+    await expect(service.getJobById('job-1', undefined)).rejects.toThrow(ForbiddenException);
+
+    // Seed Redis with updated state from another worker pod
+    redisStore.set(
+      'uvd:import_job:job-multi',
+      JSON.stringify({
+        jobId: 'job-multi',
+        entityType: 'APPLICATIONS',
+        fileName: 'a.xlsx',
+        fileSize: 10,
+        userId: 'u-1',
+        authSub: 'auth-1',
+        status: 'COMPLETED',
+        phaseLabel: 'Done',
+        totalRows: 5,
+        processedRows: 5,
+        percent: 100,
+        createdCount: 5,
+        updatedCount: 0,
+        skippedCount: 0,
+        errorCount: 0,
+        caseNumberChangedCount: 0,
+        startedAt: new Date().toISOString(),
+        finishedAt: new Date().toISOString(),
+        elapsedMs: 100,
+        estimatedRemainingSec: 0,
+        errorMessage: null,
+        linkUrl: '/applications',
+      }),
+    );
+
+    const state = await service.getJobById('job-multi', {
+      sub: 'auth-1',
+      role: Role.STAFF,
+    } as never);
+    expect(state.status).toBe('COMPLETED');
+    expect(state.createdCount).toBe(5);
   });
 });

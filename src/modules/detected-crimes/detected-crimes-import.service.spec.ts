@@ -269,7 +269,7 @@ describe('DetectedCrimesImportService (1-Shakl / tahliliy_hisobot & Bulk JI Upda
         ]),
       ),
       create: jest.fn((d: Partial<DecisionType>) => ({ ...d }) as DecisionType),
-      save: jest.fn((d: DecisionType) => Promise.resolve({ id: 'dt-new', ...d })),
+      save: jest.fn((d: DecisionType) => Promise.resolve({ ...d, id: d.id || 'dt-new' })),
     };
 
     const crimeStatusRepo = {

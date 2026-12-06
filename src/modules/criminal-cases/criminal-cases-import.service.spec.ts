@@ -101,10 +101,10 @@ describe('CriminalCasesImportService & Utils', () => {
       save: jest.fn((entity: CriminalCase) => {
         const idx = storedCases.findIndex((c) => c.id === entity.id);
         if (idx >= 0) {
-          storedCases[idx] = { ...entity };
+          storedCases[idx] = { ...entity } as CriminalCase;
           return Promise.resolve(storedCases[idx]);
         }
-        storedCases.push({ ...entity });
+        storedCases.push({ ...entity } as CriminalCase);
         return Promise.resolve(entity);
       }),
     };

@@ -822,7 +822,8 @@ export class CriminalCasesStatisticsService {
     });
 
     const dateTag = new Date().toISOString().slice(0, 10);
-    const fileName = `Jinoyat_Ishlari_Tumanlar_Statistikasi_${report.period}_${dateTag}.xlsx`;
+    const safePeriod = String(report.period || 'all').replace(/[^a-zA-Z0-9_-]/g, '') || 'all';
+    const fileName = `Jinoyat_Ishlari_Tumanlar_Statistikasi_${safePeriod}_${dateTag}.xlsx`;
     params.res.setHeader(
       'Content-Type',
       'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
