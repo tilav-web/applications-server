@@ -240,4 +240,20 @@ describe('ExtensionsService', () => {
     expect(moduleRef.get(JwtAuthGuard)).toBeDefined();
     await moduleRef.close();
   });
+
+  it('returns public release metadata without sensitive fields', async () => {
+    const { service, extensionRepo } = createService();
+    extensionRepo.findOne.mockResolvedValue(
+      makeExtension({ version: '0.2.0', download_url: '/downloads/local-voice-bridge.exe' }),
+    );
+
+    const release = await service.getPublicRelease('local_voice_bridge');
+    expect(release).toEqual({
+      code: 'local_voice_bridge',
+      name: 'Ovozli yozish (Local Voice Bridge)',
+      version: '0.2.0',
+      download_url: '/downloads/local-voice-bridge.exe',
+      is_globally_enabled: true,
+    });
+  });
 });

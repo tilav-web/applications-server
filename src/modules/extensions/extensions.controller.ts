@@ -14,16 +14,25 @@ import {
 import { ExtensionsService } from './extensions.service';
 
 @Controller('extensions')
-@UseGuards(JwtAuthGuard, RolesGuard)
 export class ExtensionsController {
   constructor(private readonly extensionsService: ExtensionsService) {}
 
+  /**
+   * Public read-only release metadata for desktop bridge auto-update checks (no user data/secrets).
+   */
+  @Get('public/:code/release')
+  getPublicRelease(@Param('code') code: string) {
+    return this.extensionsService.getPublicRelease(code);
+  }
+
   @Get('my')
+  @UseGuards(JwtAuthGuard, RolesGuard)
   getMyExtensions(@CurrentUser() user: JwtAccessPayload) {
     return this.extensionsService.getMyExtensions(user.sub, user.role);
   }
 
   @Patch('my/:code')
+  @UseGuards(JwtAuthGuard, RolesGuard)
   updateMyExtension(
     @CurrentUser() user: JwtAccessPayload,
     @Param('code') code: string,
@@ -33,18 +42,21 @@ export class ExtensionsController {
   }
 
   @Get('admin')
+  @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(Role.SUPER_ADMIN)
   listAllForAdmin() {
     return this.extensionsService.listAllForAdmin();
   }
 
   @Post('admin')
+  @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(Role.SUPER_ADMIN)
   adminCreateExtension(@Body() dto: AdminCreateExtensionDto) {
     return this.extensionsService.adminCreateExtension(dto);
   }
 
   @Patch('admin/:code')
+  @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(Role.SUPER_ADMIN)
   adminUpdateExtension(@Param('code') code: string, @Body() dto: AdminUpdateExtensionDto) {
     return this.extensionsService.adminUpdateExtension(code, dto);

@@ -19,6 +19,14 @@ import {
 import { Extension, type ExtensionConfigField, type ExtensionKind } from './extension.entity';
 import { UserExtension } from './user-extension.entity';
 
+export interface PublicExtensionRelease {
+  code: string;
+  name: string;
+  version: string;
+  download_url: string | null;
+  is_globally_enabled: boolean;
+}
+
 export interface MyExtensionItem {
   id: string;
   code: string;
@@ -335,5 +343,19 @@ export class ExtensionsService implements OnModuleInit {
     if (dto.sort_order !== undefined) ext.sort_order = dto.sort_order;
 
     return this.extensionRepo.save(ext);
+  }
+
+  async getPublicRelease(code: string): Promise<PublicExtensionRelease> {
+    const ext = await this.extensionRepo.findOne({ where: { code } });
+    if (!ext) {
+      throw new NotFoundException(`Qo'shimcha imkoniyat topilmadi: ${code}`);
+    }
+    return {
+      code: ext.code,
+      name: ext.name,
+      version: ext.version,
+      download_url: ext.download_url,
+      is_globally_enabled: ext.is_globally_enabled,
+    };
   }
 }
