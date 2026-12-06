@@ -242,21 +242,36 @@ describe('ExtensionsService', () => {
     await moduleRef.close();
   });
 
-  it('returns public release metadata without sensitive fields and hides non-bridge tools', async () => {
+  it('returns public release metadata with models catalog without sensitive fields and hides non-bridge tools', async () => {
     const { service, extensionRepo } = createService();
     extensionRepo.findOne.mockResolvedValueOnce(
-      makeExtension({ version: '0.2.0', download_url: '/downloads/local-voice-bridge.exe' }),
+      makeExtension({ version: '0.2.0', download_url: '/downloads/applications-agent.exe' }),
     );
 
     const release = await service.getPublicRelease('local_voice_bridge');
-    expect(release).toEqual({
-      code: 'local_voice_bridge',
-      name: 'Ovozli yozish (Local Voice Bridge)',
-      version: '0.2.0',
-      download_url: '/downloads/local-voice-bridge.exe',
-      is_globally_enabled: true,
-    });
+    expect(release.code).toBe('local_voice_bridge');
+    expect(release.name).toBe('Ovozli yozish (Local Voice Bridge)');
+    expect(release.version).toBe('0.2.0');
+    expect(release.download_url).toBe('/downloads/applications-agent.exe');
+    expect(release.is_globally_enabled).toBe(true);
+    expect(release).toHaveProperty('sha256');
+    expect(release.models).toBeDefined();
+    expect(release.models?.map((m) => m.id)).toEqual(['silero_vad', 'tinypar', 'uz', 'en-ru-uk']);
+    expect(release.models?.find((m) => m.id === 'uz')?.download_url).toBe(
+      '/downloads/models/uz.tzf.gz',
+    );
     expect(extensionRepo.findOne).toHaveBeenCalledWith({
+      where: { code: 'local_voice_bridge', kind: 'local_bridge' },
+    });
+
+    // Supports applications_agent alias
+    extensionRepo.findOne.mockResolvedValueOnce(
+      makeExtension({ version: '0.2.0', download_url: '/downloads/applications-agent.exe' }),
+    );
+    const aliased = await service.getPublicRelease('applications_agent');
+    expect(aliased.code).toBe('local_voice_bridge');
+    expect(aliased.models).toHaveLength(4);
+    expect(extensionRepo.findOne).toHaveBeenLastCalledWith({
       where: { code: 'local_voice_bridge', kind: 'local_bridge' },
     });
 

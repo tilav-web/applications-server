@@ -8,6 +8,10 @@ import {
   OnModuleInit,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
+import { createHash } from 'crypto';
+import { createReadStream } from 'fs';
+import { stat } from 'fs/promises';
+import * as path from 'path';
 import { Repository } from 'typeorm';
 
 import { Role } from '../../common/enums/role.enum';
@@ -21,12 +25,26 @@ import {
 import { Extension, type ExtensionConfigField, type ExtensionKind } from './extension.entity';
 import { UserExtension } from './user-extension.entity';
 
+export interface PublicExtensionModelAsset {
+  id: string;
+  name: string;
+  kind: 'asr' | 'vad' | 'punct';
+  filename: string;
+  langs: string[];
+  size_bytes: number | null;
+  download_url: string;
+  sha256: string | null;
+  required: boolean;
+}
+
 export interface PublicExtensionRelease {
   code: string;
   name: string;
   version: string;
   download_url: string | null;
+  sha256: string | null;
   is_globally_enabled: boolean;
+  models?: PublicExtensionModelAsset[];
 }
 
 export interface MyExtensionItem {
@@ -70,15 +88,62 @@ const DEFAULT_VOICE_CONFIG_SCHEMA: ExtensionConfigField[] = [
   },
 ];
 
+const DEFAULT_VOICE_MODELS: ReadonlyArray<PublicExtensionModelAsset> = [
+  {
+    id: 'silero_vad',
+    name: 'Nutq detektori (Silero VAD)',
+    kind: 'vad',
+    filename: 'silero_vad.onnx.gz',
+    langs: [],
+    size_bytes: 1_936_861,
+    download_url: '/downloads/models/silero_vad.onnx.gz',
+    sha256: null,
+    required: true,
+  },
+  {
+    id: 'tinypar',
+    name: 'Tinish belgilari (TinyPar)',
+    kind: 'punct',
+    filename: 'tinypar.tpar.gz',
+    langs: [],
+    size_bytes: 714_848,
+    download_url: '/downloads/models/tinypar.tpar.gz',
+    sha256: null,
+    required: false,
+  },
+  {
+    id: 'uz',
+    name: "O'zbek tili (Lotin / Kirill / Aralash)",
+    kind: 'asr',
+    filename: 'uz.tzf.gz',
+    langs: ['en', 'uz-Latn', 'uz-Latin-Russian', 'uz-Cyrl'],
+    size_bytes: 34_192_850,
+    download_url: '/downloads/models/uz.tzf.gz',
+    sha256: null,
+    required: true,
+  },
+  {
+    id: 'en-ru-uk',
+    name: 'Rus / Ingliz / Ukrain tillari',
+    kind: 'asr',
+    filename: 'en-ru-uk.tzf.gz',
+    langs: ['en', 'ru', 'uk'],
+    size_bytes: 33_397_145,
+    download_url: '/downloads/models/en-ru-uk.tzf.gz',
+    sha256: null,
+    required: false,
+  },
+];
+
 const DEFAULT_EXTENSIONS: Array<Partial<Extension> & { code: string; name: string }> = [
   {
     code: 'local_voice_bridge',
-    name: 'Ovozli yozish (Local Voice Bridge)',
+    name: 'Ovozli yozish (Applications Agent)',
     description:
-      'Windows kompyuterda lokal ishlaydigan ovozdan-matnga yordamchi — Fabula va barcha matn maydonlariga real vaqtda yozish uchun.',
+      'Windows kompyuterda lokal ishlaydigan ixcham yordamchi agent — ovozdan-matnga va kelajakdagi lokal modullar uchun.',
     kind: 'local_bridge',
-    version: '0.1.0',
-    download_url: '/downloads/local-voice-bridge.exe',
+    version: '0.2.0',
+    download_url: '/downloads/applications-agent.exe',
     is_globally_enabled: true,
     allowed_roles: Object.values(Role),
     default_config: { port: 18490, lang: 'uz-Latn' },
@@ -87,9 +152,16 @@ const DEFAULT_EXTENSIONS: Array<Partial<Extension> & { code: string; name: strin
   },
 ];
 
+interface CachedAssetDigest {
+  mtimeMs: number;
+  size: number;
+  sha256: string;
+}
+
 @Injectable()
 export class ExtensionsService implements OnModuleInit {
   private readonly logger = new Logger(ExtensionsService.name);
+  private readonly assetDigestCache = new Map<string, CachedAssetDigest>();
 
   constructor(
     @InjectRepository(Extension)
@@ -443,23 +515,97 @@ export class ExtensionsService implements OnModuleInit {
     return this.extensionRepo.save(ext);
   }
 
+  private getCandidateDownloadDirs(): string[] {
+    const dirs: string[] = [];
+    if (process.env.DOWNLOADS_DIR?.trim()) {
+      dirs.push(path.resolve(process.env.DOWNLOADS_DIR.trim()));
+    }
+    dirs.push(
+      path.resolve(process.cwd(), '..', 'client', 'public', 'downloads'),
+      path.resolve(process.cwd(), 'public', 'downloads'),
+    );
+    return dirs;
+  }
+
+  private async resolveLocalAssetMeta(
+    downloadUrl: string | null | undefined,
+  ): Promise<{ size: number; sha256: string } | null> {
+    if (!downloadUrl || !downloadUrl.startsWith('/downloads/')) return null;
+    const relPath = downloadUrl.slice('/downloads/'.length);
+    if (!relPath || relPath.includes('..') || relPath.includes('\\') || relPath.startsWith('/')) {
+      return null;
+    }
+
+    for (const rootDir of this.getCandidateDownloadDirs()) {
+      const fullPath = path.resolve(rootDir, relPath);
+      if (!fullPath.startsWith(rootDir + path.sep)) continue;
+      try {
+        const info = await stat(fullPath);
+        if (!info.isFile()) continue;
+
+        const cached = this.assetDigestCache.get(fullPath);
+        if (cached && cached.mtimeMs === info.mtimeMs && cached.size === info.size) {
+          return { size: cached.size, sha256: cached.sha256 };
+        }
+
+        const sha256 = await new Promise<string>((resolve, reject) => {
+          const hash = createHash('sha256');
+          const stream = createReadStream(fullPath);
+          stream.on('data', (chunk) => hash.update(chunk));
+          stream.on('end', () => resolve(hash.digest('hex')));
+          stream.on('error', reject);
+        });
+
+        this.assetDigestCache.set(fullPath, {
+          mtimeMs: info.mtimeMs,
+          size: info.size,
+          sha256,
+        });
+        return { size: info.size, sha256 };
+      } catch {
+        // File does not exist in this candidate directory
+      }
+    }
+    return null;
+  }
+
   async getPublicRelease(code: string): Promise<PublicExtensionRelease> {
     const cleanCode = code.trim().toLowerCase();
     if (!/^[a-z0-9_]{2,80}$/.test(cleanCode)) {
       throw new NotFoundException(`Qo'shimcha imkoniyat topilmadi: ${code}`);
     }
+    const lookupCode = cleanCode === 'applications_agent' ? 'local_voice_bridge' : cleanCode;
     const ext = await this.extensionRepo.findOne({
-      where: { code: cleanCode, kind: 'local_bridge' },
+      where: { code: lookupCode, kind: 'local_bridge' },
     });
     if (!ext) {
       throw new NotFoundException(`Qo'shimcha imkoniyat topilmadi: ${cleanCode}`);
     }
-    return {
+
+    const exeMeta = await this.resolveLocalAssetMeta(ext.download_url);
+    const release: PublicExtensionRelease = {
       code: ext.code,
       name: ext.name,
       version: ext.version,
       download_url: ext.download_url,
+      sha256: exeMeta?.sha256 ?? null,
       is_globally_enabled: ext.is_globally_enabled,
     };
+
+    if (ext.code === 'local_voice_bridge') {
+      release.models = await Promise.all(
+        DEFAULT_VOICE_MODELS.map(async (model) => {
+          const fileMeta = await this.resolveLocalAssetMeta(model.download_url);
+          return {
+            ...model,
+            langs: [...model.langs],
+            size_bytes: fileMeta?.size ?? model.size_bytes,
+            sha256: fileMeta?.sha256 ?? model.sha256,
+          };
+        }),
+      );
+    }
+
+    return release;
   }
 }
