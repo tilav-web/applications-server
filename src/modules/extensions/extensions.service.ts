@@ -10,7 +10,7 @@ import {
 import { InjectRepository } from '@nestjs/typeorm';
 import { createHash } from 'crypto';
 import { createReadStream } from 'fs';
-import { stat } from 'fs/promises';
+import { readFile, stat } from 'fs/promises';
 import * as path from 'path';
 import { Repository } from 'typeorm';
 
@@ -43,6 +43,7 @@ export interface PublicExtensionRelease {
   version: string;
   download_url: string | null;
   sha256: string | null;
+  signature_ed25519?: string | null;
   is_globally_enabled: boolean;
   models?: PublicExtensionModelAsset[];
 }
@@ -573,7 +574,7 @@ export class ExtensionsService implements OnModuleInit {
 
   private async resolveLocalAssetMeta(
     downloadUrl: string | null | undefined,
-  ): Promise<{ size: number; sha256: string } | null> {
+  ): Promise<{ size: number; sha256: string; signature_ed25519: string | null } | null> {
     if (!downloadUrl || !downloadUrl.startsWith('/downloads/')) return null;
     const relPath = downloadUrl.slice('/downloads/'.length);
     if (!relPath || relPath.includes('..') || relPath.includes('\\') || relPath.startsWith('/')) {
@@ -587,9 +588,19 @@ export class ExtensionsService implements OnModuleInit {
         const info = await stat(fullPath);
         if (!info.isFile()) continue;
 
+        let signature: string | null = null;
+        try {
+          const rawSig = (await readFile(`${fullPath}.sig`, 'utf8')).trim();
+          if (/^[a-fA-F0-9]{128}$/.test(rawSig)) {
+            signature = rawSig.toLowerCase();
+          }
+        } catch {
+          // Optional detached Ed25519 signature file (.sig) not present
+        }
+
         const cached = this.assetDigestCache.get(fullPath);
         if (cached && cached.mtimeMs === info.mtimeMs && cached.size === info.size) {
-          return { size: cached.size, sha256: cached.sha256 };
+          return { size: cached.size, sha256: cached.sha256, signature_ed25519: signature };
         }
 
         const sha256 = await new Promise<string>((resolve, reject) => {
@@ -605,7 +616,7 @@ export class ExtensionsService implements OnModuleInit {
           size: info.size,
           sha256,
         });
-        return { size: info.size, sha256 };
+        return { size: info.size, sha256, signature_ed25519: signature };
       } catch {
         // File does not exist in this candidate directory
       }
@@ -633,6 +644,7 @@ export class ExtensionsService implements OnModuleInit {
       version: ext.version,
       download_url: ext.download_url,
       sha256: exeMeta?.sha256 ?? null,
+      signature_ed25519: exeMeta?.signature_ed25519 ?? null,
       is_globally_enabled: ext.is_globally_enabled,
     };
 
