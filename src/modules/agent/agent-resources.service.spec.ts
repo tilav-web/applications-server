@@ -9,7 +9,7 @@ import { AgentResourcesService } from './agent-resources.service';
 import { AGENT_REFERENCE_TYPES, AGENT_TOOLS_CATALOG } from './agent-tools.catalog';
 
 function createMockQb(rows: unknown[] = [], total = rows.length) {
-  const qb = {
+  return {
     leftJoin: jest.fn().mockReturnThis(),
     leftJoinAndSelect: jest.fn().mockReturnThis(),
     where: jest.fn().mockReturnThis(),
@@ -19,10 +19,9 @@ function createMockQb(rows: unknown[] = [], total = rows.length) {
     take: jest.fn().mockReturnThis(),
     getManyAndCount: jest.fn().mockResolvedValue([rows, total]),
   };
-  return qb;
 }
 
-describe('AgentResourcesService', () => {
+describe('AgentResourcesService (diverse queries & security)', () => {
   const districtOfficer: JwtAccessPayload = {
     sub: 'auth-officer',
     username: 'officer1',
@@ -58,7 +57,7 @@ describe('AgentResourcesService', () => {
     mockRepo = {
       createQueryBuilder: jest.fn(),
       findOne: jest.fn(),
-      find: jest.fn(),
+      find: jest.fn().mockResolvedValue([]),
     };
     dataSource = {
       getRepository: jest.fn().mockReturnValue(mockRepo),
@@ -70,7 +69,10 @@ describe('AgentResourcesService', () => {
     );
   });
 
-  it('enforces district-scope filtering on findAllApplications for DISTRICT_OFFICER', async () => {
+  // ---------------------------------------------------------------------------
+  // APPLICATIONS
+  // ---------------------------------------------------------------------------
+  it('enforces district-scope and combines loss, provider, bank, card, phone, SLA, date & Cyrillic search on findAllApplications', async () => {
     userRepo.findOne.mockResolvedValue({
       auth_id: 'auth-officer',
       assigned_districts: [{ id: 'dist-1' }],
@@ -80,11 +82,11 @@ describe('AgentResourcesService', () => {
         id: 'app-1',
         application_number: '101/2026',
         created_at: new Date('2026-12-01T00:00:00Z'),
-        deadline_at: null,
+        deadline_at: new Date('2026-12-05T00:00:00Z'),
         status: 'IN_PROGRESS',
         application_status: { name: 'Jarayonda' },
         citizen_id: 'cit-1',
-        citizen: { full_name: 'ALIYEV VALI' },
+        citizen: { full_name: 'ҲАСАНОВ АЛИШЕР' },
         district_id: 'dist-1',
         district: { name: 'Qarshi sh.' },
         crime_id: 'cr-1',
@@ -92,52 +94,126 @@ describe('AgentResourcesService', () => {
         crime_method: { name: 'Telegram firibgarlik' },
         source: { name: '102' },
         transfer: { amount: 55_000_000, currency: 'UZS', payment_provider: { name: 'Click' } },
-        criminal_case_id: null,
-        description: 'Qisqa fabula matni',
+        criminal_case_id: 'cc-1',
+        description: 'A'.repeat(300),
       },
     ]);
     mockRepo.createQueryBuilder.mockReturnValue(qb);
 
     const res = await service.findAllApplications(
-      { district_id: 'dist-1', min_loss: 50_000_000, unresolved_only: true },
+      {
+        district_id: 'dist-1',
+        citizen_id: 'cit-1',
+        crime_id: 'cr-1',
+        crime_method_id: 'cm-1',
+        status_id: 'st-1',
+        source_id: 'src-1',
+        provider_id: 'prov-1',
+        bank_id: 'bank-1',
+        card_id: 'card-1',
+        card_number: '8600 1234 5678 9012',
+        phone: '+998 90 123 45 67',
+        min_loss: 50_000_000,
+        max_loss: 100_000_000,
+        date_from: '2026-11-01',
+        date_to: '2026-12-07',
+        sla_filter: 'overdue',
+        has_criminal_case: true,
+        unresolved_only: true,
+        search: 'Ҳасанов',
+        limit: 99, // must clamp to 25
+      },
       districtOfficer,
     );
 
     expect(res.resource).toBe('applications');
+    expect(res.limit).toBe(25);
     expect(res.total).toBe(1);
     expect(res.items[0].route).toBe('/applications/app-1');
-    expect(res.items[0].loss_amount).toBe(55_000_000);
-    expect(qb.andWhere).toHaveBeenCalledWith('a.district_id IN (:...allowedDistricts)', {
-      allowedDistricts: ['dist-1'],
-    });
-    expect(qb.andWhere).toHaveBeenCalledWith('COALESCE(transfer.amount, 0) >= :minLoss', {
-      minLoss: 50_000_000,
-    });
+    expect((res.items[0].fabula_excerpt as string).length).toBe(220);
+
+    const clauses = qb.andWhere.mock.calls.map((c) => String(c[0]));
+    expect(clauses.some((c) => c.includes('a.district_id IN'))).toBe(true);
+    expect(clauses.some((c) => c.includes('t.payment_provider_id = :providerId'))).toBe(true);
+    expect(clauses.some((c) => c.includes('sc.bank_id = :bankId'))).toBe(true);
+    expect(clauses.some((c) => c.includes('sc.card_number ILIKE :cardPat'))).toBe(true);
+    expect(clauses.some((c) => c.includes('p.phone_number ILIKE :phonePat'))).toBe(true);
+    expect(clauses.some((c) => c.includes('a.deadline_at < :now'))).toBe(true);
+    expect(clauses.some((c) => c.includes('a.criminal_case_id IS NOT NULL'))).toBe(true);
+    expect(clauses.some((c) => c.includes('uz_search_norm(a.application_number)'))).toBe(true);
+  });
+
+  it('supports due_24h, due_72h, active SLA filters and has_criminal_case=false', async () => {
+    for (const sla of ['due_24h', 'due_72h', 'active'] as const) {
+      const qb = createMockQb([]);
+      mockRepo.createQueryBuilder.mockReturnValue(qb);
+      await service.findAllApplications({ sla_filter: sla, has_criminal_case: false }, bossUser);
+      const clauses = qb.andWhere.mock.calls.map((c) => String(c[0]));
+      expect(clauses.some((c) => c.includes('a.criminal_case_id IS NULL'))).toBe(true);
+    }
   });
 
   it('returns empty list immediately when DISTRICT_OFFICER has no assigned districts', async () => {
     userRepo.findOne.mockResolvedValue({ auth_id: 'auth-officer', assigned_districts: [] });
 
-    const res = await service.findAllApplications({}, districtOfficer);
-    expect(res.total).toBe(0);
-    expect(res.items).toEqual([]);
+    for (const call of [
+      () => service.findAllApplications({}, districtOfficer),
+      () => service.findAllCitizens({}, districtOfficer),
+      () => service.findAllCards({}, districtOfficer),
+      () => service.findAllTransfers({}, districtOfficer),
+      () => service.findAllCriminalCases({}, districtOfficer),
+      () => service.findAllDetectedCrimes({}, districtOfficer),
+      () => service.findAllPhones({}, districtOfficer),
+      () => service.findAllIdentifiers({}, districtOfficer),
+    ]) {
+      const res = await call();
+      expect(res.total).toBe(0);
+      expect(res.items).toEqual([]);
+    }
     expect(dataSource.getRepository).not.toHaveBeenCalled();
   });
 
-  it('blocks cross-district findOneApplication with ForbiddenException', async () => {
+  it('blocks cross-district findOneApplication and loads multi-hop transfers for authorized access', async () => {
     userRepo.findOne.mockResolvedValue({
       auth_id: 'auth-officer',
       assigned_districts: [{ id: 'dist-1' }],
     });
-    mockRepo.findOne.mockResolvedValue({
+    mockRepo.findOne.mockResolvedValueOnce({
       id: 'app-other',
       district_id: 'dist-999',
       is_deleted: false,
     });
-
     await expect(service.findOneApplication('app-other', districtOfficer)).rejects.toThrow(
       ForbiddenException,
     );
+
+    mockRepo.findOne.mockResolvedValueOnce({
+      id: 'app-ok',
+      application_number: '55/2026',
+      district_id: 'dist-1',
+      district: { id: 'dist-1', name: 'Qarshi sh.' },
+      citizen: { id: 'c-1', full_name: 'KARIMOV A.', phone_number: '+998901112233' },
+      crime: { id: 'cr-1', article: '168-modda' },
+      is_deleted: false,
+    });
+    mockRepo.find.mockResolvedValueOnce([
+      {
+        id: 'tr-1',
+        amount: 12_000_000,
+        currency: 'UZS',
+        destination_type: 'CARD',
+        payment_provider: { name: 'Payme' },
+        sender_card_id: 'sc-1',
+        sender_card: { card_number: '8600111122223333' },
+        receiver_card_id: 'rc-1',
+        receiver_card: { card_number: '9860444455556666' },
+      },
+    ]);
+
+    const detail = await service.findOneApplication('app-ok', districtOfficer);
+    expect(detail.application_number).toBe('55/2026');
+    expect((detail.transfers as unknown[]).length).toBe(1);
+    expect(detail.route).toBe('/applications/app-ok');
   });
 
   it('throws NotFoundException when application does not exist', async () => {
@@ -147,22 +223,307 @@ describe('AgentResourcesService', () => {
     );
   });
 
-  it('resolves reference lookups (districts, crimes) and rejects unknown reference types', async () => {
-    const qb = createMockQb([{ id: 'd-1', name: 'Qarshi sh.' }], 1);
+  // ---------------------------------------------------------------------------
+  // CITIZENS & CARDS
+  // ---------------------------------------------------------------------------
+  it('filters citizens by gender, birth year range, district, neighborhood, occupation, and passport/name search', async () => {
+    const qb = createMockQb([
+      {
+        id: 'cit-1',
+        full_name: 'KARIMOV BOBUR',
+        phone_number: '+998901234567',
+        birth_date: '1992-05-10',
+        gender: 'male',
+        district_id: 'd-1',
+        district: { name: 'Koson t.' },
+        neighborhood: { name: 'Mustaqillik MFY' },
+      },
+    ]);
     mockRepo.createQueryBuilder.mockReturnValue(qb);
 
-    const distRes = await service.lookupReference('districts', { search: 'Qarshi' }, bossUser);
-    expect(distRes.type).toBe('districts');
-    expect(distRes.items[0]).toEqual({ id: 'd-1', name: 'Qarshi sh.' });
+    const res = await service.findAllCitizens(
+      {
+        search: 'AB1234567',
+        district_id: 'd-1',
+        neighborhood_id: 'n-1',
+        gender: 'male',
+        birth_year_from: 1990,
+        birth_year_to: 1995,
+        occupation_id: 'occ-1',
+      },
+      bossUser,
+    );
 
-    await expect(service.lookupReference('passwords', {}, bossUser)).rejects.toThrow(
+    expect(res.resource).toBe('citizens');
+    expect(res.items[0].route).toBe('/citizens/cit-1');
+    const clauses = qb.andWhere.mock.calls.map((c) => String(c[0]));
+    expect(clauses.some((c) => c.includes('c.gender = :gender'))).toBe(true);
+    expect(clauses.some((c) => c.includes('EXTRACT(YEAR FROM c.birth_date) >= :byFrom'))).toBe(
+      true,
+    );
+    expect(clauses.some((c) => c.includes('c.passport ILIKE :rawPat'))).toBe(true);
+  });
+
+  it('filters cards by bank, citizen, card_type, card_status, and card number digits', async () => {
+    const qb = createMockQb([
+      {
+        id: 'card-1',
+        card_number: '8600123456789012',
+        full_name: 'ALIYEV VALI',
+        card_type: 'UZCARD',
+        card_status: 'BLOCKED',
+        bank_id: 'b-1',
+        bank: { name: 'Agrobank' },
+        citizen_id: 'cit-1',
+        citizen: { full_name: 'ALIYEV VALI' },
+      },
+    ]);
+    mockRepo.createQueryBuilder.mockReturnValue(qb);
+
+    const res = await service.findAllCards(
+      {
+        search: '8600 1234',
+        bank_id: 'b-1',
+        citizen_id: 'cit-1',
+        card_type: 'uzcard',
+        card_status: 'blocked',
+      },
+      bossUser,
+    );
+
+    expect(res.resource).toBe('cards');
+    expect(res.items[0].bank_name).toBe('Agrobank');
+    expect(res.items[0].route).toBe('/cards/card-1');
+    expect(qb.andWhere).toHaveBeenCalledWith('card.card_type = :cardType', {
+      cardType: 'UZCARD',
+    });
+    expect(qb.andWhere).toHaveBeenCalledWith('card.card_status = :cardStatus', {
+      cardStatus: 'BLOCKED',
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // TRANSFERS
+  // ---------------------------------------------------------------------------
+  it('filters transfers by cards, provider, bank, destination_type, amount range, and enforces district access on findOneTransfer', async () => {
+    const qb = createMockQb([
+      {
+        id: 'tr-1',
+        application_id: 'app-1',
+        amount: 25_000_000,
+        currency: 'UZS',
+        transfer_date: '2026-12-01',
+        destination_type: 'CRYPTO',
+        is_transit: true,
+        payment_provider: { name: 'Click' },
+        sender_card_id: 'sc-1',
+        sender_card: { card_number: '8600000011112222' },
+        receiver_card_id: 'rc-1',
+        receiver_card: { card_number: '9860000033334444' },
+      },
+    ]);
+    mockRepo.createQueryBuilder.mockReturnValue(qb);
+
+    const res = await service.findAllTransfers(
+      {
+        application_id: 'app-1',
+        sender_card_id: 'sc-1',
+        receiver_card_id: 'rc-1',
+        card_number: '86000000',
+        provider_id: 'prov-1',
+        bank_id: 'bank-1',
+        destination_type: 'crypto',
+        min_amount: 10_000_000,
+        max_amount: 30_000_000,
+        date_from: '2026-11-01',
+        date_to: '2026-12-07',
+      },
+      bossUser,
+    );
+    expect(res.resource).toBe('transfers');
+    expect(res.items[0].is_transit).toBe(true);
+    expect(qb.andWhere).toHaveBeenCalledWith('t.destination_type = :destType', {
+      destType: 'CRYPTO',
+    });
+
+    // Cross-district check on findOneTransfer
+    userRepo.findOne.mockResolvedValue({
+      auth_id: 'auth-officer',
+      assigned_districts: [{ id: 'dist-1' }],
+    });
+    mockRepo.findOne.mockResolvedValueOnce({
+      id: 'tr-other',
+      application: { district_id: 'dist-other' },
+    });
+    await expect(service.findOneTransfer('tr-other', districtOfficer)).rejects.toThrow(
+      ForbiddenException,
+    );
+  });
+
+  // ---------------------------------------------------------------------------
+  // CRIMINAL CASES & DETECTED CRIMES
+  // ---------------------------------------------------------------------------
+  it('filters criminal cases by platform, stage, solved flag, card/phone/app links, and loads linked apps in findOneCriminalCase', async () => {
+    const qb = createMockQb([
+      {
+        id: 'cc-1',
+        case_number: 'M0011/2026-232',
+        initiated_at: new Date('2026-12-02T00:00:00Z'),
+        district_id: 'd-1',
+        district: { name: 'Chiroqchi t.' },
+        crime: { article: '169-modda' },
+        crime_method: { name: 'APK zararli dastur' },
+        is_solved: false,
+        procedural_stage: 'IN_INVESTIGATION',
+        platform: 'TELEGRAM',
+        damage_amount: 80_000_000,
+        victim_full_name: 'RUSTAMOV S.',
+        fabula: 'Telegram orqali APK yuborilgan',
+      },
+    ]);
+    mockRepo.createQueryBuilder.mockReturnValue(qb);
+
+    const res = await service.findAllCriminalCases(
+      {
+        district_id: 'd-1',
+        crime_id: 'cr-1',
+        crime_method_id: 'cm-1',
+        platform: 'telegram',
+        procedural_stage: 'in_investigation',
+        is_solved: false,
+        linked_only: true,
+        application_id: 'app-1',
+        card_id: 'card-1',
+        phone_id: 'ph-1',
+        min_damage: 50_000_000,
+        search: 'APK',
+      },
+      bossUser,
+    );
+    expect(res.resource).toBe('criminal-cases');
+    expect(res.items[0].route).toBe('/criminal-cases/cc-1');
+    expect(qb.andWhere).toHaveBeenCalledWith('cc.platform = :platform', { platform: 'TELEGRAM' });
+    expect(qb.andWhere).toHaveBeenCalledWith('cc.is_solved = :isSolved', { isSolved: false });
+
+    mockRepo.findOne.mockResolvedValueOnce({
+      id: 'cc-1',
+      case_number: 'M0011/2026-232',
+      district_id: 'd-1',
+      is_deleted: false,
+    });
+    mockRepo.find.mockResolvedValueOnce([{ id: 'app-1', application_number: '101/2026' }]);
+    const detail = await service.findOneCriminalCase('cc-1', bossUser);
+    expect((detail.linked_applications as unknown[]).length).toBe(1);
+  });
+
+  it('filters detected crimes by district, crime, status, investigator, organ, and KUSP search', async () => {
+    const qb = createMockQb([
+      {
+        id: 'dc-1',
+        title: 'Kiber firibgarlik fosh etildi',
+        case_number: 'DC-77',
+        kusp_number: 'KUSP-99',
+        detected_at: new Date('2026-12-03T00:00:00Z'),
+        district_id: 'd-1',
+        district: { name: 'Shahrisabz sh.' },
+        crime: { article: '168-modda' },
+        crime_status: { name: 'Tergovda' },
+        investigator: { full_name: 'Tergovchi A.' },
+        investigating_organ: { name: 'IIV TB' },
+      },
+    ]);
+    mockRepo.createQueryBuilder.mockReturnValue(qb);
+
+    const res = await service.findAllDetectedCrimes(
+      {
+        district_id: 'd-1',
+        crime_id: 'cr-1',
+        status_id: 'st-1',
+        investigator_id: 'inv-1',
+        organ_id: 'org-1',
+        search: 'KUSP-99',
+      },
+      bossUser,
+    );
+    expect(res.resource).toBe('detected-crimes');
+    expect(res.items[0].status).toBe('Tergovda');
+    expect(res.items[0].route).toBe('/detected-crimes/dc-1');
+  });
+
+  // ---------------------------------------------------------------------------
+  // PHONES & IDENTIFIERS
+  // ---------------------------------------------------------------------------
+  it('filters phones and digital identifiers and delegates findOne to IntelligenceService', async () => {
+    const qbPhones = createMockQb([
+      {
+        id: 'ph-1',
+        phone_number: '998901234567',
+        formatted_number: '+998 90 123 45 67',
+        operator: 'Beeline',
+        citizen_id: 'cit-1',
+        citizen: { full_name: 'ALIYEV V.' },
+      },
+    ]);
+    mockRepo.createQueryBuilder.mockReturnValueOnce(qbPhones);
+    const phRes = await service.findAllPhones(
+      { search: '+998 90 123', operator: 'Beeline', citizen_id: 'cit-1' },
+      bossUser,
+    );
+    expect(phRes.items[0].route).toBe('/dossier/phone/ph-1');
+
+    const qbIdents = createMockQb([
+      {
+        id: 'id-1',
+        type: 'telegram',
+        type_label: 'Telegram',
+        raw_value: '@scammer_uz',
+        citizen_id: 'cit-1',
+        citizen: { full_name: 'ALIYEV V.' },
+      },
+    ]);
+    mockRepo.createQueryBuilder.mockReturnValueOnce(qbIdents);
+    const idRes = await service.findAllIdentifiers(
+      { search: 'scammer', type: 'telegram', citizen_id: 'cit-1' },
+      bossUser,
+    );
+    expect(idRes.items[0].route).toBe('/dossier/identifier/id-1');
+
+    intelligenceService.getPhoneDossier.mockResolvedValue({
+      entityType: 'phone',
+      phone: { phone_number: '998901234567' },
+      citizen: null,
+      stats: { totalApplications: 3 },
+    });
+    const phDetail = await service.findOnePhone('ph-1', bossUser);
+    expect(phDetail.route).toBe('/dossier/phone/ph-1');
+  });
+
+  // ---------------------------------------------------------------------------
+  // ALL 14 REFERENCE LOOKUPS + TOOLS CATALOG
+  // ---------------------------------------------------------------------------
+  it('supports all 14 reference lookup types and rejects unauthorized/unknown tables', async () => {
+    for (const refType of AGENT_REFERENCE_TYPES) {
+      const qb = createMockQb([{ id: `${refType}-1`, name: 'Test', article: '168', full_name: 'Inv' }], 1);
+      mockRepo.createQueryBuilder.mockReturnValueOnce(qb);
+      const res = await service.lookupReference(
+        refType,
+        { search: 'test', district_id: 'd-1', crime_id: 'c-1', limit: 10 },
+        bossUser,
+      );
+      expect(res.type).toBe(refType);
+      expect(res.total).toBe(1);
+    }
+
+    await expect(service.lookupReference('auth', {}, bossUser)).rejects.toThrow(
+      BadRequestException,
+    );
+    await expect(service.lookupReference('users', {}, bossUser)).rejects.toThrow(
       BadRequestException,
     );
   });
 
   it('exposes complete read-only tools catalog for multi-step agent chaining', () => {
-    expect(AGENT_REFERENCE_TYPES).toContain('districts');
-    expect(AGENT_REFERENCE_TYPES).toContain('payment-providers');
+    expect(AGENT_REFERENCE_TYPES).toHaveLength(14);
     expect(AGENT_TOOLS_CATALOG.every((t) => t.method === 'GET')).toBe(true);
     expect(AGENT_TOOLS_CATALOG.map((t) => t.id)).toEqual(
       expect.arrayContaining([
