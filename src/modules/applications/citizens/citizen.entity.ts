@@ -80,13 +80,6 @@ export class Citizen extends BaseEntity {
   birth_date: string | null;
 
   @Column({
-    name: 'birth_year',
-    type: 'smallint',
-    nullable: true,
-  })
-  birth_year: number | null;
-
-  @Column({
     name: 'gender',
     type: 'varchar',
     length: 10,
@@ -190,11 +183,5 @@ export class Citizen extends BaseEntity {
     this.phone_number = normalizeUzPhone(this.phone_number);
     this.passport = normalizePassport(this.passport);
     this.pinfl = normalizePinfl(this.pinfl);
-    if (this.birth_date) {
-      const parsedYear = Number(String(this.birth_date).slice(0, 4));
-      if (Number.isInteger(parsedYear) && parsedYear >= 1900 && parsedYear <= 2100) {
-        this.birth_year = parsedYear;
-      }
-    }
   }
 }

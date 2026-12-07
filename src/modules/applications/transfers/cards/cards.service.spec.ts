@@ -580,7 +580,7 @@ describe('CardsService', () => {
   });
 
   describe('card enrichment & card_phones (active phone + independent owners)', () => {
-    it('creates a partial card owner citizen (only full_name + birth_year, no mandatory fields) on update', async () => {
+    it('creates a partial card owner citizen (only full_name + birth_date, no mandatory fields) on update', async () => {
       cardRepo.findOne
         .mockResolvedValueOnce({
           id: 'card-1',
@@ -600,7 +600,7 @@ describe('CardsService', () => {
         {
           expire_date: '12/28',
           card_status: 'ACTIVE',
-          owner: { full_name: 'Karimov Jasur', birth_year: 1998 },
+          owner: { full_name: 'Karimov Jasur', birth_date: '1998-05-12' },
         },
         OFFICER_USER,
       );
@@ -608,7 +608,7 @@ describe('CardsService', () => {
       expect(citizenRepo.save).toHaveBeenCalledWith(
         expect.objectContaining({
           full_name: 'Karimov Jasur',
-          birth_year: 1998,
+          birth_date: '1998-05-12',
         }),
       );
       expect(cardRepo.save).toHaveBeenCalledWith(

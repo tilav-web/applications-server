@@ -341,7 +341,6 @@ export class CitizensService {
           pinfl: true,
           phone_number: true,
           birth_date: true,
-          birth_year: true,
           gender: true,
           address: true,
           district_id: true,

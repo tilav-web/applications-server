@@ -3473,7 +3473,6 @@ export class IntelligenceService {
         owner.pinfl?.trim() ||
         owner.phone_number?.trim() ||
         owner.birth_date?.trim() ||
-        (owner.birth_year !== undefined && owner.birth_year !== null) ||
         owner.gender ||
         owner.address?.trim() ||
         owner.district_id?.trim() ||
@@ -3506,7 +3505,6 @@ export class IntelligenceService {
         target.phone_number = normalizeUzPhone(data.phone_number);
       }
       if (data.birth_date !== undefined) target.birth_date = data.birth_date?.trim() || null;
-      if (data.birth_year !== undefined) target.birth_year = data.birth_year ?? null;
       if (data.gender !== undefined) target.gender = data.gender ?? null;
       if (data.address !== undefined) target.address = data.address?.trim() || null;
       if (data.district_id !== undefined) {

@@ -2,15 +2,12 @@ import { Transform, Type } from 'class-transformer';
 import {
   IsBoolean,
   IsIn,
-  IsInt,
   IsNotEmpty,
   IsOptional,
   IsString,
   IsUUID,
   Length,
   Matches,
-  Max,
-  Min,
   ValidateIf,
   ValidateNested,
 } from 'class-validator';
@@ -69,17 +66,6 @@ export class InlineCitizenInputDto {
     typeof value === 'string' && value.trim() !== '' ? value.trim() : null,
   )
   birth_date?: string | null;
-
-  @IsOptional()
-  @ValidateIf(
-    (o: InlineCitizenInputDto) =>
-      o.birth_year !== undefined && o.birth_year !== null && String(o.birth_year).trim() !== '',
-  )
-  @Type(() => Number)
-  @IsInt({ message: "Tug'ilgan yil butun son bo'lishi kerak" })
-  @Min(1900)
-  @Max(2100)
-  birth_year?: number | null;
 
   @IsOptional()
   @ValidateIf((o: InlineCitizenInputDto) => Boolean(o.gender && o.gender.trim() !== ''))

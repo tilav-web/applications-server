@@ -339,9 +339,6 @@ export class ApplicationsResolverService {
         str('pinfl') ||
         str('phone_number') ||
         str('birth_date') ||
-        (owner.birth_year !== undefined &&
-          owner.birth_year !== null &&
-          String(owner.birth_year).trim() !== '') ||
         str('gender') ||
         str('address') ||
         str('district_id') ||
@@ -389,11 +386,6 @@ export class ApplicationsResolverService {
       if (data.birth_date !== undefined) {
         const dt = typeof data.birth_date === 'string' ? data.birth_date.trim() : '';
         target.birth_date = dt || null;
-      }
-      if (data.birth_year !== undefined) {
-        const num =
-          data.birth_year === null || data.birth_year === '' ? null : Number(data.birth_year);
-        target.birth_year = num && Number.isFinite(num) && num >= 1900 && num <= 2100 ? num : null;
       }
       if (data.gender !== undefined) {
         const g = typeof data.gender === 'string' ? data.gender.trim().toLowerCase() : '';
