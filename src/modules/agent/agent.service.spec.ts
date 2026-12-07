@@ -1,0 +1,141 @@
+import { BadRequestException } from '@nestjs/common';
+
+import { Role } from '../../common/enums/role.enum';
+import type { JwtAccessPayload } from '../../common/types/jwt-payload.interface';
+import type { ApplicationsService } from '../applications/applications.service';
+import type { ApplicationsReportsService } from '../applications/reports/applications-reports.service';
+import type { AuditService } from '../audit/audit.service';
+import type { CriminalCasesService } from '../criminal-cases/criminal-cases.service';
+import type { IntelligenceService } from '../intelligence/intelligence.service';
+import { AgentService } from './agent.service';
+
+describe('AgentService', () => {
+  const user: JwtAccessPayload = {
+    sub: 'auth-1',
+    username: 'officer1',
+    role: Role.DISTRICT_OFFICER,
+    is_root: false,
+    scope: 'agent:read',
+  };
+
+  const applicationsService = {
+    getStatistics: jest.fn(),
+    getSlaOverview: jest.fn(),
+    findOne: jest.fn(),
+    getRelations: jest.fn(),
+  };
+  const reportsService = {
+    getOperationalMatrix: jest.fn(),
+  };
+  const intelligenceService = {
+    globalSearch: jest.fn(),
+    getCardDossier: jest.fn(),
+    getCitizenDossier: jest.fn(),
+    getPhoneDossier: jest.fn(),
+    getIdentifierDossier: jest.fn(),
+  };
+  const criminalCasesService = {
+    getStats: jest.fn(),
+  };
+  const auditService = {
+    getStats: jest.fn(),
+    getTrafficOverview: jest.fn(),
+  };
+
+  let service: AgentService;
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    service = new AgentService(
+      applicationsService as unknown as ApplicationsService,
+      reportsService as unknown as ApplicationsReportsService,
+      intelligenceService as unknown as IntelligenceService,
+      criminalCasesService as unknown as CriminalCasesService,
+      auditService as unknown as AuditService,
+    );
+  });
+
+  it('returns compact overview KPIs and passes currentUser for district-scope enforcement', async () => {
+    applicationsService.getStatistics.mockResolvedValue({
+      summary: {
+        totalApplications: 42,
+        newApplications: 5,
+        inProgressApplications: 20,
+        resolvedApplications: 15,
+        rejectedApplications: 2,
+        resolutionRate: 35.7,
+        totalLoss: 125_000_000,
+        comparison: { totalPercentChange: 12.5 },
+      },
+      byDistrict: [{ id: 'd-1', name: 'Qarshi sh.', count: 18, totalLoss: 55_000_000 }],
+      byCrime: [{ article: '168-modda', count: 30 }],
+    });
+
+    const res = await service.getOverview('month', user);
+    expect(applicationsService.getStatistics).toHaveBeenCalledWith('month', undefined, undefined, user);
+    expect(res.topic).toContain('Bu oy');
+    expect(res.kpis).toHaveLength(4);
+    expect(res.kpis[0].value).toBe('42');
+    expect(res.links.some((l) => l.route.includes('district_id=d-1'))).toBe(true);
+    expect(res.facts.totalApplications).toBe(42);
+  });
+
+  it('resolves card dossier in one call via getEntityBriefByQuery', async () => {
+    intelligenceService.globalSearch.mockResolvedValue({
+      totalCount: 1,
+      items: [{ id: 'card-1', category: 'cards', title: '8600 1234 5678 9012' }],
+    });
+    intelligenceService.getCardDossier.mockResolvedValue({
+      entityType: 'card',
+      card: { card_number: '8600 1234 5678 9012', full_name: 'ALIYEV VALI' },
+      citizen: null,
+      multiHopChains: [{ id: 'c1' }],
+      criminalCases: [{ id: 'cc1' }],
+      stats: {
+        totalApplications: 6,
+        suspectOrDropperAppsCount: 5,
+        victimAppsCount: 1,
+        totalLossInLinkedApps: 45_000_000,
+        totalIncomingAmount: 45_000_000,
+        totalOutgoingAmount: 10_000_000,
+        transactionsCount: 7,
+        riskLevel: 'HIGH',
+        riskLabel: 'Yuqori',
+        riskScore: 82,
+        byDistrict: [{ name: 'Qarshi sh.', count: 4 }],
+      },
+    });
+
+    const res = await service.getEntityBriefByQuery('8600123456789012', user);
+    expect(intelligenceService.globalSearch).toHaveBeenCalledWith('8600123456789012', undefined, 8, user);
+    expect(intelligenceService.getCardDossier).toHaveBeenCalledWith('card-1', user);
+    expect(res.topic).toContain('8600 1234 5678 9012');
+    expect(res.links[0].route).toBe('/cards/card-1');
+    expect(res.facts.riskScore).toBe(82);
+  });
+
+  it('rejects unknown entity types in getEntityBriefById', async () => {
+    await expect(service.getEntityBriefById('unknown_type', 'id-1', user)).rejects.toThrow(
+      BadRequestException,
+    );
+  });
+
+  it('returns compact audit summary', async () => {
+    auditService.getStats.mockResolvedValue({
+      today_count: 150,
+      failed_auth_24h: 2,
+      critical_24h: 0,
+      exports_24h: 4,
+      deletes_24h: 1,
+    });
+    auditService.getTrafficOverview.mockResolvedValue({
+      blocked_ips: [{ ip: '1.2.3.4' }],
+      crowdsec: { connected: true, decisions: [] },
+    });
+
+    const res = await service.getAuditSummary();
+    expect(res.topic).toContain('Audit');
+    expect(res.kpis[0].value).toBe('150');
+    expect(res.facts.blockedIpsCount).toBe(1);
+  });
+});

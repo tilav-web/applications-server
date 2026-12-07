@@ -1,4 +1,4 @@
-import { ExecutionContext, UnauthorizedException } from '@nestjs/common';
+import { ExecutionContext, ForbiddenException, UnauthorizedException } from '@nestjs/common';
 import type { JwtService } from '@nestjs/jwt';
 
 import type { AuthService } from '../../modules/auth/auth.service';
@@ -88,5 +88,27 @@ describe('JwtAuthGuard', () => {
     await expect(guard.canActivate(createMockContext(req, res))).rejects.toThrow(
       UnauthorizedException,
     );
+  });
+
+  it('rejects scoped agent:read tokens on standard routes with ForbiddenException', async () => {
+    verifyAsync.mockResolvedValue({
+      sub: 'auth-1',
+      username: 'staff1',
+      role: Role.STAFF,
+      is_root: false,
+      scope: 'agent:read',
+      iat: 1000,
+    });
+
+    const req = {
+      headers: { authorization: 'Bearer agent-scoped-token' },
+      cookies: {},
+    };
+    const res = { setHeader: jest.fn() };
+
+    await expect(guard.canActivate(createMockContext(req, res))).rejects.toThrow(
+      ForbiddenException,
+    );
+    expect(refreshTokens).not.toHaveBeenCalled();
   });
 });

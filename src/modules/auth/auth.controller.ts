@@ -85,6 +85,19 @@ export class AuthController {
     return { access_token: accessToken };
   }
 
+  @Throttle({
+    default: {
+      limit: 20,
+      ttl: 60000,
+    },
+  })
+  @Post('agent-token')
+  @UseGuards(JwtAuthGuard)
+  @HttpCode(HttpStatus.OK)
+  async issueAgentToken(@CurrentUser() user: JwtAccessPayload) {
+    return this.authService.issueAgentReadToken(user);
+  }
+
   @Post('logout')
   @HttpCode(HttpStatus.OK)
   async logout(

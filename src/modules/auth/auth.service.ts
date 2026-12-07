@@ -219,6 +219,14 @@ export class AuthService implements OnApplicationBootstrap {
     );
   }
 
+  // Default 15 minut (sekundlarda) — JWT_AGENT_EXPIRES_IN env dan o'qiladi
+  private get agentTokenExpiresIn(): number {
+    return this.parseDurationSeconds(
+      this.configService.get<string>('JWT_AGENT_EXPIRES_IN'),
+      15 * 60,
+    );
+  }
+
   // Default 7 kun (sekundlarda) — JWT_REFRESH_EXPIRES_IN env dan o'qiladi
   private get refreshExpiresIn(): number {
     return this.parseDurationSeconds(
@@ -253,7 +261,7 @@ export class AuthService implements OnApplicationBootstrap {
     await this.redisService.set(
       this.getRevokedBeforeKey(authId),
       String(nowMs),
-      this.accessExpiresIn + 60,
+      Math.max(this.accessExpiresIn, this.agentTokenExpiresIn) + 60,
     );
     await this.invalidateProfileCache(authId);
   }
@@ -299,6 +307,7 @@ export class AuthService implements OnApplicationBootstrap {
       username: auth.username,
       role: auth.role,
       is_root: Boolean(auth.is_root),
+      scope: 'user',
       issued_at_ms: Date.now(),
     };
 
@@ -323,6 +332,47 @@ export class AuthService implements OnApplicationBootstrap {
     });
 
     return { accessToken, refreshToken };
+  }
+
+  /**
+   * Issues a short-lived, read-only JWT (`scope: 'agent:read'`) bound to the authenticated user's
+   * live role & district scope. Only accepted by `AgentReadGuard` on `GET /agent/*` endpoints.
+   */
+  async issueAgentReadToken(currentUser: JwtAccessPayload): Promise<{
+    agent_token: string;
+    expires_in_sec: number;
+    expires_at: string;
+    scope: 'agent:read';
+  }> {
+    const auth = await this.authRepository.findOne({
+      where: { id: currentUser.sub },
+    });
+    if (!auth) {
+      throw new UnauthorizedException('Foydalanuvchi topilmadi');
+    }
+
+    const nowMs = Date.now();
+    const expiresInSec = this.agentTokenExpiresIn;
+    const payload: JwtAccessPayload = {
+      sub: auth.id,
+      username: auth.username,
+      role: auth.role,
+      is_root: Boolean(auth.is_root),
+      scope: 'agent:read',
+      issued_at_ms: nowMs,
+    };
+
+    const agentToken = await this.jwtService.signAsync(payload, {
+      secret: this.accessSecret,
+      expiresIn: expiresInSec,
+    });
+
+    return {
+      agent_token: agentToken,
+      expires_in_sec: expiresInSec,
+      expires_at: new Date(nowMs + expiresInSec * 1000).toISOString(),
+      scope: 'agent:read',
+    };
   }
 
   private get isCookieSecure(): boolean {

@@ -18,6 +18,7 @@ const SENSITIVE_KEYS = new Set([
   'telegram_bot_token',
   'access_token',
   'refresh_token',
+  'agent_token',
   'secret',
   'hashed_refresh_token',
   'passport',
@@ -135,6 +136,9 @@ function classifyAuditEvent(
   } else if (path.startsWith('/audit')) {
     entityType = 'security';
     entityLabelUz = 'Audit / Xavfsizlik';
+  } else if (path.startsWith('/agent')) {
+    entityType = 'agent';
+    entityLabelUz = 'AI Agent';
   } else if (
     path.startsWith('/districts') ||
     path.startsWith('/regions') ||
@@ -156,6 +160,18 @@ function classifyAuditEvent(
       entity_type: entityType,
       entity_id: entityId,
       summary: `${entityLabelUz} ma’lumotlarini ${isDocx ? 'Word' : 'Excel'} ga eksport qildi`,
+      severity: 'INFO',
+      shouldAudit: true,
+    };
+  }
+
+  // AI Agent read-only so'rovlari
+  if (path.startsWith('/agent/') && method === 'GET' && !isError) {
+    return {
+      action: 'AI_AGENT_QUERY',
+      entity_type: 'agent',
+      entity_id: entityId,
+      summary: `AI Agent orqali ma’lumot so‘radi (${path})`,
       severity: 'INFO',
       shouldAudit: true,
     };

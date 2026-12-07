@@ -1,4 +1,10 @@
-import { CanActivate, ExecutionContext, Injectable, UnauthorizedException } from '@nestjs/common';
+import {
+  CanActivate,
+  ExecutionContext,
+  ForbiddenException,
+  Injectable,
+  UnauthorizedException,
+} from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import type { Request, Response } from 'express';
 
@@ -31,6 +37,11 @@ export class JwtAuthGuard implements CanActivate {
         const payload = await this.jwtService.verifyAsync<JwtAccessPayload>(accessToken, {
           secret: this.authService.getAccessSecret(),
         });
+        if (payload.scope === 'agent:read') {
+          throw new ForbiddenException(
+            'Agent read-only tokeni faqat GET /agent/* endpointlari uchun ruxsat etilgan',
+          );
+        }
         const revoked = await this.authService.isTokenRevoked(
           payload.sub,
           payload.issued_at_ms,
@@ -42,7 +53,7 @@ export class JwtAuthGuard implements CanActivate {
         request.user = payload;
         return true;
       } catch (err) {
-        if (err instanceof UnauthorizedException) {
+        if (err instanceof UnauthorizedException || err instanceof ForbiddenException) {
           throw err;
         }
         // Access token yaroqsiz yoki muddati o'tgan bo'lsa, cookie dagi refresh_token ni tekshiramiz
