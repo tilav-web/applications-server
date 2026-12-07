@@ -8,6 +8,18 @@ export class OperationalMatrixQueryDto {
 
   @IsOptional()
   @IsString()
+  period?: string;
+
+  @IsOptional()
+  @IsDateString()
+  startDate?: string;
+
+  @IsOptional()
+  @IsDateString()
+  endDate?: string;
+
+  @IsOptional()
+  @IsString()
   districtId?: string;
 
   @IsOptional()

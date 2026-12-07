@@ -664,33 +664,78 @@ export class ApplicationsReportsService {
     monthStart: Date;
   }> {
     const allowedDistrictIds = await getAllowedDistrictIds(this.userRepo, currentUser);
-    const parsedTarget = dto?.date ? new Date(dto.date) : new Date();
-    const targetDate = Number.isNaN(parsedTarget.getTime()) ? new Date() : parsedTarget;
-    const targetDateStr = targetDate.toISOString().substring(0, 10);
+    const parseIsoDay = (raw?: string): Date | null => {
+      if (!raw) return null;
+      const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(raw.trim());
+      if (m) {
+        return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 0, 0, 0, 0);
+      }
+      const d = new Date(raw);
+      return Number.isNaN(d.getTime()) ? null : d;
+    };
 
-    const dayStart = new Date(
-      targetDate.getFullYear(),
-      targetDate.getMonth(),
-      targetDate.getDate(),
-      0,
-      0,
-      0,
-      0,
-    );
-    const dayEnd = new Date(
-      targetDate.getFullYear(),
-      targetDate.getMonth(),
-      targetDate.getDate(),
-      23,
-      59,
-      59,
-      999,
-    );
+    const isAllPeriod = dto?.period === 'all';
+    const hasExplicitRange = Boolean(dto?.startDate || dto?.endDate);
+    const now = new Date();
 
-    const monthStart = new Date(targetDate.getFullYear(), targetDate.getMonth(), 1, 0, 0, 0, 0);
-    const yearStart = new Date(targetDate.getFullYear(), 0, 1, 0, 0, 0, 0);
+    let dayStart: Date;
+    let dayEnd: Date;
+    let monthStart: Date;
+    let yearStart: Date;
+    let targetDateStr: string;
 
-    // Barcha arizalarni munosabatlari bilan olamiz (yil boshidan hozirgacha)
+    if (isAllPeriod) {
+      dayStart = new Date(1970, 0, 1, 0, 0, 0, 0);
+      dayEnd = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
+      monthStart = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0);
+      yearStart = new Date(1970, 0, 1, 0, 0, 0, 0);
+      targetDateStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    } else if (hasExplicitRange) {
+      const parsedStart = parseIsoDay(dto?.startDate);
+      const parsedEnd = parseIsoDay(dto?.endDate);
+      const startRef = parsedStart || parsedEnd || now;
+      const endRef = parsedEnd || parsedStart || now;
+      const [minRef, maxRef] =
+        startRef.getTime() <= endRef.getTime() ? [startRef, endRef] : [endRef, startRef];
+
+      dayStart = new Date(minRef.getFullYear(), minRef.getMonth(), minRef.getDate(), 0, 0, 0, 0);
+      dayEnd = new Date(maxRef.getFullYear(), maxRef.getMonth(), maxRef.getDate(), 23, 59, 59, 999);
+      const naturalMonthStart = new Date(maxRef.getFullYear(), maxRef.getMonth(), 1, 0, 0, 0, 0);
+      monthStart = dayStart < naturalMonthStart ? dayStart : naturalMonthStart;
+      const naturalYearStart = new Date(maxRef.getFullYear(), 0, 1, 0, 0, 0, 0);
+      yearStart = dayStart < naturalYearStart ? dayStart : naturalYearStart;
+
+      const sStr = `${dayStart.getFullYear()}-${String(dayStart.getMonth() + 1).padStart(2, '0')}-${String(dayStart.getDate()).padStart(2, '0')}`;
+      const eStr = `${dayEnd.getFullYear()}-${String(dayEnd.getMonth() + 1).padStart(2, '0')}-${String(dayEnd.getDate()).padStart(2, '0')}`;
+      targetDateStr = sStr === eStr ? sStr : `${sStr} — ${eStr}`;
+    } else {
+      const parsedTarget = dto?.date ? parseIsoDay(dto.date) : now;
+      const targetDate = parsedTarget || now;
+      targetDateStr = `${targetDate.getFullYear()}-${String(targetDate.getMonth() + 1).padStart(2, '0')}-${String(targetDate.getDate()).padStart(2, '0')}`;
+
+      dayStart = new Date(
+        targetDate.getFullYear(),
+        targetDate.getMonth(),
+        targetDate.getDate(),
+        0,
+        0,
+        0,
+        0,
+      );
+      dayEnd = new Date(
+        targetDate.getFullYear(),
+        targetDate.getMonth(),
+        targetDate.getDate(),
+        23,
+        59,
+        59,
+        999,
+      );
+      monthStart = new Date(targetDate.getFullYear(), targetDate.getMonth(), 1, 0, 0, 0, 0);
+      yearStart = new Date(targetDate.getFullYear(), 0, 1, 0, 0, 0, 0);
+    }
+
+    // Barcha arizalarni munosabatlari bilan olamiz
     const appQb = this.applicationRepo
       .createQueryBuilder('app')
       .leftJoinAndSelect('app.district', 'district')
@@ -706,9 +751,13 @@ export class ApplicationsReportsService {
       .leftJoinAndSelect('app.damages', 'damages')
       .leftJoinAndSelect('app.custom_fields', 'custom_fields')
       .leftJoinAndSelect('custom_fields.transfer', 'cf_transfer')
-      .where('app.is_deleted = false')
-      .andWhere('COALESCE(app.date, app.created_at) >= :yearStart', { yearStart })
-      .andWhere('COALESCE(app.date, app.created_at) <= :dayEnd', { dayEnd });
+      .where('app.is_deleted = false');
+
+    if (!isAllPeriod) {
+      appQb
+        .andWhere('COALESCE(app.date, app.created_at) >= :yearStart', { yearStart })
+        .andWhere('COALESCE(app.date, app.created_at) <= :dayEnd', { dayEnd });
+    }
 
     if (allowedDistrictIds !== null) {
       if (allowedDistrictIds.length === 0) {
@@ -1484,8 +1533,14 @@ export class ApplicationsReportsService {
 
     // Sarlavha (Title) — barcha 36 ustun (A..AJ)
     sheet.mergeCells('A1:AJ1');
+    const isRangeHeader = dto?.period === 'all' || data.date.includes('—');
     const titleCell = sheet.getCell('A1');
-    titleCell.value = `${data.date} КУНИДАГИ КЕЛИБ ТУШГАН МУРОЖААТЛАР БЎЙИЧА ТЕЗКОР ҲИСОБОТ`;
+    titleCell.value =
+      dto?.period === 'all'
+        ? 'БАРЧА ДАВРДАГИ КЕЛИБ ТУШГАН МУРОЖААТЛАР БЎЙИЧА ТЕЗКОР ҲИСОБОТ'
+        : isRangeHeader
+          ? `${data.date} ДАВРИДАГИ КЕЛИБ ТУШГАН МУРОЖААТЛАР БЎЙИЧА ТЕЗКОР ҲИСОБОТ`
+          : `${data.date} КУНИДАГИ КЕЛИБ ТУШГАН МУРОЖААТЛАР БЎЙИЧА ТЕЗКОР ҲИСОБОТ`;
     titleCell.font = { name: 'Calibri', size: 13, bold: true, color: { argb: 'FF0F172A' } };
     titleCell.alignment = { horizontal: 'center', vertical: 'middle' };
     sheet.getRow(1).height = 28;
