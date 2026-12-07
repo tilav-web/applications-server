@@ -15,6 +15,7 @@ import {
   AgentEntityQueryDto,
   AgentOverviewQueryDto,
   AgentSearchQueryDto,
+  AgentTopicBriefQueryDto,
 } from './dto/agent-query.dto';
 import {
   AgentApplicationsQueryDto,
@@ -69,6 +70,20 @@ export class AgentController {
   @Get('overview')
   getOverview(@Query() query: AgentOverviewQueryDto, @CurrentUser() user: JwtAccessPayload) {
     return this.agentService.getOverview(query.period ?? 'month', user);
+  }
+
+  @Get('daily-brief')
+  async getDailyBrief(@CurrentUser() user: JwtAccessPayload) {
+    const auditBrief =
+      user.role === Role.SUPER_ADMIN
+        ? await this.agentService.getAuditSummary().catch(() => null)
+        : null;
+    return this.resourcesService.getDailyBrief(user, auditBrief);
+  }
+
+  @Get('topic-brief')
+  getTopicBrief(@Query() query: AgentTopicBriefQueryDto, @CurrentUser() user: JwtAccessPayload) {
+    return this.resourcesService.getTopicBrief(query.topic, query.period ?? 'all', user);
   }
 
   @Get('district')

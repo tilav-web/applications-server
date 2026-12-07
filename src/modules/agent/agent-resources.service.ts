@@ -2,6 +2,7 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, Repository } from 'typeorm';
 
+import { Role } from '../../common/enums/role.enum';
 import type { JwtAccessPayload } from '../../common/types/jwt-payload.interface';
 import { assertDistrictAccess, getAllowedDistrictIds } from '../../common/utils/district-scope.util';
 import { normalizeForDualScriptSearch } from '../../common/utils/dual-script-search.util';
@@ -221,7 +222,7 @@ export class AgentResourcesService {
     if (dto.search?.trim()) {
       const norm = normalizeForDualScriptSearch(dto.search.trim());
       qb.andWhere(
-        `(uz_search_norm(a.application_number) ILIKE :s OR uz_search_norm(a.description) ILIKE :s OR uz_search_norm(citizen.full_name) ILIKE :s)`,
+        `(uz_search_norm(a.application_number) ILIKE :s OR uz_search_norm(a.description) ILIKE :s OR uz_search_norm(citizen.full_name) ILIKE :s OR uz_search_norm(crime_method.name) ILIKE :s OR uz_search_norm(crime.article) ILIKE :s)`,
         { s: `%${norm}%` },
       );
     }
@@ -1268,5 +1269,256 @@ export class AgentResourcesService {
           `Noto‘g‘ri ma’lumotnoma turi: "${rawType}". Ruxsat etilganlar: ${AGENT_REFERENCE_TYPES.join(', ')}`,
         );
     }
+  }
+
+  // ---------------------------------------------------------------------------
+  // 10. UNIFIED DAILY EXECUTIVE BRIEF ("Bugungi holat qanday?")
+  // ---------------------------------------------------------------------------
+  async getDailyBrief(
+    currentUser: JwtAccessPayload,
+    auditBrief?: {
+      summary: string;
+      facts: Record<string, unknown>;
+      kpis: Array<{ label: string; value: string; tone?: string }>;
+    } | null,
+  ) {
+    // Tashkent (UTC+5) calendar date so "today" aligns with local working day even on UTC servers
+    const tashkentNow = new Date(Date.now() + 5 * 3600_000);
+    const todayIso = tashkentNow.toISOString().slice(0, 10);
+
+    const [todayApps, overdueApps, todayCases, todayDetected, suspiciousCards] = await Promise.all([
+      this.findAllApplications({ date_from: todayIso, limit: 10 }, currentUser),
+      this.findAllApplications({ sla_filter: 'overdue', limit: 5 }, currentUser),
+      this.findAllCriminalCases({ date_from: todayIso, limit: 10 }, currentUser),
+      this.findAllDetectedCrimes({ date_from: todayIso, limit: 10 }, currentUser),
+      this.findAllCards({ card_status: 'BLOCKED', limit: 5 }, currentUser),
+    ]);
+
+    const todayLoss = todayApps.items.reduce(
+      (sum, item) => sum + (typeof item.loss_amount === 'number' ? item.loss_amount : 0),
+      0,
+    );
+    const solvedToday = todayCases.items.filter((c) => c.is_solved === true).length;
+
+    const fmtMoney = (v: number) => {
+      if (!v) return '0 so‘m';
+      if (v >= 1_000_000_000) return `${(v / 1_000_000_000).toFixed(2)} mlrd so‘m`;
+      if (v >= 1_000_000) return `${(v / 1_000_000).toFixed(1)} mln so‘m`;
+      return `${Math.round(v)} so‘m`;
+    };
+
+    const kpis: Array<{ label: string; value: string; tone?: string }> = [
+      { label: 'Bugungi arizalar', value: String(todayApps.total), tone: 'primary' },
+      { label: 'Qo‘zg‘atilgan J/I', value: String(todayCases.total), tone: 'warning' },
+      { label: 'Aniqlangan jinoyat', value: String(todayDetected.total), tone: 'success' },
+      {
+        label: 'Bloklangan/shubhali karta',
+        value: String(suspiciousCards.total),
+        tone: suspiciousCards.total > 0 ? 'danger' : 'default',
+      },
+    ];
+    if (overdueApps.total > 0) {
+      kpis.push({
+        label: 'Muddati o‘tgan (SLA)',
+        value: String(overdueApps.total),
+        tone: 'danger',
+      });
+    }
+
+    const highlights: string[] = [
+      `Bugun (${todayIso}) ${todayApps.total} ta ariza kiritilgan (namuna zarar: ${fmtMoney(todayLoss)}), muddati o‘tgan faol arizalar: ${overdueApps.total} ta.`,
+      `Qo‘zg‘atilgan jinoyat ishlari: ${todayCases.total} ta (fosh etilgan: ${solvedToday} ta), aniqlangan jinoyatlar: ${todayDetected.total} ta.`,
+      `Shubhali/bloklangan kartalar bazada: ${suspiciousCards.total} ta${
+        suspiciousCards.items.length > 0
+          ? ` (${suspiciousCards.items
+              .slice(0, 2)
+              .map((c) => String(c.card_number ?? ''))
+              .filter(Boolean)
+              .join(', ')})`
+          : ''
+      }.`,
+    ];
+
+    const links: Array<{ label: string; route: string }> = [
+      { label: 'Arizalar ro‘yxati', route: '/applications' },
+      { label: 'Qo‘zg‘atilgan jinoyatlar', route: '/criminal-cases' },
+      { label: 'Plastik kartalar', route: '/cards' },
+    ];
+
+    let auditSection: Record<string, unknown> | null = null;
+    if (currentUser.role === Role.SUPER_ADMIN && auditBrief) {
+      auditSection = auditBrief.facts;
+      const todayLogs = Number(auditBrief.facts.todayLogs ?? 0);
+      const failedAuth = Number(auditBrief.facts.failedAuth24h ?? 0);
+      const blockedIps = Number(auditBrief.facts.blockedIpsCount ?? 0);
+      kpis.push({
+        label: 'Audit (bugun / xato)',
+        value: `${todayLogs} / ${failedAuth}`,
+        tone: failedAuth > 5 || blockedIps > 0 ? 'warning' : 'default',
+      });
+      highlights.push(
+        `Audit va xavfsizlik: bugun ${todayLogs} ta log, oxirgi 24 soatda ${failedAuth} ta xato kirish, ${blockedIps} ta bloklangan IP.`,
+      );
+      links.push({ label: 'Audit & Xavfsizlik', route: '/audit' });
+    }
+
+    const summary = `Bugun (${todayIso}) jami ${todayApps.total} ta ariza, ${todayCases.total} ta qo‘zg‘atilgan jinoyat ishi va ${todayDetected.total} ta aniqlangan jinoyat qayd etildi. Tizimda ${suspiciousCards.total} ta bloklangan/shubhali karta va ${overdueApps.total} ta muddati o‘tgan ariza mavjud.`;
+
+    return {
+      topic: `Bugungi to‘liq operativ holat (${todayIso})`,
+      kpis,
+      summary,
+      highlights,
+      links,
+      facts: {
+        date: todayIso,
+        today_applications: todayApps.total,
+        today_sample_loss_uzs: todayLoss,
+        overdue_applications: overdueApps.total,
+        today_criminal_cases: todayCases.total,
+        today_solved_cases: solvedToday,
+        today_detected_crimes: todayDetected.total,
+        suspicious_cards_total: suspiciousCards.total,
+        suspicious_cards_sample: suspiciousCards.items.slice(0, 3),
+        recent_applications: todayApps.items.slice(0, 3),
+        audit: auditSection,
+      },
+    };
+  }
+
+  // ---------------------------------------------------------------------------
+  // 11. CROSS-MODEL TOPIC / CRIME-METHOD BRIEF ("APK bo'yicha arizalar bormi?")
+  // ---------------------------------------------------------------------------
+  async getTopicBrief(
+    rawTopic: string,
+    period: 'today' | 'week' | 'month' | 'year' | 'all' = 'all',
+    currentUser: JwtAccessPayload,
+  ) {
+    const topic = rawTopic.trim();
+    if (!topic) {
+      throw new BadRequestException("Qidiruv mavzusi (topic) bo'sh bo'lishi mumkin emas");
+    }
+
+    const tashkentNow = new Date(Date.now() + 5 * 3600_000);
+    let dateFrom: string | undefined;
+    if (period === 'today') {
+      dateFrom = tashkentNow.toISOString().slice(0, 10);
+    } else if (period === 'week') {
+      dateFrom = new Date(tashkentNow.getTime() - 7 * 86_400_000).toISOString().slice(0, 10);
+    } else if (period === 'month') {
+      dateFrom = new Date(tashkentNow.getTime() - 30 * 86_400_000).toISOString().slice(0, 10);
+    } else if (period === 'year') {
+      dateFrom = new Date(tashkentNow.getTime() - 365 * 86_400_000).toISOString().slice(0, 10);
+    }
+
+    const [methodsRef, appsRes, casesRes, detectedRes] = await Promise.all([
+      this.lookupReference('crime-methods', { search: topic, limit: 5 }, currentUser),
+      this.findAllApplications({ search: topic, date_from: dateFrom, limit: 10 }, currentUser),
+      this.findAllCriminalCases({ search: topic, date_from: dateFrom, limit: 10 }, currentUser),
+      this.findAllDetectedCrimes({ search: topic, date_from: dateFrom, limit: 10 }, currentUser),
+    ]);
+
+    // Extract unique affected citizens from matched applications
+    const seenCitizens = new Map<string, { id: string; full_name: string; route: string }>();
+    for (const app of appsRes.items) {
+      const cid = typeof app.citizen_id === 'string' ? app.citizen_id : '';
+      const cname = typeof app.citizen_name === 'string' ? app.citizen_name : '';
+      if (cid && cname && !seenCitizens.has(cid)) {
+        seenCitizens.set(cid, { id: cid, full_name: cname, route: `/citizens/${cid}` });
+      }
+    }
+    const affectedCitizens = Array.from(seenCitizens.values());
+
+    const periodLabel =
+      period === 'today'
+        ? 'Bugun'
+        : period === 'week'
+          ? 'Oxirgi 7 kun'
+          : period === 'month'
+            ? 'Oxirgi 30 kun'
+            : period === 'year'
+              ? 'Oxirgi 1 yil'
+              : 'Barcha davr';
+
+    const matchedMethodNames = methodsRef.items
+      .map((m) => (typeof m.name === 'string' ? m.name : ''))
+      .filter(Boolean);
+
+    const highlights: string[] = [];
+    if (matchedMethodNames.length > 0) {
+      highlights.push(`Mos jinoyat usullari: ${matchedMethodNames.slice(0, 3).join(', ')}.`);
+    }
+    for (const app of appsRes.items.slice(0, 3)) {
+      const num = typeof app.application_number === 'string' ? app.application_number : 'Ariza';
+      const cit = typeof app.citizen_name === 'string' ? app.citizen_name : '';
+      highlights.push(`Ariza № ${num}${cit ? ` — ${cit}` : ''}`);
+    }
+    for (const cc of casesRes.items.slice(0, 2)) {
+      const num = typeof cc.case_number === 'string' ? cc.case_number : 'J/I';
+      highlights.push(`Qo‘zg‘atilgan J/I ${num}`);
+    }
+    if (affectedCitizens.length > 0) {
+      highlights.push(
+        `Jabrlangan fuqarolar (${affectedCitizens.length} ta namuna): ${affectedCitizens
+          .slice(0, 3)
+          .map((c) => c.full_name)
+          .join(', ')}.`,
+      );
+    }
+
+    const links: Array<{ label: string; route: string }> = [];
+    if (appsRes.items[0]?.route) {
+      links.push({
+        label: `Ariza № ${String(appsRes.items[0].application_number ?? '')}`,
+        route: String(appsRes.items[0].route),
+      });
+    }
+    if (affectedCitizens[0]) {
+      links.push({
+        label: affectedCitizens[0].full_name,
+        route: affectedCitizens[0].route,
+      });
+    }
+    if (casesRes.items[0]?.route) {
+      links.push({
+        label: `J/I ${String(casesRes.items[0].case_number ?? '')}`,
+        route: String(casesRes.items[0].route),
+      });
+    }
+    links.push({
+      label: `"${topic}" bo‘yicha arizalar`,
+      route: `/applications?search=${encodeURIComponent(topic)}`,
+    });
+
+    const totalAll = appsRes.total + casesRes.total + detectedRes.total;
+    const summary =
+      totalAll === 0
+        ? `"${topic}" mavzusi bo‘yicha (${periodLabel}) arizalar, qo‘zg‘atilgan yoki aniqlangan jinoyatlar topilmadi.`
+        : `"${topic}" (${periodLabel}) bo‘yicha jami ${appsRes.total} ta ariza, ${affectedCitizens.length} nafar jabrlangan fuqaro (namuna), ${casesRes.total} ta qo‘zg‘atilgan jinoyat ishi va ${detectedRes.total} ta aniqlangan jinoyat aniqlandi.`;
+
+    return {
+      topic: `"${topic}" bo‘yicha kross-tahlil (${periodLabel})`,
+      kpis: [
+        { label: 'Arizalar', value: String(appsRes.total), tone: appsRes.total > 0 ? 'primary' : 'default' },
+        { label: 'Jabrlanuvchilar', value: String(affectedCitizens.length), tone: 'warning' },
+        { label: 'Qo‘zg‘atilgan J/I', value: String(casesRes.total), tone: 'danger' },
+        { label: 'Aniqlangan jinoyat', value: String(detectedRes.total), tone: 'success' },
+      ],
+      summary,
+      highlights,
+      links: links.slice(0, 4),
+      facts: {
+        topic,
+        period: periodLabel,
+        matched_crime_methods: methodsRef.items,
+        applications_total: appsRes.total,
+        applications_sample: appsRes.items.slice(0, 5),
+        affected_citizens: affectedCitizens.slice(0, 5),
+        criminal_cases_total: casesRes.total,
+        criminal_cases_sample: casesRes.items.slice(0, 5),
+        detected_crimes_total: detectedRes.total,
+        detected_crimes_sample: detectedRes.items.slice(0, 5),
+      },
+    };
   }
 }

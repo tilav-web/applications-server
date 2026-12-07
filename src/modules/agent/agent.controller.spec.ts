@@ -43,6 +43,8 @@ describe('AgentController & Agent Resource DTO validation', () => {
 
   const resourcesService = {
     lookupReference: jest.fn().mockResolvedValue({ ok: true }),
+    getDailyBrief: jest.fn().mockResolvedValue({ ok: true }),
+    getTopicBrief: jest.fn().mockResolvedValue({ ok: true }),
     findAllApplications: jest.fn().mockResolvedValue({ ok: true }),
     findOneApplication: jest.fn().mockResolvedValue({ ok: true }),
     findAllCitizens: jest.fn().mockResolvedValue({ ok: true }),
@@ -97,6 +99,8 @@ describe('AgentController & Agent Resource DTO validation', () => {
     const uuid = '550e8400-e29b-41d4-a716-446655440000';
     await controller.lookupReference('districts', { search: 'Qarshi' }, user);
     await controller.getOverview({}, user);
+    await controller.getDailyBrief(user);
+    await controller.getTopicBrief({ topic: 'APK', period: 'today' }, user);
     await controller.getDistrictBrief({ name: 'Qarshi' }, user);
     await controller.getSlaRisks(user);
     await controller.searchEntities({ q: '8600' }, user);
@@ -124,6 +128,8 @@ describe('AgentController & Agent Resource DTO validation', () => {
     await controller.findOneIdentifier(uuid, user);
 
     expect(agentService.getOverview).toHaveBeenCalledWith('month', user);
+    expect(resourcesService.getDailyBrief).toHaveBeenCalledWith(user, null);
+    expect(resourcesService.getTopicBrief).toHaveBeenCalledWith('APK', 'today', user);
     expect(agentService.searchEntities).toHaveBeenCalledWith('8600', 8, user);
     expect(agentService.getCriminalCasesSummary).toHaveBeenCalledWith('week', user);
     expect(resourcesService.lookupReference).toHaveBeenCalledWith(

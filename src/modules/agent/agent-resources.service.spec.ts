@@ -522,11 +522,107 @@ describe('AgentResourcesService (diverse queries & security)', () => {
     );
   });
 
+  it('builds unified daily brief with apps, cases, detected crimes, suspicious cards, and RBAC-gated audit', async () => {
+    const superAdmin: JwtAccessPayload = {
+      sub: 'auth-sa',
+      username: 'super',
+      role: Role.SUPER_ADMIN,
+      is_root: true,
+      scope: 'agent:read',
+    };
+
+    mockRepo.createQueryBuilder
+      .mockReturnValueOnce(
+        createMockQb([
+          {
+            id: 'app-1',
+            application_number: '501/2026',
+            citizen_id: 'c-1',
+            citizen: { full_name: 'KARIMOV A.' },
+            transfer: { amount: 25_000_000, currency: 'UZS' },
+          },
+        ], 3),
+      ) // todayApps
+      .mockReturnValueOnce(createMockQb([], 2)) // overdueApps
+      .mockReturnValueOnce(createMockQb([{ id: 'cc-1', case_number: 'M1/2026', is_solved: true }], 1)) // todayCases
+      .mockReturnValueOnce(createMockQb([{ id: 'dc-1', title: 'APK firibgarlik' }], 2)) // todayDetected
+      .mockReturnValueOnce(
+        createMockQb([{ id: 'card-1', card_number: '9860080314509367', card_status: 'BLOCKED' }], 4),
+      ); // suspiciousCards
+
+    const saRes = await service.getDailyBrief(superAdmin, {
+      summary: 'Audit ok',
+      kpis: [],
+      facts: { todayLogs: 42, failedAuth24h: 1, blockedIpsCount: 0 },
+    });
+
+    expect(saRes.facts.today_applications).toBe(3);
+    expect(saRes.facts.today_criminal_cases).toBe(1);
+    expect(saRes.facts.today_detected_crimes).toBe(2);
+    expect(saRes.facts.suspicious_cards_total).toBe(4);
+    expect(saRes.facts.audit).toEqual({ todayLogs: 42, failedAuth24h: 1, blockedIpsCount: 0 });
+    expect(saRes.links.some((l) => l.route === '/audit')).toBe(true);
+
+    // Non-SUPER_ADMIN MUST NOT receive audit details even if auditBrief is passed
+    for (let i = 0; i < 5; i++) {
+      mockRepo.createQueryBuilder.mockReturnValueOnce(createMockQb([], 0));
+    }
+    const bossRes = await service.getDailyBrief(bossUser, {
+      summary: 'Secret',
+      kpis: [],
+      facts: { todayLogs: 99 },
+    });
+    expect(bossRes.facts.audit).toBeNull();
+    expect(bossRes.links.some((l) => l.route === '/audit')).toBe(false);
+  });
+
+  it('builds cross-model topic brief for APK (applications, affected citizens, criminal cases, detected crimes)', async () => {
+    mockRepo.createQueryBuilder
+      .mockReturnValueOnce(createMockQb([{ id: 'cm-apk', name: 'APK zararli dastur' }], 1)) // crime-methods
+      .mockReturnValueOnce(
+        createMockQb(
+          [
+            {
+              id: 'app-apk-1',
+              application_number: '701/2026',
+              citizen_id: 'cit-1',
+              citizen: { full_name: 'RUSTAMOV S.' },
+            },
+            {
+              id: 'app-apk-2',
+              application_number: '702/2026',
+              citizen_id: 'cit-1', // duplicate citizen must be deduplicated
+              citizen: { full_name: 'RUSTAMOV S.' },
+            },
+          ],
+          2,
+        ),
+      ) // applications
+      .mockReturnValueOnce(
+        createMockQb([{ id: 'cc-apk-1', case_number: 'M0110229/2026-18695' }], 1),
+      ) // criminal-cases
+      .mockReturnValueOnce(createMockQb([{ id: 'dc-apk-1', title: 'APK fosh etildi' }], 1)); // detected-crimes
+
+    const res = await service.getTopicBrief('APK', 'today', bossUser);
+    expect(res.facts.applications_total).toBe(2);
+    expect((res.facts.affected_citizens as unknown[]).length).toBe(1);
+    expect(res.facts.criminal_cases_total).toBe(1);
+    expect(res.facts.detected_crimes_total).toBe(1);
+    expect(res.summary).toContain('APK');
+    expect(res.links.some((l) => l.route === '/citizens/cit-1')).toBe(true);
+
+    await expect(service.getTopicBrief('   ', 'all', bossUser)).rejects.toThrow(
+      BadRequestException,
+    );
+  });
+
   it('exposes complete read-only tools catalog for multi-step agent chaining', () => {
     expect(AGENT_REFERENCE_TYPES).toHaveLength(14);
     expect(AGENT_TOOLS_CATALOG.every((t) => t.method === 'GET')).toBe(true);
     expect(AGENT_TOOLS_CATALOG.map((t) => t.id)).toEqual(
       expect.arrayContaining([
+        'daily_brief',
+        'topic_brief',
         'lookup_reference',
         'list_applications',
         'get_application',

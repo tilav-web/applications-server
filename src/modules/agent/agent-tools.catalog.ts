@@ -40,6 +40,25 @@ export type AgentReferenceType = (typeof AGENT_REFERENCE_TYPES)[number];
  */
 export const AGENT_TOOLS_CATALOG: ReadonlyArray<AgentToolSpec> = [
   {
+    id: 'daily_brief',
+    method: 'GET',
+    path: '/agent/daily-brief',
+    description:
+      'Bugungi to‘liq operativ xulosa: arizalar, qo‘zg‘atilgan va aniqlangan jinoyatlar, shubhali kartalar, SLA va SUPER_ADMIN uchun audit holati.',
+    params: [],
+  },
+  {
+    id: 'topic_brief',
+    method: 'GET',
+    path: '/agent/topic-brief',
+    description:
+      'Mavzu yoki jinoyat usuli (APK, online savdo, Telegram va b.) bo‘yicha arizalar, jabrlangan fuqarolar, qo‘zg‘atilgan va aniqlangan jinoyatlar kross-tahlili.',
+    params: [
+      { name: 'topic', type: 'string', required: true, description: 'Mavzu yoki usul (APK, online savdo va b.)' },
+      { name: 'period', type: 'string', description: 'today | week | month | year | all' },
+    ],
+  },
+  {
     id: 'lookup_reference',
     method: 'GET',
     path: '/agent/references/:type',

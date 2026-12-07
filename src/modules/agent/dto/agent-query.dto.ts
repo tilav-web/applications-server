@@ -40,3 +40,13 @@ export class AgentEntityQueryDto {
   @MaxLength(160)
   q!: string;
 }
+
+export class AgentTopicBriefQueryDto {
+  @IsString()
+  @MaxLength(120)
+  topic!: string;
+
+  @IsOptional()
+  @IsIn(ALLOWED_AGENT_PERIODS)
+  period?: AgentPeriod;
+}
