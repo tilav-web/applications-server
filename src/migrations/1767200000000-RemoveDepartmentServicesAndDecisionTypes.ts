@@ -4,6 +4,8 @@ export class RemoveDepartmentServicesAndDecisionTypes1767200000000 implements Mi
   name = 'RemoveDepartmentServicesAndDecisionTypes1767200000000';
 
   public async up(queryRunner: QueryRunner): Promise<void> {
+    await queryRunner.query(`SET LOCAL statement_timeout = 0;`);
+
     await queryRunner.query(`
       DROP INDEX IF EXISTS "IDX_applications_department_service_id";
     `);

@@ -186,7 +186,7 @@ const DEFAULT_EXTENSIONS: Array<Partial<Extension> & { code: string; name: strin
     description:
       'Windows kompyuterda lokal ishlaydigan ixcham yordamchi agent — ovozdan-matnga va kelajakdagi lokal modullar uchun.',
     kind: 'local_bridge',
-    version: '0.2.0',
+    version: '0.4.0',
     download_url: '/downloads/applications-agent.exe',
     is_globally_enabled: true,
     allowed_roles: Object.values(Role),

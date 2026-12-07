@@ -4,6 +4,8 @@ export class RemoveApplicationAppealClassificationFields1767000000000 implements
   name = 'RemoveApplicationAppealClassificationFields1767000000000';
 
   public async up(queryRunner: QueryRunner): Promise<void> {
+    await queryRunner.query(`SET LOCAL statement_timeout = 0;`);
+
     await queryRunner.query(`
       DROP INDEX IF EXISTS "IDX_applications_appeal_type";
     `);

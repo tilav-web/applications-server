@@ -4,6 +4,8 @@ export class FixCrimesLowerIndexTimestampsAndSearchNorm1767100000000 implements 
   name = 'FixCrimesLowerIndexTimestampsAndSearchNorm1767100000000';
 
   public async up(queryRunner: QueryRunner): Promise<void> {
+    await queryRunner.query(`SET LOCAL statement_timeout = 0;`);
+
     // 1. Legacy unscoped unique index UQ_crimes_lower_article breaks creating identical article across
     //    APPLICATION vs CRIMINAL_CODE scopes. Recreate it scoped by (LOWER(TRIM(article)), scope).
     await queryRunner.query(`DROP INDEX IF EXISTS "UQ_crimes_lower_article";`);
