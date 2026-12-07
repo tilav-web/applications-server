@@ -28,7 +28,7 @@ import { UserExtension } from './user-extension.entity';
 export interface PublicExtensionModelAsset {
   id: string;
   name: string;
-  kind: 'asr' | 'vad' | 'punct';
+  kind: 'asr' | 'vad' | 'punct' | 'llm' | 'llm_runtime';
   filename: string;
   langs: string[];
   size_bytes: number | null;
@@ -130,6 +130,50 @@ const DEFAULT_VOICE_MODELS: ReadonlyArray<PublicExtensionModelAsset> = [
     langs: ['en', 'ru', 'uk'],
     size_bytes: 33_397_145,
     download_url: '/downloads/models/en-ru-uk.tzf.gz',
+    sha256: null,
+    required: false,
+  },
+  {
+    id: 'llama_server_cpu',
+    name: 'Lokal AI dvigateli (CPU)',
+    kind: 'llm_runtime',
+    filename: 'llama-server.exe',
+    langs: [],
+    size_bytes: 16_000_000,
+    download_url: '/downloads/models/llama-server-cpu.exe',
+    sha256: null,
+    required: false,
+  },
+  {
+    id: 'llama_server_cuda',
+    name: 'Lokal AI dvigateli (NVIDIA GPU)',
+    kind: 'llm_runtime',
+    filename: 'llama-server.exe',
+    langs: [],
+    size_bytes: 36_000_000,
+    download_url: '/downloads/models/llama-server-cuda.exe',
+    sha256: null,
+    required: false,
+  },
+  {
+    id: 'qwen25_1_5b',
+    name: 'Qwen2.5-1.5B Lokal AI (16 GB CPU)',
+    kind: 'llm',
+    filename: 'qwen2.5-1.5b-instruct-q4_k_m.gguf',
+    langs: ['uz', 'ru', 'en'],
+    size_bytes: 1_117_320_000,
+    download_url: '/downloads/models/qwen2.5-1.5b-instruct-q4_k_m.gguf',
+    sha256: null,
+    required: false,
+  },
+  {
+    id: 'qwen25_7b',
+    name: 'Qwen2.5-7B Lokal AI (RTX GPU)',
+    kind: 'llm',
+    filename: 'qwen2.5-7b-instruct-q4_k_m.gguf',
+    langs: ['uz', 'ru', 'en'],
+    size_bytes: 4_683_070_000,
+    download_url: '/downloads/models/qwen2.5-7b-instruct-q4_k_m.gguf',
     sha256: null,
     required: false,
   },

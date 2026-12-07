@@ -256,7 +256,16 @@ describe('ExtensionsService', () => {
     expect(release.is_globally_enabled).toBe(true);
     expect(release).toHaveProperty('sha256');
     expect(release.models).toBeDefined();
-    expect(release.models?.map((m) => m.id)).toEqual(['silero_vad', 'tinypar', 'uz', 'en-ru-uk']);
+    expect(release.models?.map((m) => m.id)).toEqual([
+      'silero_vad',
+      'tinypar',
+      'uz',
+      'en-ru-uk',
+      'llama_server_cpu',
+      'llama_server_cuda',
+      'qwen25_1_5b',
+      'qwen25_7b',
+    ]);
     expect(release.models?.find((m) => m.id === 'uz')?.download_url).toBe(
       '/downloads/models/uz.tzf.gz',
     );
@@ -270,7 +279,7 @@ describe('ExtensionsService', () => {
     );
     const aliased = await service.getPublicRelease('applications_agent');
     expect(aliased.code).toBe('local_voice_bridge');
-    expect(aliased.models).toHaveLength(4);
+    expect(aliased.models).toHaveLength(8);
     expect(extensionRepo.findOne).toHaveBeenLastCalledWith({
       where: { code: 'local_voice_bridge', kind: 'local_bridge' },
     });
