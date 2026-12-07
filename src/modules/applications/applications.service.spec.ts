@@ -17,7 +17,6 @@ import type { ApplicationsResolverService } from './applications-resolver.servic
 import type { ApplicationsStatisticsService } from './applications-statistics.service';
 import { ApplicationCustomField } from './custom-fields/application-custom-field.entity';
 import { ApplicationDamage } from './damages/application-damage.entity';
-import { DecisionType } from './decision-types/decision-type.entity';
 import { ApplicationExternalSystem } from './external-systems/application-external-system.entity';
 import { ExternalSystem } from './external-systems/external-system.entity';
 import {
@@ -110,7 +109,6 @@ describe('ApplicationsService', () => {
   };
   let transferRepo: { find: jest.Mock; update: jest.Mock; delete: jest.Mock };
   let statusRepo: { findOne: jest.Mock };
-  let decisionTypeRepo: { find: jest.Mock };
   let userRepo: { findOne: jest.Mock };
   let historyRepo: { create: jest.Mock; save: jest.Mock };
   let customFieldRepo: { find: jest.Mock; save: jest.Mock; delete: jest.Mock; count: jest.Mock };
@@ -179,12 +177,10 @@ describe('ApplicationsService', () => {
       delete: jest.fn().mockResolvedValue(undefined),
     };
     statusRepo = { findOne: jest.fn().mockResolvedValue(null) };
-    decisionTypeRepo = { find: jest.fn().mockResolvedValue([]) };
     userRepo = { findOne: jest.fn().mockResolvedValue(null) };
 
     const repoMap = new Map<unknown, unknown>([
       [ApplicationStatusEntity, statusRepo],
-      [DecisionType, decisionTypeRepo],
       [Transfer, transferRepo],
       [ApplicationCustomField, customFieldRepo],
       [ApplicationDamage, damageRepo],
@@ -521,87 +517,6 @@ describe('ApplicationsService', () => {
         service.update(UUID_1, { district_data: { name: 'Other' } }, OFFICER_USER),
       ).rejects.toThrow(ForbiddenException);
       expect(applicationRepo.save).not.toHaveBeenCalled();
-    });
-
-    it('auto-links matching decision_type on quick status change without blocking and preserves explicit user selection', async () => {
-      decisionTypeRepo.find.mockResolvedValue([
-        { id: 'dt-crime', name: 'Jinoyat ishi qo‘zg‘atilgan (Х/Й)', is_active: true },
-        { id: 'dt-reject', name: 'Rad etilgan', is_active: true },
-        { id: 'dt-terr', name: 'Boshqa hududiy bo‘yicha yuborilgan', is_active: true },
-        { id: 'dt-merged', name: 'Materiallarga birlashtirilgan', is_active: true },
-      ]);
-
-      // 1. Quick status -> JINOYAT_ISHI_QOZGATILDI auto-links dt-crime
-      applicationRepo.findOne.mockResolvedValue({
-        id: UUID_1,
-        status_id: 'st-old',
-        decision_type_id: null,
-        decision_date: null,
-        rejection_reason_id: null,
-        status_history: [],
-        custom_fields: [],
-      });
-      resolverService.resolvePrimaryModels.mockResolvedValue({ status_id: 'st-crime' });
-      statusRepo.findOne.mockResolvedValueOnce({
-        id: 'st-crime',
-        code: 'JINOYAT_ISHI_QOZGATILDI',
-        name: 'Jinoyat ishi qo‘zg‘atildi',
-        requires_decision: true,
-        requires_rejection_reason: false,
-      });
-
-      await service.update(UUID_1, { status_id: 'st-crime' }, ADMIN_USER);
-      expect(applicationRepo.save).toHaveBeenCalledWith(
-        expect.objectContaining({
-          status_id: 'st-crime',
-          decision_type_id: 'dt-crime',
-        }),
-      );
-
-      // 2. Quick status -> RAD_ETILDI auto-links dt-reject without blocking on rejection_reason
-      applicationRepo.save.mockClear();
-      resolverService.resolvePrimaryModels.mockResolvedValue({ status_id: 'st-rejected' });
-      statusRepo.findOne.mockResolvedValueOnce({
-        id: 'st-rejected',
-        code: 'RAD_ETILDI',
-        name: 'Jinoyat ishi qo‘zg‘atish rad etildi',
-        requires_decision: true,
-        requires_rejection_reason: true,
-      });
-
-      await service.update(UUID_1, { status_id: 'st-rejected' }, ADMIN_USER);
-      expect(applicationRepo.save).toHaveBeenCalledWith(
-        expect.objectContaining({
-          status_id: 'st-rejected',
-          decision_type_id: 'dt-reject',
-        }),
-      );
-
-      // 3. Explicit decision_type_id from Edit page is preserved (never overwritten)
-      applicationRepo.save.mockClear();
-      resolverService.resolvePrimaryModels.mockResolvedValue({
-        status_id: 'st-crime',
-        decision_type_id: 'dt-merged',
-      });
-      statusRepo.findOne.mockResolvedValueOnce({
-        id: 'st-crime',
-        code: 'JINOYAT_ISHI_QOZGATILDI',
-        name: 'Jinoyat ishi qo‘zg‘atildi',
-        requires_decision: true,
-        requires_rejection_reason: false,
-      });
-
-      await service.update(
-        UUID_1,
-        { status_id: 'st-crime', decision_type_id: 'dt-merged' },
-        ADMIN_USER,
-      );
-      expect(applicationRepo.save).toHaveBeenCalledWith(
-        expect.objectContaining({
-          status_id: 'st-crime',
-          decision_type_id: 'dt-merged',
-        }),
-      );
     });
 
     it('rejects invalid date/deadline_at strings with BadRequestException instead of crashing DB', async () => {

@@ -8,8 +8,6 @@ import type { JwtAccessPayload } from '../../common/types/jwt-payload.interface'
 import { getAllowedDistrictIds } from '../../common/utils/district-scope.util';
 import { Crime } from '../applications/crimes/crime.entity';
 import { CrimeMethod } from '../applications/crimes/methods/crime-method.entity';
-import { DecisionType } from '../applications/decision-types/decision-type.entity';
-import { DepartmentService } from '../applications/department-services/department-service.entity';
 import { District } from '../applications/districts/district.entity';
 import { Neighborhood } from '../applications/neighborhoods/neighborhood.entity';
 import { SuspectFieldConfig } from '../applications/suspect-fields/suspect-field-config.entity';
@@ -72,12 +70,8 @@ export class DetectedCrimesImportTemplateService {
     private readonly crimeMethodRepo: Repository<CrimeMethod>,
     @InjectRepository(DetectionSource)
     private readonly detectionSourceRepo: Repository<DetectionSource>,
-    @InjectRepository(DepartmentService)
-    private readonly deptServiceRepo: Repository<DepartmentService>,
     @InjectRepository(DetectedCrimeStatus)
     private readonly crimeStatusRepo: Repository<DetectedCrimeStatus>,
-    @InjectRepository(DecisionType)
-    private readonly decisionTypeRepo: Repository<DecisionType>,
     @InjectRepository(InvestigatingOrgan)
     private readonly organRepo: Repository<InvestigatingOrgan>,
     @InjectRepository(Investigator)
@@ -97,9 +91,7 @@ export class DetectedCrimesImportTemplateService {
       crimes,
       crimeMethods,
       detectionSources,
-      deptServices,
       crimeStatuses,
-      decisionTypes,
       organs,
       investigators,
       officers,
@@ -141,12 +133,10 @@ export class DetectedCrimesImportTemplateService {
         where: { is_active: true },
         order: { sort_order: 'ASC', name: 'ASC' },
       }),
-      this.deptServiceRepo.find({ where: { is_active: true }, order: { name: 'ASC' } }),
       this.crimeStatusRepo.find({
         where: { is_active: true },
         order: { sort_order: 'ASC', name: 'ASC' },
       }),
-      this.decisionTypeRepo.find({ where: { is_active: true }, order: { name: 'ASC' } }),
       this.organRepo.find({ where: { is_active: true }, order: { name: 'ASC' } }),
       this.investigatorRepo.find({
         where: { is_active: true },
@@ -190,9 +180,7 @@ export class DetectedCrimesImportTemplateService {
 
     const crimeMethodNames = crimeMethods.map((m) => m.name.trim()).filter(Boolean);
     const detectionSourceNames = detectionSources.map((s) => s.name.trim()).filter(Boolean);
-    const deptServiceNames = deptServices.map((d) => d.name.trim()).filter(Boolean);
     const crimeStatusNames = crimeStatuses.map((s) => s.name.trim()).filter(Boolean);
-    const decisionTypeNames = decisionTypes.map((d) => d.name.trim()).filter(Boolean);
     const organNames = organs.map((o) => o.name.trim()).filter(Boolean);
     const investigatorLabels = investigators
       .map((inv) => [inv.position?.trim(), inv.full_name.trim()].filter(Boolean).join(' '))
@@ -210,9 +198,7 @@ export class DetectedCrimesImportTemplateService {
       crimes: crimeLabels,
       crime_methods: crimeMethodNames,
       detection_sources: detectionSourceNames,
-      department_services: deptServiceNames,
       crime_statuses: crimeStatusNames,
-      decision_types: decisionTypeNames,
       investigating_organs: organNames,
       investigators: investigatorLabels,
       officers: officerNames,
@@ -244,7 +230,6 @@ export class DetectedCrimesImportTemplateService {
 
     const sampleDefaults: Partial<Record<string, string>> = {
       crime_article: defaultCrime,
-      decision_type: decisionTypeNames[0] || "Jinoyat ishi qo'zg'atilgan",
       district: districtNames[0] || '',
       cyber_district: districtNames[0] || '',
       neighborhood: neighborhoodLabels[0] || '',
@@ -252,7 +237,6 @@ export class DetectedCrimesImportTemplateService {
       investigator: investigatorLabels[0] || 'Tergovchi Aliyev A.A.',
       crime_method: crimeMethodNames[0] || '',
       detection_source: detectionSourceNames[0] || '',
-      department_service: deptServiceNames[0] || '',
       crime_status: defaultStatus,
       detected_by: officerNames[0] || '',
       field_type: lists.suspect_fields[0] || 'Telegram username',
@@ -264,9 +248,7 @@ export class DetectedCrimesImportTemplateService {
       { label: 'Jinoyat moddalari (JK)', count: crimeLabels.length },
       { label: 'Jinoyat sodir etish usullari', count: crimeMethodNames.length },
       { label: 'Aniqlash manbalari', count: detectionSourceNames.length },
-      { label: 'Sohaviy xizmatlar', count: deptServiceNames.length },
       { label: 'Aniqlangan jinoyat statuslari', count: crimeStatusNames.length },
-      { label: 'Yakuniy qaror turlari', count: decisionTypeNames.length },
       { label: 'Tergov organlari', count: organNames.length },
       { label: 'Tergovchilar / Surishtiruvchilar', count: investigatorLabels.length },
       { label: 'Faol xodimlar', count: officerNames.length },

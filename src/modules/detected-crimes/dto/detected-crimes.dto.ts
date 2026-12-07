@@ -213,10 +213,6 @@ export class SaveDetectedCrimeDto {
 
   @IsOptional()
   @IsUUID()
-  department_service_id?: string | null;
-
-  @IsOptional()
-  @IsUUID()
   investigating_organ_id?: string | null;
 
   @IsOptional()
@@ -276,10 +272,6 @@ export class SaveDetectedCrimeDto {
   @IsOptional()
   @IsArray()
   measures?: DetectedCrimeMeasure[] | null;
-
-  @IsOptional()
-  @IsUUID()
-  decision_type_id?: string | null;
 
   @IsOptional()
   @IsString()
@@ -432,10 +424,6 @@ export class UpdateDetectedCrimeDto {
 
   @IsOptional()
   @IsUUID()
-  department_service_id?: string | null;
-
-  @IsOptional()
-  @IsUUID()
   investigating_organ_id?: string | null;
 
   @IsOptional()
@@ -495,10 +483,6 @@ export class UpdateDetectedCrimeDto {
   @IsOptional()
   @IsArray()
   measures?: DetectedCrimeMeasure[] | null;
-
-  @IsOptional()
-  @IsUUID()
-  decision_type_id?: string | null;
 
   @IsOptional()
   @IsString()

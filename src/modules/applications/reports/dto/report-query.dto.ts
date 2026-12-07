@@ -35,44 +35,6 @@ export class OperationalMatrixQueryDto {
   hasCriminalCase?: string;
 }
 
-export class DepartmentServicesQueryDto {
-  @IsOptional()
-  @IsDateString()
-  date?: string;
-
-  @IsOptional()
-  @IsDateString()
-  startDate?: string;
-
-  @IsOptional()
-  @IsDateString()
-  endDate?: string;
-
-  @IsOptional()
-  @IsString()
-  districtId?: string;
-
-  @IsOptional()
-  @IsString()
-  crimeId?: string;
-
-  @IsOptional()
-  @Type(() => Number)
-  @IsNumber()
-  @Min(0)
-  minAmount?: number;
-
-  @IsOptional()
-  @Type(() => Number)
-  @IsNumber()
-  @Min(0)
-  maxAmount?: number;
-
-  @IsOptional()
-  @IsString()
-  hasCriminalCase?: string;
-}
-
 export class RegistryReportQueryDto {
   @IsOptional()
   @IsString()

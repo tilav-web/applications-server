@@ -10,8 +10,6 @@ import { normalizeForDualScriptSearch } from '../../common/utils/dual-script-sea
 import type { Citizen } from '../applications/citizens/citizen.entity';
 import type { Crime } from '../applications/crimes/crime.entity';
 import type { CrimeMethod } from '../applications/crimes/methods/crime-method.entity';
-import type { DecisionType } from '../applications/decision-types/decision-type.entity';
-import type { DepartmentService } from '../applications/department-services/department-service.entity';
 import type { District } from '../applications/districts/district.entity';
 import type { Neighborhood } from '../applications/neighborhoods/neighborhood.entity';
 import type { SuspectFieldConfig } from '../applications/suspect-fields/suspect-field-config.entity';
@@ -258,20 +256,6 @@ describe('DetectedCrimesImportService (1-Shakl / tahliliy_hisobot & Bulk JI Upda
       }),
     };
 
-    const decisionTypeRepo = {
-      find: jest.fn(() =>
-        Promise.resolve([
-          {
-            id: 'dt-ji',
-            name: "Jinoyat ishi qo'zg'atilgan (X/Y)",
-            is_active: true,
-          } as DecisionType,
-        ]),
-      ),
-      create: jest.fn((d: Partial<DecisionType>) => ({ ...d }) as DecisionType),
-      save: jest.fn((d: DecisionType) => Promise.resolve({ ...d, id: d.id || 'dt-new' })),
-    };
-
     const crimeStatusRepo = {
       find: jest.fn(() =>
         Promise.resolve([
@@ -343,12 +327,6 @@ describe('DetectedCrimesImportService (1-Shakl / tahliliy_hisobot & Bulk JI Upda
     const crimeMethodRepo = {
       find: jest.fn(() =>
         Promise.resolve([{ id: 'cm-apk', name: 'Zararli APK ilova yuborish', is_active: true }]),
-      ),
-    };
-
-    const deptServiceRepo = {
-      find: jest.fn(() =>
-        Promise.resolve([{ id: 'ds-cyber', name: 'Kiberxavfsizlik', is_active: true }]),
       ),
     };
 
@@ -470,9 +448,7 @@ describe('DetectedCrimesImportService (1-Shakl / tahliliy_hisobot & Bulk JI Upda
       crimeRepo as unknown as Repository<Crime>,
       crimeMethodRepo as unknown as Repository<CrimeMethod>,
       detectionSourceRepo as unknown as Repository<DetectionSource>,
-      deptServiceRepo as unknown as Repository<DepartmentService>,
       crimeStatusRepo as unknown as Repository<DetectedCrimeStatus>,
-      decisionTypeRepo as unknown as Repository<DecisionType>,
       organRepo as unknown as Repository<InvestigatingOrgan>,
       investigatorRepo as unknown as Repository<Investigator>,
       suspectFieldRepo as unknown as Repository<SuspectFieldConfig>,
@@ -483,7 +459,6 @@ describe('DetectedCrimesImportService (1-Shakl / tahliliy_hisobot & Bulk JI Upda
       districtRepo as unknown as Repository<District>,
       neighborhoodRepo as unknown as Repository<Neighborhood>,
       crimeRepo as unknown as Repository<Crime>,
-      decisionTypeRepo as unknown as Repository<DecisionType>,
       crimeStatusRepo as unknown as Repository<DetectedCrimeStatus>,
       detectionSourceRepo as unknown as Repository<DetectionSource>,
       organRepo as unknown as Repository<InvestigatingOrgan>,
@@ -492,7 +467,6 @@ describe('DetectedCrimesImportService (1-Shakl / tahliliy_hisobot & Bulk JI Upda
       organsService,
       investigatorsService,
       crimeMethodRepo as unknown as Repository<CrimeMethod>,
-      deptServiceRepo as unknown as Repository<DepartmentService>,
       suspectFieldRepo as unknown as Repository<SuspectFieldConfig>,
       citizenRepo as unknown as Repository<Citizen>,
       suspectRepo as unknown as Repository<DetectedCrimeSuspect>,

@@ -44,8 +44,6 @@ import { Crime } from '../crimes/crime.entity';
 import { CrimeMethod } from '../crimes/methods/crime-method.entity';
 import { ApplicationCustomField } from '../custom-fields/application-custom-field.entity';
 import { ApplicationDamage } from '../damages/application-damage.entity';
-import { DecisionType } from '../decision-types/decision-type.entity';
-import { DepartmentService } from '../department-services/department-service.entity';
 import { District } from '../districts/district.entity';
 import { Neighborhood } from '../neighborhoods/neighborhood.entity';
 import { Occupation } from '../occupations/occupation.entity';
@@ -150,7 +148,6 @@ interface ParsedApplicationRow {
   districtId: string | null;
   districtName: string | null;
   sourceId: string | null;
-  departmentServiceId: string | null;
   repeatType: ApplicationRepeatType;
   parentApplicationNumber: string | null;
   parentApplicationId: string | null;
@@ -191,7 +188,6 @@ interface ParsedApplicationRow {
   transferTime: string | null;
   transactionId: string | null;
   slaDays: number | null;
-  decisionTypeId: string | null;
   decisionNumber: string | null;
   decisionDate: string | null;
   rejectionReasonId: string | null;
@@ -230,7 +226,6 @@ interface ReferenceCatalog {
   crimesByKey: Map<string, Crime>;
   crimeMethodsByKey: Map<string, CrimeMethod>;
   sourcesByKey: Map<string, ApplicationSource>;
-  deptServicesByKey: Map<string, DepartmentService>;
   awarenessByKey: Map<string, AwarenessStatus>;
   occCategoriesByKey: Map<string, OccupationCategory>;
   occupationsByCatAndName: Map<string, Occupation>;
@@ -241,7 +236,6 @@ interface ReferenceCatalog {
   workplacesByName: Map<string, Workplace[]>;
   banksByKey: Map<string, Bank>;
   providersByKey: Map<string, PaymentProvider>;
-  decisionTypesByKey: Map<string, DecisionType>;
   rejectionReasonsByKey: Map<string, RejectionReason>;
   suspectFieldsByKey: Map<string, SuspectFieldConfig>;
 }
@@ -315,8 +309,6 @@ export class ApplicationsImportService {
     private readonly crimeMethodRepo: Repository<CrimeMethod>,
     @InjectRepository(ApplicationSource)
     private readonly sourceRepo: Repository<ApplicationSource>,
-    @InjectRepository(DepartmentService)
-    private readonly deptServiceRepo: Repository<DepartmentService>,
     @InjectRepository(AwarenessStatus)
     private readonly awarenessRepo: Repository<AwarenessStatus>,
     @InjectRepository(OccupationCategory)
@@ -329,8 +321,6 @@ export class ApplicationsImportService {
     private readonly bankRepo: Repository<Bank>,
     @InjectRepository(PaymentProvider)
     private readonly providerRepo: Repository<PaymentProvider>,
-    @InjectRepository(DecisionType)
-    private readonly decisionTypeRepo: Repository<DecisionType>,
     @InjectRepository(RejectionReason)
     private readonly rejectionReasonRepo: Repository<RejectionReason>,
     @InjectRepository(SuspectFieldConfig)
@@ -655,14 +645,12 @@ export class ApplicationsImportService {
       crimes,
       crimeMethods,
       sources,
-      deptServices,
       awarenessList,
       occCategories,
       occupations,
       workplaces,
       banks,
       providers,
-      decisionTypes,
       rejectionReasons,
       suspectFields,
     ] = await Promise.all([
@@ -672,14 +660,12 @@ export class ApplicationsImportService {
       this.crimeRepo.find({ where: { scope: 'APPLICATION' } }),
       this.crimeMethodRepo.find({ where: { is_active: true } }),
       this.sourceRepo.find({ where: { is_active: true } }),
-      this.deptServiceRepo.find({ where: { is_active: true } }),
       this.awarenessRepo.find({ where: { is_active: true } }),
       this.occCategoryRepo.find({ where: { is_active: true } }),
       this.occupationRepo.find({ where: { is_active: true }, relations: { category: true } }),
       this.workplaceRepo.find({ where: { is_active: true }, relations: { district: true } }),
       this.bankRepo.find(),
       this.providerRepo.find(),
-      this.decisionTypeRepo.find({ where: { is_active: true } }),
       this.rejectionReasonRepo.find({ where: { is_active: true } }),
       this.suspectFieldRepo.find({ where: { is_active: true } }),
     ]);
@@ -736,12 +722,6 @@ export class ApplicationsImportService {
     for (const s of sources) {
       sourcesByKey.set(normalizeLookupKey(s.name), s);
       if (s.code) sourcesByKey.set(normalizeLookupKey(s.code), s);
-    }
-
-    const deptServicesByKey = new Map<string, DepartmentService>();
-    for (const ds of deptServices) {
-      deptServicesByKey.set(normalizeLookupKey(ds.name), ds);
-      if (ds.short_name) deptServicesByKey.set(normalizeLookupKey(ds.short_name), ds);
     }
 
     const awarenessByKey = new Map<string, AwarenessStatus>();
@@ -804,11 +784,6 @@ export class ApplicationsImportService {
       if (p.code) providersByKey.set(normalizeLookupKey(p.code), p);
     }
 
-    const decisionTypesByKey = new Map<string, DecisionType>();
-    for (const dt of decisionTypes) {
-      decisionTypesByKey.set(normalizeLookupKey(dt.name), dt);
-    }
-
     const rejectionReasonsByKey = new Map<string, RejectionReason>();
     for (const rr of rejectionReasons) {
       rejectionReasonsByKey.set(normalizeLookupKey(rr.name), rr);
@@ -830,7 +805,6 @@ export class ApplicationsImportService {
       crimesByKey,
       crimeMethodsByKey,
       sourcesByKey,
-      deptServicesByKey,
       awarenessByKey,
       occCategoriesByKey,
       occupationsByCatAndName,
@@ -841,7 +815,6 @@ export class ApplicationsImportService {
       workplacesByName,
       banksByKey,
       providersByKey,
-      decisionTypesByKey,
       rejectionReasonsByKey,
       suspectFieldsByKey,
     };
@@ -1065,23 +1038,6 @@ export class ApplicationsImportService {
           );
         } else {
           sourceId = found.id;
-        }
-      }
-
-      // Sohaviy xizmat
-      const deptServiceText = this.extractText(getCellVal('department_service'));
-      let departmentServiceId: string | null = null;
-      if (deptServiceText) {
-        const found = catalog.deptServicesByKey.get(normalizeLookupKey(deptServiceText));
-        if (!found) {
-          this.addCellError(
-            cellErrors,
-            errors,
-            'department_service',
-            `«${deptServiceText}» sohaviy xizmati bazada topilmadi`,
-          );
-        } else {
-          departmentServiceId = found.id;
         }
       }
 
@@ -1637,22 +1593,6 @@ export class ApplicationsImportService {
         }
       }
 
-      const decisionTypeText = this.extractText(getCellVal('decision_type'));
-      let decisionTypeId: string | null = null;
-      if (decisionTypeText) {
-        const found = catalog.decisionTypesByKey.get(normalizeLookupKey(decisionTypeText));
-        if (!found) {
-          this.addCellError(
-            cellErrors,
-            errors,
-            'decision_type',
-            `«${decisionTypeText}» yakuniy qaror turi bazada topilmadi`,
-          );
-        } else {
-          decisionTypeId = found.id;
-        }
-      }
-
       const decisionNumber = this.extractText(getCellVal('decision_number'));
       const decisionDateParsed = this.parseDateValue(getCellVal('decision_date'));
       if (decisionDateParsed.error) {
@@ -1698,7 +1638,6 @@ export class ApplicationsImportService {
         districtId,
         districtName,
         sourceId,
-        departmentServiceId,
         repeatType,
         parentApplicationNumber,
         parentApplicationId: null,
@@ -1739,7 +1678,6 @@ export class ApplicationsImportService {
         transferTime: transferTimeParsed.value,
         transactionId,
         slaDays,
-        decisionTypeId,
         decisionNumber,
         decisionDate: decisionDateParsed.value,
         rejectionReasonId,
@@ -3267,7 +3205,6 @@ export class ApplicationsImportService {
             status: row.statusCode || 'YANGI',
             district_id: row.districtId,
             source_id: row.sourceId,
-            department_service_id: row.departmentServiceId,
             ...chainResolved,
             repeat_reason: row.repeatReason,
             crime_id: row.crimeId,
@@ -3281,7 +3218,6 @@ export class ApplicationsImportService {
             transfer_id: primaryTransferId,
             sla_days: effectiveSlaDays,
             deadline_at: computedDeadline,
-            decision_type_id: row.decisionTypeId,
             decision_number: row.decisionNumber,
             decision_date: row.decisionDate ? new Date(`${row.decisionDate}T00:00:00.000Z`) : null,
             rejection_reason_id: row.rejectionReasonId,

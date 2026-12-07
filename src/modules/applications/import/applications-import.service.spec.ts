@@ -14,8 +14,6 @@ import { Crime } from '../crimes/crime.entity';
 import { CrimeMethod } from '../crimes/methods/crime-method.entity';
 import { ApplicationCustomField } from '../custom-fields/application-custom-field.entity';
 import { ApplicationDamage } from '../damages/application-damage.entity';
-import { DecisionType } from '../decision-types/decision-type.entity';
-import { DepartmentService } from '../department-services/department-service.entity';
 import { District } from '../districts/district.entity';
 import { Neighborhood } from '../neighborhoods/neighborhood.entity';
 import { Occupation } from '../occupations/occupation.entity';
@@ -161,7 +159,6 @@ describe('ApplicationsImportService & ApplicationsImportTemplateService', () => 
           useValue: createMockRepo<CrimeMethod>([METHOD_PHISHING]),
         },
         { provide: getRepositoryToken(ApplicationSource), useValue: createMockRepo([]) },
-        { provide: getRepositoryToken(DepartmentService), useValue: createMockRepo([]) },
         { provide: getRepositoryToken(AwarenessStatus), useValue: createMockRepo([]) },
         { provide: getRepositoryToken(OccupationCategory), useValue: createMockRepo([]) },
         { provide: getRepositoryToken(Occupation), useValue: createMockRepo([]) },
@@ -171,7 +168,6 @@ describe('ApplicationsImportService & ApplicationsImportTemplateService', () => 
           provide: getRepositoryToken(PaymentProvider),
           useValue: createMockRepo<PaymentProvider>([PROVIDER_CLICK]),
         },
-        { provide: getRepositoryToken(DecisionType), useValue: createMockRepo([]) },
         { provide: getRepositoryToken(RejectionReason), useValue: createMockRepo([]) },
         {
           provide: getRepositoryToken(SuspectFieldConfig),

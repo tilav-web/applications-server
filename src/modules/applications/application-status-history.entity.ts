@@ -53,9 +53,6 @@ export class ApplicationStatusHistory extends BaseEntity {
   @Column({ name: 'prosecutor_approval_date', type: 'timestamp with time zone', nullable: true })
   prosecutor_approval_date: Date | null;
 
-  @Column({ name: 'decision_type_name', type: 'varchar', length: 255, nullable: true })
-  decision_type_name: string | null;
-
   @Column({ name: 'decision_number', type: 'varchar', length: 120, nullable: true })
   decision_number: string | null;
 

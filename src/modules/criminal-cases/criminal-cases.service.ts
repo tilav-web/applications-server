@@ -26,7 +26,6 @@ import { cyrillicToLatinNormalized } from '../../common/utils/uzbek-latin.util';
 import { Application } from '../applications/application.entity';
 import { ApplicationStatusHistory } from '../applications/application-status-history.entity';
 import { Crime } from '../applications/crimes/crime.entity';
-import { DecisionType } from '../applications/decision-types/decision-type.entity';
 import { District } from '../applications/districts/district.entity';
 import { Neighborhood } from '../applications/neighborhoods/neighborhood.entity';
 import {
@@ -189,8 +188,6 @@ export class CriminalCasesService {
     private readonly statusRepo: Repository<ApplicationStatus>,
     @InjectRepository(ApplicationStatusHistory)
     private readonly statusHistoryRepo: Repository<ApplicationStatusHistory>,
-    @InjectRepository(DecisionType)
-    private readonly decisionTypeRepo: Repository<DecisionType>,
     @InjectRepository(District)
     private readonly districtRepo: Repository<District>,
     @InjectRepository(Neighborhood)
@@ -533,7 +530,6 @@ export class CriminalCasesService {
         district: true,
         crime: true,
         application_status: true,
-        decision_type: true,
         card: true,
         transfer: {
           sender_card: true,
@@ -932,7 +928,7 @@ export class CriminalCasesService {
    * 1 ta qo'zg'atilgan jinoyat ishiga 1 yoki bir nechta arizalarni bog'lash (1 -> N).
    * - Qat'iy 1:N: boshqa jinoyat ishiga allaqachon bog'langan arizani ruxsatsiz tortib olmaydi (409 Conflict).
    * - Yopilmagan arizalarning statusini avtomatik «Jinoyat ishi qo'zg'atildi» ga o'tkazadi,
-   *   mos decision_type, decision_number = case_number va decision_date = initiated_at yozadi.
+   *   decision_number = case_number va decision_date = initiated_at yozadi.
    */
   async linkApplications(
     id: string,
@@ -976,10 +972,7 @@ export class CriminalCasesService {
       }
     }
 
-    const [initiatedStatus, initiatedDecisionType] = await Promise.all([
-      this.findInitiatedApplicationStatus(),
-      this.findInitiatedDecisionType(),
-    ]);
+    const initiatedStatus = await this.findInitiatedApplicationStatus();
 
     for (const app of apps) {
       const wasLinked = app.criminal_case_id === cc.id;
@@ -996,9 +989,6 @@ export class CriminalCasesService {
           app.status_id = initiatedStatus.id;
           app.status = initiatedStatus.code || initiatedStatus.name;
           statusChanged = true;
-        }
-        if (!app.decision_type_id && initiatedDecisionType) {
-          app.decision_type_id = initiatedDecisionType.id;
         }
         if (cc.case_number) {
           app.decision_number = cc.case_number;
@@ -1026,7 +1016,6 @@ export class CriminalCasesService {
             from_status_name: prevStatusName,
             to_status_id: initiatedStatus.id,
             to_status_name: initiatedStatus.name,
-            decision_type_name: initiatedDecisionType?.name || null,
             decision_number: app.decision_number || cc.case_number || null,
             decision_date: app.decision_date || cc.initiated_at || null,
             note: `Qo'zg'atilgan jinoyat ishiga (ЖИ № ${cc.case_number || cc.external_stat_id || cc.id}) biriktirildi`,
@@ -1570,16 +1559,6 @@ export class CriminalCasesService {
       return n.includes('jinoyat ishi qo') && !n.includes('rad et');
     });
     return found || null;
-  }
-
-  private async findInitiatedDecisionType(): Promise<DecisionType | null> {
-    const all = await this.decisionTypeRepo.find({ where: { is_active: true } });
-    return (
-      all.find((dt) => {
-        const n = normalizeApostrophes(cyrillicToLatinNormalized(dt.name || '')).toLowerCase();
-        return n.includes('jinoyat ishi qo') && !n.includes('rad et');
-      }) || null
-    );
   }
 
   /**

@@ -21,10 +21,6 @@ import { CrimeMethod } from './crimes/methods/crime-method.entity';
 import { CrimeMethodsModule } from './crimes/methods/crime-methods.module';
 import { ApplicationCustomField } from './custom-fields/application-custom-field.entity';
 import { ApplicationDamage } from './damages/application-damage.entity';
-import { DecisionType } from './decision-types/decision-type.entity';
-import { DecisionTypesModule } from './decision-types/decision-types.module';
-import { DepartmentService } from './department-services/department-service.entity';
-import { DepartmentServicesModule } from './department-services/department-services.module';
 import { District } from './districts/district.entity';
 import { DistrictsModule } from './districts/districts.module';
 import { ApplicationDocument } from './documents/application-document.entity';
@@ -97,9 +93,7 @@ import { WorkplacesModule } from './workplaces/workplaces.module';
       Occupation,
       ApplicationSource,
       AwarenessStatus,
-      DepartmentService,
       RejectionReason,
-      DecisionType,
       Workplace,
       ApplicationRowColorItem,
     ]),
@@ -123,9 +117,7 @@ import { WorkplacesModule } from './workplaces/workplaces.module';
     DocumentsModule,
     OccupationsModule,
     ApplicationSourcesModule,
-    DepartmentServicesModule,
     RejectionReasonsModule,
-    DecisionTypesModule,
     WorkplacesModule,
   ],
   controllers: [
@@ -161,9 +153,7 @@ import { WorkplacesModule } from './workplaces/workplaces.module';
     OccupationsModule,
     ApplicationSourcesModule,
     ExternalSystemsModule,
-    DepartmentServicesModule,
     RejectionReasonsModule,
-    DecisionTypesModule,
     WorkplacesModule,
     RegionsModule,
   ],

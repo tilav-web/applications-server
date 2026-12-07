@@ -24,7 +24,6 @@ import { District } from '../districts/district.entity';
 import { OccupationCategory } from '../occupations/occupation-category.entity';
 import { Transfer } from '../transfers/transfer.entity';
 import {
-  DepartmentServicesQueryDto,
   OperationalMatrixQueryDto,
   RegistryReportQueryDto,
 } from './dto/report-query.dto';
@@ -103,26 +102,6 @@ export interface OperationalMatrixRow {
   other_crime_case: number;
   combined_case: number;
   transferred_territory: number;
-}
-
-export interface DepartmentServiceItem {
-  daily: number;
-  period: number;
-}
-
-export interface DepartmentServicesRow {
-  index: number;
-  district_name: string;
-  district_id: string | null;
-  organized_crime: DepartmentServiceItem;
-  criminal_investigation: DepartmentServiceItem;
-  cyber_security: DepartmentServiceItem;
-  crime_prevention: DepartmentServiceItem;
-  traffic_safety: DepartmentServiceItem;
-  public_order: DepartmentServiceItem;
-  probation: DepartmentServiceItem;
-  spiritual_educational: DepartmentServiceItem;
-  total: DepartmentServiceItem;
 }
 
 export interface RegistryReportItem {
@@ -212,9 +191,7 @@ export class ApplicationsReportsService {
     ) {
       return true;
     }
-    const decName = (app.decision_type?.name || '').toLowerCase();
-    if (decName.includes('rad')) return false;
-    return decName.includes('jinoyat') || decName.includes('j/i') || decName.includes('j/і');
+    return false;
   }
 
   private matchesReportFiltersInMemory(
@@ -726,7 +703,6 @@ export class ApplicationsReportsService {
       .leftJoinAndSelect('app.transfer', 'transfer')
       .leftJoinAndSelect('app.application_status', 'application_status')
       .leftJoinAndSelect('app.rejection_reason', 'rejection_reason')
-      .leftJoinAndSelect('app.decision_type', 'decision_type')
       .leftJoinAndSelect('app.damages', 'damages')
       .leftJoinAndSelect('app.custom_fields', 'custom_fields')
       .leftJoinAndSelect('custom_fields.transfer', 'cf_transfer')
@@ -951,9 +927,8 @@ export class ApplicationsReportsService {
           row.sanction_taken++;
         }
 
-        // Statuslar va natijalar (application_status.category + rejection_reason + decision_type asosida)
+        // Statuslar va natijalar (application_status.category + rejection_reason asosida)
         const decisionText = (
-          app.decision_type?.name ||
           app.decision_note ||
           app.officer_notes ||
           ''
@@ -1126,332 +1101,7 @@ export class ApplicationsReportsService {
   }
 
   // =========================================================================
-  // 2. SOHAVIY XIZMATLAR VA YO'NALISHLAR KESIMI (DEPARTMENT SERVICES)
-  // =========================================================================
-  async getDepartmentServices(
-    dto?: DepartmentServicesQueryDto,
-    currentUser?: JwtAccessPayload,
-  ): Promise<{
-    date: string;
-    rows: DepartmentServicesRow[];
-    total: DepartmentServicesRow;
-  }> {
-    const res = await this.getDepartmentServicesInternal(dto, currentUser);
-    return {
-      date: res.date,
-      rows: res.rows,
-      total: res.total,
-    };
-  }
-
-  private async getDepartmentServicesInternal(
-    dto?: DepartmentServicesQueryDto,
-    currentUser?: JwtAccessPayload,
-  ): Promise<{
-    date: string;
-    rows: DepartmentServicesRow[];
-    total: DepartmentServicesRow;
-    filteredApps: Application[];
-    dayStart: Date;
-    dayEnd: Date;
-  }> {
-    const allowedDistrictIds = await getAllowedDistrictIds(this.userRepo, currentUser);
-    const parsedTarget = dto?.date ? new Date(dto.date) : new Date();
-    const targetDate = Number.isNaN(parsedTarget.getTime()) ? new Date() : parsedTarget;
-    const targetDateStr = targetDate.toISOString().substring(0, 10);
-
-    const dayStart = new Date(
-      targetDate.getFullYear(),
-      targetDate.getMonth(),
-      targetDate.getDate(),
-      0,
-      0,
-      0,
-      0,
-    );
-    const dayEnd = new Date(
-      targetDate.getFullYear(),
-      targetDate.getMonth(),
-      targetDate.getDate(),
-      23,
-      59,
-      59,
-      999,
-    );
-
-    const parsedPeriodStart = dto?.startDate ? new Date(dto.startDate) : null;
-    const periodStart =
-      parsedPeriodStart && !Number.isNaN(parsedPeriodStart.getTime())
-        ? parsedPeriodStart
-        : new Date(targetDate.getFullYear(), targetDate.getMonth(), 1, 0, 0, 0, 0);
-    let periodEnd = dayEnd;
-    if (dto?.endDate) {
-      const parsedPeriodEnd = new Date(dto.endDate);
-      if (!Number.isNaN(parsedPeriodEnd.getTime())) {
-        parsedPeriodEnd.setHours(23, 59, 59, 999);
-        periodEnd = parsedPeriodEnd;
-      }
-    }
-
-    const deptQb = this.applicationRepo
-      .createQueryBuilder('app')
-      .leftJoinAndSelect('app.district', 'district')
-      .leftJoinAndSelect('app.crime', 'crime')
-      .leftJoinAndSelect('app.citizen', 'citizen')
-      .leftJoinAndSelect('app.workplace', 'workplace')
-      .leftJoinAndSelect('citizen.occupation_category', 'occ_category')
-      .leftJoinAndSelect('citizen.occupation', 'occupation')
-      .leftJoinAndSelect('citizen.workplace', 'citizen_workplace')
-      .leftJoinAndSelect('app.department_service', 'department_service')
-      .leftJoinAndSelect('app.application_status', 'application_status')
-      .leftJoinAndSelect('app.decision_type', 'decision_type')
-      .leftJoinAndSelect('app.transfer', 'transfer')
-      .leftJoinAndSelect('app.damages', 'damages')
-      .leftJoinAndSelect('app.custom_fields', 'custom_fields')
-      .leftJoinAndSelect('custom_fields.transfer', 'cf_transfer')
-      .where('app.is_deleted = false')
-      .andWhere('COALESCE(app.date, app.created_at) >= :periodStart', { periodStart })
-      .andWhere('COALESCE(app.date, app.created_at) <= :periodEnd', { periodEnd });
-
-    if (allowedDistrictIds !== null) {
-      if (allowedDistrictIds.length === 0) {
-        deptQb.andWhere('1 = 0');
-      } else {
-        deptQb.andWhere('app.district_id IN (:...allowedDistrictIds)', { allowedDistrictIds });
-      }
-    }
-    if (dto?.districtId?.trim()) {
-      deptQb.andWhere('app.district_id = :deptDistrictId', {
-        deptDistrictId: dto.districtId.trim(),
-      });
-    }
-    if (dto?.crimeId?.trim()) {
-      deptQb.andWhere('app.crime_id = :deptCrimeId', { deptCrimeId: dto.crimeId.trim() });
-    }
-
-    const applications = await deptQb.getMany();
-
-    const dbDistricts = await this.districtRepo.find();
-    const districtMapByName = new Map<string, District>();
-    for (const d of dbDistricts) {
-      if (d.name) {
-        districtMapByName.set(d.name.toLowerCase().trim(), d);
-      }
-    }
-
-    const rowsMap = new Map<string, DepartmentServicesRow>();
-    QASHQADARYO_ORDERED_DISTRICTS.forEach((name, idx) => {
-      const matchedDb = districtMapByName.get(name.toLowerCase().trim());
-      rowsMap.set(name, {
-        index: idx + 1,
-        district_name: name,
-        district_id: matchedDb?.id || null,
-        organized_crime: { daily: 0, period: 0 },
-        criminal_investigation: { daily: 0, period: 0 },
-        cyber_security: { daily: 0, period: 0 },
-        crime_prevention: { daily: 0, period: 0 },
-        traffic_safety: { daily: 0, period: 0 },
-        public_order: { daily: 0, period: 0 },
-        probation: { daily: 0, period: 0 },
-        spiritual_educational: { daily: 0, period: 0 },
-        total: { daily: 0, period: 0 },
-      });
-    });
-
-    const filteredApps: Application[] = [];
-    for (const app of applications) {
-      if (!this.matchesReportFiltersInMemory(app, dto)) continue;
-      filteredApps.push(app);
-      const appDate = new Date(app.date || app.created_at);
-      const isDaily = appDate >= dayStart && appDate <= dayEnd;
-
-      let distName = app.district?.name?.trim();
-      if (!distName || !rowsMap.has(distName)) {
-        const found = distName
-          ? QASHQADARYO_ORDERED_DISTRICTS.find(
-              (d) =>
-                d.toLowerCase() === distName!.toLowerCase() ||
-                d.toLowerCase().includes(distName!.toLowerCase()),
-            )
-          : undefined;
-        distName = found || distName || "Hududi ko'rsatilmagan";
-        if (!rowsMap.has(distName)) {
-          rowsMap.set(distName, {
-            index: rowsMap.size + 1,
-            district_name: distName,
-            district_id: app.district_id || null,
-            organized_crime: { daily: 0, period: 0 },
-            criminal_investigation: { daily: 0, period: 0 },
-            cyber_security: { daily: 0, period: 0 },
-            crime_prevention: { daily: 0, period: 0 },
-            traffic_safety: { daily: 0, period: 0 },
-            public_order: { daily: 0, period: 0 },
-            probation: { daily: 0, period: 0 },
-            spiritual_educational: { daily: 0, period: 0 },
-            total: { daily: 0, period: 0 },
-          });
-        }
-      }
-
-      const row = rowsMap.get(distName)!;
-      if (!row.district_id && (app.district_id || app.district?.id)) {
-        row.district_id = app.district_id || app.district?.id || null;
-      }
-      const deptCode = (
-        app.department_service?.short_name ||
-        app.department_service?.name ||
-        ''
-      ).toLowerCase();
-      const crimeName = (app.crime?.article || app.crime?.title || '').toLowerCase();
-
-      // Xizmatlarga taqsimlash: avval real department_service bo'yicha, aks holda jinoyat moddasi bo'yicha
-      let service: keyof Omit<
-        DepartmentServicesRow,
-        'index' | 'district_name' | 'district_id' | 'total'
-      > = 'cyber_security';
-
-      if (deptCode) {
-        if (deptCode.includes('uyokk') || deptCode.includes('uyush') || deptCode.includes('уюш')) {
-          service = 'organized_crime';
-        } else if (
-          deptCode.includes('jqk') ||
-          deptCode.includes('jqx') ||
-          deptCode.includes('qidiruv') ||
-          deptCode.includes('қидирув')
-        ) {
-          service = 'criminal_investigation';
-        } else if (
-          deptCode.includes('kiber') ||
-          deptCode.includes('atsj') ||
-          deptCode.includes('кибер') ||
-          deptCode.includes('cyber')
-        ) {
-          service = 'cyber_security';
-        } else if (
-          deptCode.includes('yhx') ||
-          deptCode.includes('yhxx') ||
-          deptCode.includes("yo'l") ||
-          deptCode.includes('yo‘l') ||
-          deptCode.includes('yoʻl') ||
-          deptCode.includes('yul') ||
-          deptCode.includes('йўл')
-        ) {
-          service = 'traffic_safety';
-        } else if (
-          deptCode.includes('jts') ||
-          deptCode.includes('jamoat') ||
-          deptCode.includes('жамоат')
-        ) {
-          service = 'public_order';
-        } else if (deptCode.includes('prob') || deptCode.includes('проб')) {
-          service = 'probation';
-        } else if (
-          deptCode.includes('mmix') ||
-          deptCode.includes("ma'nav") ||
-          deptCode.includes('ma‘nav') ||
-          deptCode.includes('maʻnav') ||
-          deptCode.includes('manav') ||
-          deptCode.includes('маънав')
-        ) {
-          service = 'spiritual_educational';
-        } else if (
-          deptCode.includes('hqpx') ||
-          deptCode.includes('prof') ||
-          deptCode.includes('проф')
-        ) {
-          service = 'crime_prevention';
-        } else {
-          service = 'cyber_security';
-        }
-      } else if (
-        crimeName.includes('firib') ||
-        crimeName.includes('karta') ||
-        crimeName.includes('kiber')
-      ) {
-        service = 'cyber_security';
-      } else if (
-        crimeName.includes("o'g'ri") ||
-        crimeName.includes('o‘g‘ri') ||
-        crimeName.includes('ўғри')
-      ) {
-        service = 'criminal_investigation';
-      } else if (crimeName.includes('uyush') || crimeName.includes('guruh')) {
-        service = 'organized_crime';
-      } else if (
-        crimeName.includes('yo‘l') ||
-        crimeName.includes("yo'l") ||
-        crimeName.includes('avto')
-      ) {
-        service = 'traffic_safety';
-      } else if (crimeName.includes('jamoat') || crimeName.includes('bezori')) {
-        service = 'public_order';
-      } else if (crimeName.includes('nazorat') || crimeName.includes('probatsiya')) {
-        service = 'probation';
-      } else {
-        service = 'crime_prevention';
-      }
-
-      row[service].period++;
-      row.total.period++;
-
-      if (isDaily) {
-        row[service].daily++;
-        row.total.daily++;
-      }
-    }
-
-    const rows = Array.from(rowsMap.values()).filter(
-      (r) => !dto?.districtId?.trim() || r.district_id === dto.districtId.trim(),
-    );
-
-    const total: DepartmentServicesRow = {
-      index: 0,
-      district_name: 'ЖАМИ',
-      district_id: null,
-      organized_crime: { daily: 0, period: 0 },
-      criminal_investigation: { daily: 0, period: 0 },
-      cyber_security: { daily: 0, period: 0 },
-      crime_prevention: { daily: 0, period: 0 },
-      traffic_safety: { daily: 0, period: 0 },
-      public_order: { daily: 0, period: 0 },
-      probation: { daily: 0, period: 0 },
-      spiritual_educational: { daily: 0, period: 0 },
-      total: { daily: 0, period: 0 },
-    };
-
-    for (const r of rows) {
-      total.organized_crime.daily += r.organized_crime.daily;
-      total.organized_crime.period += r.organized_crime.period;
-      total.criminal_investigation.daily += r.criminal_investigation.daily;
-      total.criminal_investigation.period += r.criminal_investigation.period;
-      total.cyber_security.daily += r.cyber_security.daily;
-      total.cyber_security.period += r.cyber_security.period;
-      total.crime_prevention.daily += r.crime_prevention.daily;
-      total.crime_prevention.period += r.crime_prevention.period;
-      total.traffic_safety.daily += r.traffic_safety.daily;
-      total.traffic_safety.period += r.traffic_safety.period;
-      total.public_order.daily += r.public_order.daily;
-      total.public_order.period += r.public_order.period;
-      total.probation.daily += r.probation.daily;
-      total.probation.period += r.probation.period;
-      total.spiritual_educational.daily += r.spiritual_educational.daily;
-      total.spiritual_educational.period += r.spiritual_educational.period;
-      total.total.daily += r.total.daily;
-      total.total.period += r.total.period;
-    }
-
-    return {
-      date: targetDateStr,
-      rows,
-      total,
-      filteredApps,
-      dayStart,
-      dayEnd,
-    };
-  }
-
-  // =========================================================================
-  // 3. BATAFSIL ANALITIK REESTR / JURNAL (REGISTRY REPORT)
+  // 2. BATAFSIL ANALITIK REESTR / JURNAL (REGISTRY REPORT)
   // =========================================================================
   async getRegistryReport(
     dto: RegistryReportQueryDto,
@@ -1639,12 +1289,6 @@ export class ApplicationsReportsService {
         OR (
           UPPER(COALESCE(application_status.code, app.status, '')) LIKE '%JINOYAT%'
           AND UPPER(COALESCE(application_status.code, app.status, '')) NOT LIKE '%RAD%'
-        )
-        OR EXISTS (
-          SELECT 1 FROM decision_types dt
-          WHERE dt.id = app.decision_type_id
-            AND (LOWER(dt.name) LIKE '%jinoyat%' OR LOWER(dt.name) LIKE '%j/i%')
-            AND LOWER(dt.name) NOT LIKE '%rad%'
         )
       )`;
       qb.andWhere(ccFlag === 'true' ? criminalCaseCondition : `NOT ${criminalCaseCondition}`);
@@ -2135,160 +1779,7 @@ export class ApplicationsReportsService {
   }
 
   // =========================================================================
-  // 5. EXCEL EXPORT: SOHAVIY XIZMATLAR (IMAGE 3 REPLIKATSIYASI)
-  // =========================================================================
-  async exportDepartmentServicesExcel(
-    dto?: DepartmentServicesQueryDto,
-    currentUser?: JwtAccessPayload,
-  ): Promise<ExcelJS.Workbook> {
-    const data = await this.getDepartmentServicesInternal(dto, currentUser);
-    const workbook = new ExcelJS.Workbook();
-    workbook.creator = 'E-cyber';
-    workbook.created = new Date();
-
-    const sheet = workbook.addWorksheet('Соҳавий_хизматлар', {
-      views: [{ state: 'frozen', xSplit: 2, ySplit: 4 }],
-    });
-
-    sheet.mergeCells('A1:T1');
-    const titleCell = sheet.getCell('A1');
-    titleCell.value = `СОҲАВИЙ ХИЗМАТЛАР КЎРСАТКИЧЛАРИ ҲИСОБОТИ (${data.date})`;
-    titleCell.font = { name: 'Calibri', size: 13, bold: true };
-    titleCell.alignment = { horizontal: 'center', vertical: 'middle' };
-    sheet.getRow(1).height = 26;
-
-    sheet.mergeCells('A3:A4');
-    sheet.getCell('A3').value = '№';
-    sheet.mergeCells('B3:B4');
-    sheet.getCell('B3').value = 'Туман (шаҳар)';
-
-    const services = [
-      'Уюшган жиноятчиликка қарши',
-      'Жиноят қидирув хизмати',
-      'Киберхавфсизлик (АТСЖКҚБ)',
-      'Ҳуқуқбузарликлар профилактикаси',
-      'Йўл ҳаракати хавфсизлиги',
-      'Жамоат тартибини сақлаш',
-      'Пробация хизмати',
-      'Маънавий-маърифий ишлар',
-      'Жами кўрсаткич',
-    ];
-
-    let startCol = 3;
-    services.forEach((s) => {
-      const endCol = startCol + 1;
-      const startLetter = sheet.getColumn(startCol).letter;
-      const endLetter = sheet.getColumn(endCol).letter;
-
-      sheet.mergeCells(`${startLetter}3:${endLetter}3`);
-      sheet.getCell(`${startLetter}3`).value = s;
-
-      sheet.getCell(`${startLetter}4`).value = 'Бир кунда';
-      sheet.getCell(`${endLetter}4`).value = 'Тадбир бошидан';
-
-      startCol += 2;
-    });
-
-    const headerRow3 = sheet.getRow(3);
-    const headerRow4 = sheet.getRow(4);
-    headerRow3.height = 24;
-    headerRow4.height = 20;
-
-    [headerRow3, headerRow4].forEach((row) => {
-      row.eachCell((cell) => {
-        cell.font = { name: 'Calibri', size: 9, bold: true };
-        cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
-        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF1F5F9' } };
-        cell.border = {
-          top: { style: 'thin', color: { argb: 'FF94A3B8' } },
-          left: { style: 'thin', color: { argb: 'FF94A3B8' } },
-          bottom: { style: 'thin', color: { argb: 'FF94A3B8' } },
-          right: { style: 'thin', color: { argb: 'FF94A3B8' } },
-        };
-      });
-    });
-
-    let current = 5;
-    for (const r of data.rows) {
-      const row = sheet.getRow(current);
-      row.values = [
-        r.index,
-        sanitizeExcelValue(r.district_name),
-        r.organized_crime.daily,
-        r.organized_crime.period,
-        r.criminal_investigation.daily,
-        r.criminal_investigation.period,
-        r.cyber_security.daily,
-        r.cyber_security.period,
-        r.crime_prevention.daily,
-        r.crime_prevention.period,
-        r.traffic_safety.daily,
-        r.traffic_safety.period,
-        r.public_order.daily,
-        r.public_order.period,
-        r.probation.daily,
-        r.probation.period,
-        r.spiritual_educational.daily,
-        r.spiritual_educational.period,
-        r.total.daily,
-        r.total.period,
-      ];
-      row.height = 19;
-      row.eachCell((cell, colNumber) => {
-        cell.font = { name: 'Calibri', size: 10, bold: colNumber === 2 };
-        cell.alignment = {
-          horizontal: colNumber === 2 ? 'left' : 'center',
-          vertical: 'middle',
-        };
-        cell.border = {
-          top: { style: 'thin', color: { argb: 'FFE2E8F0' } },
-          left: { style: 'thin', color: { argb: 'FFE2E8F0' } },
-          bottom: { style: 'thin', color: { argb: 'FFE2E8F0' } },
-          right: { style: 'thin', color: { argb: 'FFE2E8F0' } },
-        };
-      });
-      current++;
-    }
-
-    const totalRow = sheet.getRow(current);
-    const totalVals: (string | number | { formula: string })[] = ['', 'ЖАМИ'];
-    for (let c = 3; c <= 20; c++) {
-      const colLetter = sheet.getColumn(c).letter;
-      totalVals.push({ formula: `SUM(${colLetter}5:${colLetter}${current - 1})` });
-    }
-    totalRow.values = totalVals;
-    totalRow.height = 24;
-    totalRow.eachCell((cell, colNumber) => {
-      cell.font = { name: 'Calibri', size: 10, bold: true };
-      cell.alignment = { horizontal: colNumber === 2 ? 'left' : 'center', vertical: 'middle' };
-      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE2E8F0' } };
-      cell.border = {
-        top: { style: 'medium', color: { argb: 'FF475569' } },
-        bottom: { style: 'double', color: { argb: 'FF475569' } },
-        left: { style: 'thin', color: { argb: 'FF94A3B8' } },
-        right: { style: 'thin', color: { argb: 'FF94A3B8' } },
-      };
-    });
-
-    sheet.getColumn(1).width = 5;
-    sheet.getColumn(2).width = 18;
-    for (let c = 3; c <= 20; c++) {
-      sheet.getColumn(c).width = 12;
-    }
-
-    await this.appendOccupationCategoriesSheet(workbook, {
-      title: `СОҲАВИЙ ХИЗМАТЛАР ВА КАСБ ТОИФАЛАРИ ТАҲЛИЛИ (${data.date})`,
-      inputs: this.mapApplicationsToOccupationInputs(data.filteredApps),
-      dailyRange: { startMs: data.dayStart.getTime(), endMs: data.dayEnd.getTime() },
-      totalLabel: 'Давр давомида',
-      districtFilterName: dto?.districtId?.trim() ? data.rows[0]?.district_name || null : undefined,
-    });
-
-    return workbook;
-  }
-
-  // =========================================================================
-  // 6. EXCEL EXPORT: BATAFSIL REESTR / JURNAL (IMAGE 2 REPLIKATSIYASI)
+  // 5. EXCEL EXPORT: BATAFSIL REESTR / JURNAL (IMAGE 2 REPLIKATSIYASI)
   // =========================================================================
   async exportRegistryExcel(
     dto: RegistryReportQueryDto,

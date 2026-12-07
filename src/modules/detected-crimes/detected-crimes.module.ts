@@ -4,8 +4,6 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { Citizen } from '../applications/citizens/citizen.entity';
 import { Crime } from '../applications/crimes/crime.entity';
 import { CrimeMethod } from '../applications/crimes/methods/crime-method.entity';
-import { DecisionType } from '../applications/decision-types/decision-type.entity';
-import { DepartmentService } from '../applications/department-services/department-service.entity';
 import { District } from '../applications/districts/district.entity';
 import { Neighborhood } from '../applications/neighborhoods/neighborhood.entity';
 import { ApplicationStatus } from '../applications/statuses/application-status.entity';
@@ -50,8 +48,6 @@ import { InvestigatorsService } from './investigators.service';
       Neighborhood,
       Crime,
       CrimeMethod,
-      DecisionType,
-      DepartmentService,
       SuspectFieldConfig,
       Citizen,
       Card,

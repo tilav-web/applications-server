@@ -586,8 +586,6 @@ export function buildTemplateContext(
       damage_amount_words: totalStolenWords,
       investigator_name: String(officer.full_name || ''),
       source_name: adapt(application.source?.name || ''),
-      department_service: adapt(application.department_service?.name || ''),
-      decision_type: adapt(application.decision_type?.name || ''),
       decision_number: application.decision_number || '',
     },
 
@@ -660,8 +658,6 @@ export function buildTemplateContext(
       awareness_status: adapt(application.awareness_status?.name || ''),
       awareness_note: adapt(application.awareness_note || ''),
       source: adapt(application.source?.name || ''),
-      department_service: adapt(application.department_service?.name || ''),
-      decision_type: adapt(application.decision_type?.name || ''),
       decision_number: application.decision_number || '',
       decision_date: application.decision_date
         ? formatDateUzbek(application.decision_date, script)

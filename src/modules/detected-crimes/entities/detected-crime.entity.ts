@@ -6,8 +6,6 @@ import { CrimeGravity } from '../../../common/enums/crime-gravity.enum';
 import type { SuspectTreeNode } from '../../applications/application.entity';
 import { Crime } from '../../applications/crimes/crime.entity';
 import { CrimeMethod } from '../../applications/crimes/methods/crime-method.entity';
-import { DecisionType } from '../../applications/decision-types/decision-type.entity';
-import { DepartmentService } from '../../applications/department-services/department-service.entity';
 import { District } from '../../applications/districts/district.entity';
 import { ApplicationDocument } from '../../applications/documents/application-document.entity';
 import { Neighborhood } from '../../applications/neighborhoods/neighborhood.entity';
@@ -216,13 +214,6 @@ export class DetectedCrime extends BaseEntity {
   @JoinColumn({ name: 'cyber_district_id' })
   cyber_district: District | null;
 
-  @Column({ name: 'department_service_id', type: 'uuid', nullable: true })
-  department_service_id: string | null;
-
-  @ManyToOne(() => DepartmentService, { nullable: true, onDelete: 'SET NULL' })
-  @JoinColumn({ name: 'department_service_id' })
-  department_service: DepartmentService | null;
-
   // Tergov organi va Tergovchi / Surishtiruvchi (Master jadvallarga bog'langan)
   @Column({ name: 'investigating_organ_id', type: 'uuid', nullable: true })
   investigating_organ_id: string | null;
@@ -292,13 +283,6 @@ export class DetectedCrime extends BaseEntity {
   @ManyToOne(() => ApplicationStatus, { nullable: true, onDelete: 'SET NULL' })
   @JoinColumn({ name: 'status_id' })
   application_status: ApplicationStatus | null;
-
-  @Column({ name: 'decision_type_id', type: 'uuid', nullable: true })
-  decision_type_id: string | null;
-
-  @ManyToOne(() => DecisionType, { nullable: true, onDelete: 'SET NULL' })
-  @JoinColumn({ name: 'decision_type_id' })
-  decision_type: DecisionType | null;
 
   @Column({ name: 'decision_number', type: 'varchar', length: 120, nullable: true })
   decision_number: string | null;

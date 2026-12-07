@@ -304,9 +304,7 @@ export class ApplicationsStatisticsService {
     ) {
       return true;
     }
-    const decName = (app.decision_type?.name || '').toLowerCase();
-    if (decName.includes('rad')) return false;
-    return decName.includes('jinoyat') || decName.includes('j/i') || decName.includes('j/і');
+    return false;
   }
 
   async getStatistics(
@@ -1235,7 +1233,6 @@ export class ApplicationsStatisticsService {
       .createQueryBuilder('app')
       .leftJoinAndSelect('app.application_status', 'application_status')
       .leftJoinAndSelect('app.awareness_status', 'awareness_status')
-      .leftJoinAndSelect('app.decision_type', 'decision_type')
       .leftJoinAndSelect('app.transfer', 'transfer')
       .leftJoinAndSelect('app.district', 'district')
       .leftJoinAndSelect('app.crime', 'crime')

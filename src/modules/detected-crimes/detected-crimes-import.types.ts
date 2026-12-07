@@ -28,9 +28,7 @@ export type DcImportDropdownKey =
   | 'crimes'
   | 'crime_methods'
   | 'detection_sources'
-  | 'department_services'
   | 'crime_statuses'
-  | 'decision_types'
   | 'investigating_organs'
   | 'investigators'
   | 'officers'
@@ -204,13 +202,6 @@ export const DC_MAIN_IMPORT_COLUMNS: DcImportColumnDef[] = [
     group: 'stat_core',
     isTextFormat: true,
     sampleValue: '20.11.2026',
-  },
-  {
-    key: 'decision_type', // 9 [I]
-    header: "Qo'zg'atish yoki rad etish (b/v)",
-    width: 28,
-    group: 'qualification',
-    dropdownKey: 'decision_types',
   },
   {
     key: 'decision_date', // 10 [J]
@@ -543,13 +534,6 @@ export const DC_MAIN_IMPORT_COLUMNS: DcImportColumnDef[] = [
     width: 24,
     group: 'operational',
     dropdownKey: 'crime_statuses',
-  },
-  {
-    key: 'department_service', // 54 [BB]
-    header: 'Sohaviy xizmat',
-    width: 24,
-    group: 'operational',
-    dropdownKey: 'department_services',
   },
   {
     key: 'detected_by', // 55 [BC]

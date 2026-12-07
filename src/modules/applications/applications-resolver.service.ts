@@ -55,9 +55,7 @@ export interface ResolvedApplicationModels {
   status_id?: string | null;
   status?: string | null;
   source_id?: string | null;
-  department_service_id?: string | null;
   rejection_reason_id?: string | null;
-  decision_type_id?: string | null;
   workplace_id?: string | null;
   work_position?: string | null;
 }
@@ -1153,10 +1151,7 @@ export class ApplicationsResolverService {
     let cardId = dto.card_id || null;
     let transferId = dto.transfer_id || null;
     let sourceId = dto.source_id !== undefined ? dto.source_id : null;
-    let departmentServiceId =
-      dto.department_service_id !== undefined ? dto.department_service_id : null;
     let rejectionReasonId = dto.rejection_reason_id !== undefined ? dto.rejection_reason_id : null;
-    let decisionTypeId = dto.decision_type_id !== undefined ? dto.decision_type_id : null;
 
     let existingAppTransferId: string | null = null;
     if (applicationId) {
@@ -1171,9 +1166,7 @@ export class ApplicationsResolverService {
           card_id: true,
           transfer_id: true,
           source_id: true,
-          department_service_id: true,
           rejection_reason_id: true,
-          decision_type_id: true,
         },
       });
       if (existingApp) {
@@ -1224,21 +1217,11 @@ export class ApplicationsResolverService {
           sourceId = existingApp.source_id;
         }
         if (
-          !departmentServiceId &&
-          existingApp.department_service_id &&
-          dto.department_service_id === undefined
-        ) {
-          departmentServiceId = existingApp.department_service_id;
-        }
-        if (
           !rejectionReasonId &&
           existingApp.rejection_reason_id &&
           dto.rejection_reason_id === undefined
         ) {
           rejectionReasonId = existingApp.rejection_reason_id;
-        }
-        if (!decisionTypeId && existingApp.decision_type_id && dto.decision_type_id === undefined) {
-          decisionTypeId = existingApp.decision_type_id;
         }
       }
     }
@@ -1684,9 +1667,7 @@ export class ApplicationsResolverService {
       status_id: statusId,
       status: statusCode,
       source_id: sourceId,
-      department_service_id: departmentServiceId,
       rejection_reason_id: rejectionReasonId,
-      decision_type_id: decisionTypeId,
       ...(workplaceId !== undefined ? { workplace_id: workplaceId || null } : {}),
       ...(workPosition !== undefined ? { work_position: workPosition } : {}),
     };

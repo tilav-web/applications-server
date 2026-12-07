@@ -174,10 +174,9 @@ export class ApplicationsExcelService {
       { header: "Zarar Miqdori (so'm)", key: 'total_amount', width: 22 }, // U (21)
       { header: 'Gumonlanuvchilar', key: 'suspects_count', width: 16 }, // V (22)
       { header: "Bog'langan Arizalar", key: 'relations', width: 24 }, // W (23)
-      { header: 'Sohaviy Xizmat', key: 'department_service', width: 20 }, // X (24)
-      { header: 'Protsessual Muddat (SLA)', key: 'sla_deadline', width: 22 }, // Y (25)
-      { header: 'Yakuniy Qaror / Raqami', key: 'decision', width: 26 }, // Z (26)
-      { header: "Mas'ul Ijrochi", key: 'officer', width: 22 }, // AA (27)
+      { header: 'Protsessual Muddat (SLA)', key: 'sla_deadline', width: 22 }, // X (24)
+      { header: 'Qaror / Jinoyat Ishi Raqami', key: 'decision', width: 26 }, // Y (25)
+      { header: "Mas'ul Ijrochi", key: 'officer', width: 22 }, // Z (26)
       { header: 'Tafsilot (Fabula)', key: 'description', width: 45 }, // AB (28)
       { header: 'Xodim Qaydlari', key: 'notes', width: 32 }, // AC (29)
       { header: 'Takroriylik', key: 'repeat_type', width: 18 }, // AD (30)
@@ -261,8 +260,6 @@ export class ApplicationsExcelService {
 
       const workplaceStr = app.workplace?.name || citizen?.workplace?.name || '—';
       const workPositionStr = app.work_position || citizen?.work_position || '—';
-      const deptServiceStr =
-        app.department_service?.short_name || app.department_service?.name || '—';
       const slaDeadlineStr = app.deadline_at
         ? `${new Date(app.deadline_at).toISOString().slice(0, 10)}${
             app.extended_until
@@ -272,11 +269,7 @@ export class ApplicationsExcelService {
                 : ''
           }`
         : '—';
-      const decisionStr = app.decision_type?.name
-        ? `${app.decision_type.name}${app.decision_number ? ` (№ ${app.decision_number})` : ''}`
-        : app.decision_number
-          ? `№ ${app.decision_number}`
-          : '—';
+      const decisionStr = app.decision_number ? `№ ${app.decision_number}` : '—';
 
       const row = ws.addRow(
         sanitizeExcelRow({
@@ -304,7 +297,6 @@ export class ApplicationsExcelService {
           total_amount: amountFormula ? { formula: amountFormula } : 0,
           suspects_count: { formula: suspectsFormula },
           relations: relationsStr,
-          department_service: deptServiceStr,
           sla_deadline: slaDeadlineStr,
           decision: decisionStr,
           officer: officerStr,

@@ -5,7 +5,6 @@ import { Application } from '../applications/application.entity';
 import { ApplicationStatusHistory } from '../applications/application-status-history.entity';
 import { Crime } from '../applications/crimes/crime.entity';
 import { CrimeMethod } from '../applications/crimes/methods/crime-method.entity';
-import { DecisionType } from '../applications/decision-types/decision-type.entity';
 import { District } from '../applications/districts/district.entity';
 import { Neighborhood } from '../applications/neighborhoods/neighborhood.entity';
 import { ApplicationStatus } from '../applications/statuses/application-status.entity';
@@ -34,7 +33,6 @@ import { CriminalCasePhone } from './entities/criminal-case-phone.entity';
       Application,
       ApplicationStatus,
       ApplicationStatusHistory,
-      DecisionType,
       District,
       Neighborhood,
       Crime,

@@ -193,25 +193,11 @@ const APPLICATION_CATEGORY: TemplateCategoryConfig = {
       sampleValue: '102 / E-material',
     },
     {
-      tag: '{{application.department_service}}',
-      rawKey: 'application.department_service',
-      label: 'Sohaviy xizmat (department_service)',
-      modelName: 'Application',
-      sampleValue: 'Kiberjinoyatlarga qarshi kurashish',
-    },
-    {
       tag: '{{application.awareness_status}}',
       rawKey: 'application.awareness_status',
       label: 'Targ‘ibot holati (awareness_status)',
       modelName: 'Application',
       sampleValue: 'IIB targ‘ibot qilgan, bilmasdan bosgan',
-    },
-    {
-      tag: '{{application.decision_type}}',
-      rawKey: 'application.decision_type',
-      label: 'Yakuniy qaror turi (decision_type)',
-      modelName: 'Application',
-      sampleValue: 'Jinoyat ishi qo‘zg‘atilgan',
     },
     {
       tag: '{{application.decision_number}}',

@@ -20,8 +20,6 @@ import { Crime } from './crimes/crime.entity';
 import { CrimeMethod } from './crimes/methods/crime-method.entity';
 import { ApplicationCustomField } from './custom-fields/application-custom-field.entity';
 import { ApplicationDamage } from './damages/application-damage.entity';
-import { DecisionType } from './decision-types/decision-type.entity';
-import { DepartmentService } from './department-services/department-service.entity';
 import { District } from './districts/district.entity';
 import { ApplicationDocument } from './documents/application-document.entity';
 import { ApplicationExternalSystem } from './external-systems/application-external-system.entity';
@@ -306,18 +304,7 @@ export class Application extends BaseEntity {
   @Column({ name: 'awareness_note', type: 'varchar', length: 300, nullable: true })
   awareness_note: string | null;
 
-  // 7. Sohaviy xizmat (UYOKK, JQK, Terrorizm, HQPX, YHX, JTSX, Probatsiya, MMIX)
-  @Column({ name: 'department_service_id', type: 'uuid', nullable: true })
-  department_service_id: string | null;
-
-  @ManyToOne(() => DepartmentService, {
-    nullable: true,
-    onDelete: 'SET NULL',
-  })
-  @JoinColumn({ name: 'department_service_id' })
-  department_service: DepartmentService | null;
-
-  // 8. Rad etish sababi (agar ariza rad etilgan bo'lsa)
+  // 7. Rad etish sababi (agar ariza rad etilgan bo'lsa)
   @Column({ name: 'rejection_reason_id', type: 'uuid', nullable: true })
   rejection_reason_id: string | null;
 
@@ -328,18 +315,7 @@ export class Application extends BaseEntity {
   @JoinColumn({ name: 'rejection_reason_id' })
   rejection_reason: RejectionReason | null;
 
-  // 9. Yakuniy qaror turi (JI qo'zg'atilgan, boshqa ishga qo'shilgan, va h.k.)
-  @Column({ name: 'decision_type_id', type: 'uuid', nullable: true })
-  decision_type_id: string | null;
-
-  @ManyToOne(() => DecisionType, {
-    nullable: true,
-    onDelete: 'SET NULL',
-  })
-  @JoinColumn({ name: 'decision_type_id' })
-  decision_type: DecisionType | null;
-
-  // 9.1. Arizachining ariza paytidagi ish joyi / tashkiloti va lavozimi (Snapshot)
+  // 8. Arizachining ariza paytidagi ish joyi / tashkiloti va lavozimi (Snapshot)
   @Column({ name: 'workplace_id', type: 'uuid', nullable: true })
   workplace_id: string | null;
 

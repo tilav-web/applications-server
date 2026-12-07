@@ -22,8 +22,6 @@ import { User } from '../../users/user.entity';
 import { AwarenessStatus } from '../awareness-statuses/awareness-status.entity';
 import { Crime } from '../crimes/crime.entity';
 import { CrimeMethod } from '../crimes/methods/crime-method.entity';
-import { DecisionType } from '../decision-types/decision-type.entity';
-import { DepartmentService } from '../department-services/department-service.entity';
 import { District } from '../districts/district.entity';
 import { Neighborhood } from '../neighborhoods/neighborhood.entity';
 import { Occupation } from '../occupations/occupation.entity';
@@ -104,8 +102,6 @@ export class ApplicationsImportTemplateService {
     private readonly crimeMethodRepo: Repository<CrimeMethod>,
     @InjectRepository(ApplicationSource)
     private readonly sourceRepo: Repository<ApplicationSource>,
-    @InjectRepository(DepartmentService)
-    private readonly deptServiceRepo: Repository<DepartmentService>,
     @InjectRepository(AwarenessStatus)
     private readonly awarenessRepo: Repository<AwarenessStatus>,
     @InjectRepository(OccupationCategory)
@@ -118,8 +114,6 @@ export class ApplicationsImportTemplateService {
     private readonly bankRepo: Repository<Bank>,
     @InjectRepository(PaymentProvider)
     private readonly providerRepo: Repository<PaymentProvider>,
-    @InjectRepository(DecisionType)
-    private readonly decisionTypeRepo: Repository<DecisionType>,
     @InjectRepository(RejectionReason)
     private readonly rejectionReasonRepo: Repository<RejectionReason>,
     @InjectRepository(SuspectFieldConfig)
@@ -138,14 +132,12 @@ export class ApplicationsImportTemplateService {
       crimes,
       crimeMethods,
       sources,
-      deptServices,
       awarenessStatuses,
       occCategories,
       occupations,
       workplaces,
       banks,
       providers,
-      decisionTypes,
       rejectionReasons,
       suspectFields,
     ] = await Promise.all([
@@ -179,7 +171,6 @@ export class ApplicationsImportTemplateService {
         order: { sort_order: 'ASC', name: 'ASC' },
       }),
       this.sourceRepo.find({ where: { is_active: true }, order: { name: 'ASC' } }),
-      this.deptServiceRepo.find({ where: { is_active: true }, order: { name: 'ASC' } }),
       this.awarenessRepo.find({
         where: { is_active: true },
         order: { sort_order: 'ASC', name: 'ASC' },
@@ -200,7 +191,6 @@ export class ApplicationsImportTemplateService {
       }),
       this.bankRepo.find({ order: { name: 'ASC' } }),
       this.providerRepo.find({ order: { name: 'ASC' } }),
-      this.decisionTypeRepo.find({ where: { is_active: true }, order: { name: 'ASC' } }),
       this.rejectionReasonRepo.find({ where: { is_active: true }, order: { name: 'ASC' } }),
       this.suspectFieldRepo.find({
         where: { is_active: true },
@@ -236,7 +226,6 @@ export class ApplicationsImportTemplateService {
 
     const crimeMethodNames = crimeMethods.map((m) => m.name.trim()).filter(Boolean);
     const sourceNames = sources.map((s) => s.name.trim()).filter(Boolean);
-    const deptServiceNames = deptServices.map((d) => d.name.trim()).filter(Boolean);
     const awarenessNames = awarenessStatuses.map((a) => a.name.trim()).filter(Boolean);
     const occCategoryNames = occCategories.map((c) => c.name.trim()).filter(Boolean);
     const occupationLabels = occupations
@@ -256,7 +245,6 @@ export class ApplicationsImportTemplateService {
       .map((b) => (b.name || '').trim())
       .filter(Boolean);
     const providerNames = providers.map((p) => (p.name || '').trim()).filter(Boolean);
-    const decisionTypeNames = decisionTypes.map((d) => d.name.trim()).filter(Boolean);
     const rejectionReasonNames = rejectionReasons.map((r) => r.name.trim()).filter(Boolean);
     const suspectFieldLabels = suspectFields.map((s) => s.label.trim()).filter(Boolean);
 
@@ -264,7 +252,6 @@ export class ApplicationsImportTemplateService {
       statuses: statusNames,
       districts: districtNames,
       sources: sourceNames,
-      department_services: deptServiceNames,
       repeat_types: Object.values(ApplicationRepeatType).map((k) => REPEAT_TYPE_LABELS[k]),
       crimes: crimeLabels,
       crime_methods: crimeMethodNames,
@@ -278,7 +265,6 @@ export class ApplicationsImportTemplateService {
       currencies: [...ALLOWED_CURRENCIES],
       payment_providers: providerNames,
       destination_types: ALLOWED_DESTINATION_TYPES.map((t) => DESTINATION_TYPE_LABELS[t] || t),
-      decision_types: decisionTypeNames,
       rejection_reasons: rejectionReasonNames,
       suspect_fields: suspectFieldLabels,
       damage_types: Object.values(ApplicationDamageType).map(
@@ -295,7 +281,6 @@ export class ApplicationsImportTemplateService {
       citizen_district: districtNames[0] || '',
       citizen_neighborhood: neighborhoodLabels[0] || '',
       source: sourceNames[0] || '',
-      department_service: deptServiceNames[0] || '',
       crime: crimeLabels[0] || '',
       crime_method: crimeMethodNames[0] || '',
       awareness_status: awarenessNames[0] || '',
@@ -315,13 +300,11 @@ export class ApplicationsImportTemplateService {
       { label: 'Jinoyat moddalari', count: crimeLabels.length },
       { label: 'Jinoyat sodir etish usullari', count: crimeMethodNames.length },
       { label: 'Murojaat manbalari', count: sourceNames.length },
-      { label: 'Sohaviy xizmatlar', count: deptServiceNames.length },
       { label: "Targ'ibot holatlari", count: awarenessNames.length },
       { label: 'Kasb toifalari / Kasblar', count: occupationLabels.length },
       { label: 'Ish joylari / Tashkilotlar', count: workplaceLabels.length },
       { label: 'Banklar', count: bankNames.length },
       { label: "To'lov provayderlari", count: providerNames.length },
-      { label: 'Yakuniy qaror turlari', count: decisionTypeNames.length },
       { label: 'Rad etish sabablari', count: rejectionReasonNames.length },
       { label: 'Gumonlanuvchi iz turlari', count: suspectFieldLabels.length },
     ];

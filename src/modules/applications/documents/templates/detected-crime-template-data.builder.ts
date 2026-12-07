@@ -288,8 +288,6 @@ export function buildDetectedCrimeTemplateContext(
       damage_amount_words: damageWords,
       investigator_name: investigatorName,
       source_name: adapt(crimeEntity.detection_source?.name || ''),
-      department_service: adapt(crimeEntity.department_service?.name || ''),
-      decision_type: adapt(crimeEntity.decision_type?.name || ''),
       decision_number: crimeEntity.decision_number || '',
     },
 
@@ -331,7 +329,6 @@ export function buildDetectedCrimeTemplateContext(
       investigation_result: adapt(crimeEntity.investigation_result || ''),
       card_approval_status: adapt(crimeEntity.card_approval_status || ''),
       sector: crimeEntity.sector ? String(crimeEntity.sector) : '',
-      decision_type: adapt(crimeEntity.decision_type?.name || ''),
       decision_number: crimeEntity.decision_number || '',
       decision_date: crimeEntity.decision_date
         ? formatDateUzbek(crimeEntity.decision_date, script)
@@ -374,9 +371,6 @@ export function buildDetectedCrimeTemplateContext(
     // 4. Detection source, Service, Organ & Investigator
     detection_source: {
       name: adapt(crimeEntity.detection_source?.name || ''),
-    },
-    department_service: {
-      name: adapt(crimeEntity.department_service?.name || ''),
     },
     investigating_organ: {
       name: organName,

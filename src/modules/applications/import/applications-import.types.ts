@@ -30,7 +30,6 @@ export type ImportDropdownKey =
   | 'statuses'
   | 'districts'
   | 'sources'
-  | 'department_services'
   | 'repeat_types'
   | 'crimes'
   | 'crime_methods'
@@ -44,7 +43,6 @@ export type ImportDropdownKey =
   | 'currencies'
   | 'payment_providers'
   | 'destination_types'
-  | 'decision_types'
   | 'rejection_reasons'
   | 'suspect_fields'
   | 'damage_types';
@@ -314,13 +312,6 @@ export const APP_IMPORT_COLUMNS: ImportColumnDef[] = [
     dropdownKey: 'statuses',
   },
   {
-    key: 'decision_type',
-    header: 'Yakuniy qaror turi',
-    width: 26,
-    group: 'decision',
-    dropdownKey: 'decision_types',
-  },
-  {
     key: 'decision_number',
     header: 'Qaror raqami',
     width: 18,
@@ -342,13 +333,6 @@ export const APP_IMPORT_COLUMNS: ImportColumnDef[] = [
     width: 26,
     group: 'decision',
     dropdownKey: 'rejection_reasons',
-  },
-  {
-    key: 'department_service',
-    header: 'Sohaviy xizmat',
-    width: 24,
-    group: 'core',
-    dropdownKey: 'department_services',
   },
   {
     key: 'awareness_note',

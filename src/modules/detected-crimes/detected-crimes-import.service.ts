@@ -33,8 +33,6 @@ import type { SuspectTreeNode } from '../applications/application.entity';
 import { Citizen } from '../applications/citizens/citizen.entity';
 import { Crime } from '../applications/crimes/crime.entity';
 import { CrimeMethod } from '../applications/crimes/methods/crime-method.entity';
-import { DecisionType } from '../applications/decision-types/decision-type.entity';
-import { DepartmentService } from '../applications/department-services/department-service.entity';
 import { District } from '../applications/districts/district.entity';
 import { Neighborhood } from '../applications/neighborhoods/neighborhood.entity';
 import { SuspectFieldConfig } from '../applications/suspect-fields/suspect-field-config.entity';
@@ -161,7 +159,6 @@ type ColumnKey =
   | 'crime_part'
   | 'crime_band'
   | 'committed_at'
-  | 'decision_type'
   | 'decision_date'
   | 'registered_at'
   | 'region'
@@ -197,7 +194,6 @@ type ColumnKey =
   | 'mjtk_article'
   | 'crime_method'
   | 'detection_source'
-  | 'department_service'
   | 'crime_status'
   | 'report_number'
   | 'report_date'
@@ -239,10 +235,6 @@ const HEADER_ALIASES: Array<[ColumnKey, string[]]> = [
   ['crime_part', ['qismi', 'modda qismi']],
   ['crime_band', ['bandi', 'modda bandi']],
   ['committed_at', ['sodir etilgan vaqti', 'sodir etilgan sana']],
-  [
-    'decision_type',
-    ["qo'zg'atish yoki rad etish (b/v)", "qo'zg'atish yoki rad etish", 'qaror turi'],
-  ],
   ['decision_date', ["qo'zg'atilgan vaqti", "qo'zg'atilgan sana", 'qaror sanasi']],
   ['registered_at', ["ro'yxatga olingan sana", "ro'yxatga olingan vaqti"]],
   ['region', ['viloyat']],
@@ -295,7 +287,6 @@ const HEADER_ALIASES: Array<[ColumnKey, string[]]> = [
   ['mjtk_article', ['mjtk moddasi', "ma'muriy modda"]],
   ['crime_method', ['jinoyat sodir etish usuli', 'jinoyat usuli', 'usuli']],
   ['detection_source', ['aniqlash manbasi', 'aniqlash usuli']],
-  ['department_service', ['sohaviy xizmat', "bo'linma / xizmat"]],
   ['crime_status', ['holat statusi', 'status', 'holati']],
   ['report_number', ['bildirgi (raport) №', 'bildirgi №', 'bildirgi raqami', 'raport raqami']],
   ['report_date', ['bildirgi sanasi', 'raport sanasi']],
@@ -694,7 +685,6 @@ interface ParsedStatCrimeRow {
   crimeBand: string | null;
   committedAt: Date | null;
   committedAtIso: string | null;
-  decisionTypeLabel: string | null;
   decisionDate: Date | null;
   decisionDateIso: string | null;
   registeredAt: Date | null;
@@ -724,7 +714,6 @@ interface ParsedStatCrimeRow {
   mjtkArticle: string | null;
   crimeMethodRaw: string | null;
   detectionSourceRaw: string | null;
-  departmentServiceRaw: string | null;
   crimeStatusRaw: string | null;
   reportNumber: string | null;
   reportDate: Date | null;
@@ -757,8 +746,6 @@ export class DetectedCrimesImportService {
     private readonly neighborhoodRepo: Repository<Neighborhood>,
     @InjectRepository(Crime)
     private readonly crimeRepo: Repository<Crime>,
-    @InjectRepository(DecisionType)
-    private readonly decisionTypeRepo: Repository<DecisionType>,
     @InjectRepository(DetectedCrimeStatus)
     private readonly crimeStatusRepo: Repository<DetectedCrimeStatus>,
     @InjectRepository(DetectionSource)
@@ -774,9 +761,6 @@ export class DetectedCrimesImportService {
     @Optional()
     @InjectRepository(CrimeMethod)
     private readonly crimeMethodRepo?: Repository<CrimeMethod>,
-    @Optional()
-    @InjectRepository(DepartmentService)
-    private readonly deptServiceRepo?: Repository<DepartmentService>,
     @Optional()
     @InjectRepository(SuspectFieldConfig)
     private readonly suspectFieldRepo?: Repository<SuspectFieldConfig>,
@@ -1529,7 +1513,6 @@ export class DetectedCrimesImportService {
         crimeBand: cleanCrimeBand(getStr(row, 'crime_band')),
         committedAt: committedParsed.date,
         committedAtIso: committedParsed.iso,
-        decisionTypeLabel: toCleanLatin(getStr(row, 'decision_type')),
         decisionDate: decisionParsed.date,
         decisionDateIso: decisionParsed.iso,
         registeredAt: registeredParsed.date,
@@ -1558,7 +1541,6 @@ export class DetectedCrimesImportService {
         mjtkArticle: toCleanLatin(getStr(row, 'mjtk_article')),
         crimeMethodRaw: toCleanLatin(getStr(row, 'crime_method')),
         detectionSourceRaw: toCleanLatin(getStr(row, 'detection_source')),
-        departmentServiceRaw: toCleanLatin(getStr(row, 'department_service')),
         crimeStatusRaw: toCleanLatin(getStr(row, 'crime_status')),
         reportNumber: toCleanLatin(getStr(row, 'report_number')),
         reportDate: reportDateParsed.date,
@@ -1677,7 +1659,6 @@ export class DetectedCrimesImportService {
             crimeBand: dbMatch.crime_band,
             committedAt: null,
             committedAtIso: null,
-            decisionTypeLabel: null,
             decisionDate: null,
             decisionDateIso: null,
             registeredAt: null,
@@ -1706,7 +1687,6 @@ export class DetectedCrimesImportService {
             mjtkArticle: null,
             crimeMethodRaw: null,
             detectionSourceRaw: null,
-            departmentServiceRaw: null,
             crimeStatusRaw: null,
             reportNumber: null,
             reportDate: null,
@@ -1928,7 +1908,6 @@ export class DetectedCrimesImportService {
       // Davomidan qo'shilgan ustunlar va qo'shimcha tab o'zgarishlari
       if (parsed.crimeMethodRaw) changes.push(`Jinoyat usuli: ${parsed.crimeMethodRaw}`);
       if (parsed.detectionSourceRaw) changes.push(`Aniqlash manbasi: ${parsed.detectionSourceRaw}`);
-      if (parsed.departmentServiceRaw) changes.push(`Xizmat: ${parsed.departmentServiceRaw}`);
       if (parsed.crimeStatusRaw) changes.push(`Status: ${parsed.crimeStatusRaw}`);
       if (parsed.platform && (matched.platform || '') !== parsed.platform) {
         changes.push(`Platforma: ${parsed.platform}`);
@@ -2145,27 +2124,6 @@ export class DetectedCrimesImportService {
     }
     crimesCache.set(key, created);
     return created;
-  }
-
-  private async resolveOrCreateDecisionType(
-    labelRaw: string | null,
-    cache: Map<string, DecisionType>,
-  ): Promise<DecisionType | null> {
-    if (!labelRaw) return null;
-    const norm = labelRaw.toLowerCase().trim();
-    if (cache.has(norm)) return cache.get(norm)!;
-
-    for (const [k, dt] of cache.entries()) {
-      if (norm.includes("jinoyat ishi qo'zg'atilgan") && k.includes("jinoyat ishi qo'zg'atilgan")) {
-        return dt;
-      }
-    }
-
-    const saved = await this.decisionTypeRepo.save(
-      this.decisionTypeRepo.create({ name: labelRaw, is_active: true }),
-    );
-    cache.set(norm, saved);
-    return saved;
   }
 
   private async upsertSuspectCitizen(
@@ -2496,20 +2454,16 @@ export class DetectedCrimesImportService {
     const [
       allDistricts,
       allCrimes,
-      allDecisions,
       allStatuses,
       allSources,
       allMethods,
-      allDeptServices,
       allUsers,
     ] = await Promise.all([
       this.districtRepo.find({ relations: { region: true } }),
       this.crimeRepo.find({ where: { scope: 'CRIMINAL_CODE' } }),
-      this.decisionTypeRepo.find(),
       this.crimeStatusRepo.find({ order: { sort_order: 'ASC' } }),
       this.detectionSourceRepo.find({ order: { sort_order: 'ASC' } }),
       this.crimeMethodRepo ? this.crimeMethodRepo.find() : Promise.resolve([]),
-      this.deptServiceRepo ? this.deptServiceRepo.find() : Promise.resolve([]),
       this.userRepo.find ? this.userRepo.find() : Promise.resolve([]),
     ]);
 
@@ -2530,14 +2484,6 @@ export class DetectedCrimesImportService {
       }
     }
 
-    const decisionsCache = new Map<string, DecisionType>();
-    for (const d of allDecisions) {
-      decisionsCache.set(
-        normalizeApostrophes(cyrillicToLatinNormalized(d.name)).toLowerCase().trim(),
-        d,
-      );
-    }
-
     const statusesByName = new Map<string, DetectedCrimeStatus>();
     for (const st of allStatuses) {
       statusesByName.set(normalizeHeaderLookup(st.name), st);
@@ -2553,11 +2499,6 @@ export class DetectedCrimesImportService {
     const methodsByName = new Map<string, CrimeMethod>();
     for (const m of allMethods) {
       methodsByName.set(normalizeHeaderLookup(m.name), m);
-    }
-
-    const deptsByName = new Map<string, DepartmentService>();
-    for (const ds of allDeptServices) {
-      deptsByName.set(normalizeHeaderLookup(ds.name), ds);
     }
 
     const usersByName = new Map<string, User>();
@@ -2632,13 +2573,7 @@ export class DetectedCrimesImportService {
             )
           : null;
 
-        // 3. Qaror turi (master)
-        const decisionType = await this.resolveOrCreateDecisionType(
-          parsed.decisionTypeLabel,
-          decisionsCache,
-        );
-
-        // 4. Tergov organi (master)
+        // 3. Tergov organi (master)
         let organ: InvestigatingOrgan | null = null;
         if (parsed.organRaw) {
           const orgKey = parsed.organRaw.toLowerCase().trim();
@@ -2679,9 +2614,6 @@ export class DetectedCrimesImportService {
           : null;
         const resolvedSource = parsed.detectionSourceRaw
           ? sourcesByName.get(normalizeHeaderLookup(parsed.detectionSourceRaw)) || null
-          : null;
-        const resolvedDept = parsed.departmentServiceRaw
-          ? deptsByName.get(normalizeHeaderLookup(parsed.departmentServiceRaw)) || null
           : null;
         const resolvedStatus = parsed.crimeStatusRaw
           ? statusesByName.get(normalizeHeaderLookup(parsed.crimeStatusRaw)) || null
@@ -2763,7 +2695,6 @@ export class DetectedCrimesImportService {
             neighborhood_id: neighborhood?.id || null,
             sector: parsed.sector ?? neighborhood?.sector ?? null,
             cyber_district_id: parsed.cyberDistrict?.id || districtId,
-            department_service_id: resolvedDept?.id || null,
             investigating_organ_id: organ?.id || null,
             investigator_id: investigator?.id || null,
             card_approval_status: parsed.cardApprovalStatus,
@@ -2777,7 +2708,6 @@ export class DetectedCrimesImportService {
             estimated_damage: parsed.estimatedDamage,
             officer_notes: parsed.officerNotes,
             crime_status_id: effectiveStatus?.id || null,
-            decision_type_id: decisionType?.id || null,
             decision_number: parsed.jiNumber,
             previous_decision_numbers: [],
             decision_date: parsed.decisionDate,
@@ -2865,7 +2795,6 @@ export class DetectedCrimesImportService {
             if (neighborhood) existing.neighborhood_id = neighborhood.id;
             if (parsed.sector != null) existing.sector = parsed.sector;
             if (parsed.cyberDistrict) existing.cyber_district_id = parsed.cyberDistrict.id;
-            if (resolvedDept) existing.department_service_id = resolvedDept.id;
             if (organ) existing.investigating_organ_id = organ.id;
             if (investigator) existing.investigator_id = investigator.id;
             if (parsed.cardApprovalStatus) {
@@ -2876,7 +2805,6 @@ export class DetectedCrimesImportService {
             }
             if (parsed.isSolved !== null) existing.is_solved = parsed.isSolved;
             if (resolvedStatus) existing.crime_status_id = resolvedStatus.id;
-            if (decisionType) existing.decision_type_id = decisionType.id;
             if (parsed.decisionDate) existing.decision_date = parsed.decisionDate;
             if (parsed.decisionNote) existing.decision_note = parsed.decisionNote;
             if (parsed.reportNumber) existing.report_number = parsed.reportNumber;

@@ -126,7 +126,6 @@ export interface SaveDetectedCrimeInput {
   neighborhood_id?: string | null;
   sector?: number | null;
   cyber_district_id?: string | null;
-  department_service_id?: string | null;
   investigating_organ_id?: string | null;
   investigator_id?: string | null;
   card_approval_status?: string | null;
@@ -141,7 +140,6 @@ export interface SaveDetectedCrimeInput {
   crime_status_id?: string | null;
   status_id?: string | null;
   measures?: DetectedCrimeMeasure[] | null;
-  decision_type_id?: string | null;
   decision_number?: string | null;
   decision_date?: string | null;
   decision_note?: string | null;
@@ -499,7 +497,6 @@ export class DetectedCrimesService {
           neighborhood_id: dto.neighborhood_id || null,
           sector: dto.sector ?? null,
           cyber_district_id: dto.cyber_district_id || null,
-          department_service_id: dto.department_service_id || null,
           investigating_organ_id: dto.investigating_organ_id || null,
           investigator_id: dto.investigator_id || null,
           card_approval_status: dto.card_approval_status?.trim() || null,
@@ -518,7 +515,6 @@ export class DetectedCrimesService {
           estimated_damage: estimatedDamage,
           officer_notes: dto.officer_notes?.trim() || null,
           crime_status_id: crimeStatusId,
-          decision_type_id: dto.decision_type_id || null,
           decision_number: dto.decision_number?.trim() || null,
           previous_decision_numbers: [],
           decision_date: decisionDate,
@@ -686,12 +682,10 @@ export class DetectedCrimesService {
         crime: true,
         crime_method: true,
         detection_source: true,
-        department_service: true,
         investigating_organ: true,
         investigator: { investigating_organ: true },
         crime_status: true,
         application_status: true,
-        decision_type: true,
         detected_by: true,
         created_by: true,
         suspects: { citizen: { district: true, neighborhood: true, workplace: true } },
@@ -740,12 +734,10 @@ export class DetectedCrimesService {
     delete (item as unknown as Record<string, unknown>).crime;
     delete (item as unknown as Record<string, unknown>).crime_method;
     delete (item as unknown as Record<string, unknown>).detection_source;
-    delete (item as unknown as Record<string, unknown>).department_service;
     delete (item as unknown as Record<string, unknown>).investigating_organ;
     delete (item as unknown as Record<string, unknown>).investigator;
     delete (item as unknown as Record<string, unknown>).crime_status;
     delete (item as unknown as Record<string, unknown>).application_status;
-    delete (item as unknown as Record<string, unknown>).decision_type;
     delete (item as unknown as Record<string, unknown>).detected_by;
     delete (item as unknown as Record<string, unknown>).suspects;
     delete (item as unknown as Record<string, unknown>).evidences;
@@ -810,9 +802,6 @@ export class DetectedCrimesService {
     if (fields.cyber_district_id !== undefined) {
       item.cyber_district_id = fields.cyber_district_id || null;
     }
-    if (fields.department_service_id !== undefined) {
-      item.department_service_id = fields.department_service_id || null;
-    }
     if (fields.investigating_organ_id !== undefined) {
       item.investigating_organ_id = fields.investigating_organ_id || null;
     }
@@ -850,8 +839,6 @@ export class DetectedCrimesService {
         : null;
       item.closed_at = cst?.is_final ? item.closed_at || new Date() : null;
     }
-    if (fields.decision_type_id !== undefined)
-      item.decision_type_id = fields.decision_type_id || null;
     if (fields.decision_number !== undefined) {
       const nextDecNum = fields.decision_number?.trim() || null;
       const prevDecNum = item.decision_number?.trim() || null;
@@ -1442,12 +1429,10 @@ export class DetectedCrimesService {
       .leftJoinAndSelect('dc.crime', 'crime')
       .leftJoinAndSelect('dc.crime_method', 'crime_method')
       .leftJoinAndSelect('dc.detection_source', 'source')
-      .leftJoinAndSelect('dc.department_service', 'dept')
       .leftJoinAndSelect('dc.investigating_organ', 'organ')
       .leftJoinAndSelect('dc.investigator', 'investigator')
       .leftJoinAndSelect('dc.crime_status', 'cst')
       .leftJoinAndSelect('dc.application_status', 'st')
-      .leftJoinAndSelect('dc.decision_type', 'decision')
       .leftJoinAndSelect('dc.suspects', 'suspects')
       .leftJoinAndSelect('suspects.citizen', 'suspect_citizen')
       .leftJoinAndSelect('suspect_citizen.district', 'suspect_district')

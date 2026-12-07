@@ -84,15 +84,6 @@ describe('CriminalCasesService', () => {
       }),
     };
 
-    const decisionTypeRepo = {
-      find: jest.fn(() =>
-        Promise.resolve([
-          { id: 'dt-rad', name: 'Rad etilgan', is_active: true },
-          { id: 'dt-init', name: "Jinoyat ishi qo'zg'atilgan (X/Y)", is_active: true },
-        ]),
-      ),
-    };
-
     const userRepo = {
       findOne: jest.fn(({ where }: { where: { auth_id?: string } }) => {
         if (where?.auth_id === 'auth-district-qarshi') {
@@ -120,7 +111,6 @@ describe('CriminalCasesService', () => {
       applicationRepo as never,
       statusRepo as never,
       statusHistoryRepo as never,
-      decisionTypeRepo as never,
       emptyRepo as never,
       emptyRepo as never,
       emptyRepo as never,
@@ -154,7 +144,7 @@ describe('CriminalCasesService', () => {
     ).rejects.toThrow(ConflictException);
   });
 
-  it('auto-syncs application status, decision_type, decision_number, and status_history on link', async () => {
+  it('auto-syncs application status, decision_number, and status_history on link', async () => {
     const { service, applicationRepo, savedApps, savedHistory } = buildService();
     applicationRepo.find
       .mockResolvedValueOnce([]) // initial findOne
@@ -166,7 +156,6 @@ describe('CriminalCasesService', () => {
           criminal_case_id: null,
           status: 'YANGI',
           status_id: 'st-new',
-          decision_type_id: null,
           decision_number: null,
           decision_date: null,
           application_status: {
@@ -187,7 +176,6 @@ describe('CriminalCasesService', () => {
     expect(savedApps[0].criminal_case_id).toBe('cc-1');
     expect(savedApps[0].status_id).toBe('st-init');
     expect(savedApps[0].status).toBe('JINOYAT_ISHI_QOZGATILDI');
-    expect(savedApps[0].decision_type_id).toBe('dt-init');
     expect(savedApps[0].decision_number).toBe('M0011/2026-232');
     expect(savedHistory).toHaveLength(1);
     expect(savedHistory[0].to_status_id).toBe('st-init');

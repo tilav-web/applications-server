@@ -281,15 +281,7 @@ export class CreateApplicationDto {
 
   @IsOptional()
   @IsUUID('4')
-  department_service_id?: string | null;
-
-  @IsOptional()
-  @IsUUID('4')
   rejection_reason_id?: string | null;
-
-  @IsOptional()
-  @IsUUID('4')
-  decision_type_id?: string | null;
 
   @IsOptional()
   @IsUUID('4')

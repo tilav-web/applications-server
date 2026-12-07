@@ -12,8 +12,6 @@ import { Citizen } from '../modules/applications/citizens/citizen.entity';
 import { Crime } from '../modules/applications/crimes/crime.entity';
 import { CrimeMethod } from '../modules/applications/crimes/methods/crime-method.entity';
 import { ApplicationCustomField } from '../modules/applications/custom-fields/application-custom-field.entity';
-import { DecisionType } from '../modules/applications/decision-types/decision-type.entity';
-import { DepartmentService } from '../modules/applications/department-services/department-service.entity';
 import { District } from '../modules/applications/districts/district.entity';
 import { Neighborhood } from '../modules/applications/neighborhoods/neighborhood.entity';
 import { Occupation } from '../modules/applications/occupations/occupation.entity';
@@ -688,8 +686,6 @@ async function seedMockData(
   const occCatRepo = ds.getRepository(OccupationCategory);
   const occRepo = ds.getRepository(Occupation);
   const sourceRepo = ds.getRepository(ApplicationSource);
-  const deptServiceRepo = ds.getRepository(DepartmentService);
-  const decisionTypeRepo = ds.getRepository(DecisionType);
   const rejectionReasonRepo = ds.getRepository(RejectionReason);
 
   const citizenRepo = ds.getRepository(Citizen);
@@ -802,8 +798,6 @@ async function seedMockData(
   const occCategories = await occCatRepo.find({ where: { is_active: true } });
   const occupations = await occRepo.find({ where: { is_active: true } });
   const sources = await sourceRepo.find();
-  const deptServices = await deptServiceRepo.find();
-  const decisionTypes = await decisionTypeRepo.find();
   const rejectionReasons = await rejectionReasonRepo.find();
 
   const createdCitizenIds: string[] = [];
@@ -1188,12 +1182,9 @@ async function seedMockData(
     }
     usedAppNumbers.add(appNumber);
     const source = sources.length > 0 ? pick(sources) : null;
-    const deptService = deptServices.length > 0 ? pick(deptServices) : null;
     const awarenessStatus =
       awarenessStatuses.length > 0 && rng() < 0.72 ? pick(awarenessStatuses) : null;
     const rowColor = activeRowColors.length > 0 && rng() < 0.28 ? pick(activeRowColors) : null;
-    const decisionType =
-      chosenStatusCode === 'HAL_QILINDI' && decisionTypes.length > 0 ? pick(decisionTypes) : null;
     const rejectionReason =
       chosenStatusCode === 'RAD_ETILDI' && rejectionReasons.length > 0
         ? pick(rejectionReasons)
@@ -1247,8 +1238,6 @@ async function seedMockData(
         card_id: senderCard.id,
         transfer_id: primaryTransfer.id,
         source_id: source?.id || null,
-        department_service_id: deptService?.id || null,
-        decision_type_id: decisionType?.id || null,
         rejection_reason_id: rejectionReason?.id || null,
         awareness_status_id: awarenessStatus?.id || null,
         row_color: rowColor?.code || null,
@@ -1623,7 +1612,6 @@ async function seedMockData(
     const dcMethod = crimeMatchingMethods.length > 0 ? pick(crimeMatchingMethods) : null;
     const status = dcStatuses.length > 0 ? dcStatuses[i % dcStatuses.length] : null;
     const src = dcSources.length > 0 ? dcSources[i % dcSources.length] : null;
-    const dept = deptServices.length > 0 ? deptServices[i % deptServices.length] : null;
     const daysAgo = i < 6 ? 0 : randInt(1, 85);
     const detectedAt =
       daysAgo === 0
@@ -1665,7 +1653,6 @@ async function seedMockData(
         detection_source_id: src?.id || null,
         district_id: dist.id,
         neighborhood_id: dcMahalla?.id || null,
-        department_service_id: dept?.id || null,
         platform: tpl.platform,
         channel_or_source_url: `${tpl.channel}_${i + 1}`,
         estimated_damage: tpl.damage > 0 ? tpl.damage + randInt(0, 8) * 1_000_000 : null,

@@ -48,7 +48,6 @@ import {
 } from './applications-statistics.service';
 import { ApplicationCustomField } from './custom-fields/application-custom-field.entity';
 import { ApplicationDamage } from './damages/application-damage.entity';
-import { DecisionType } from './decision-types/decision-type.entity';
 import type {
   CreateApplicationDamageDto,
   CreateApplicationDto,
@@ -729,12 +728,6 @@ export class ApplicationsService {
         UPPER(COALESCE(application_status.code, app.status, '')) LIKE '%JINOYAT%'
         AND UPPER(COALESCE(application_status.code, app.status, '')) NOT LIKE '%RAD%'
       )
-      OR EXISTS (
-        SELECT 1 FROM decision_types dt
-        WHERE dt.id = app.decision_type_id
-          AND (LOWER(dt.name) LIKE '%jinoyat%' OR LOWER(dt.name) LIKE '%j/i%')
-          AND LOWER(dt.name) NOT LIKE '%rad%'
-      )
     )`;
     const hasCriminalCaseFlag = has_criminal_case?.trim().toLowerCase();
     if (hasCriminalCaseFlag === 'true') {
@@ -960,9 +953,7 @@ export class ApplicationsService {
       awareness_status: true,
       documents: true,
       source: true,
-      department_service: true,
       rejection_reason: true,
-      decision_type: true,
       created_by: true,
       citizen: {
         district: true,
@@ -1163,9 +1154,7 @@ export class ApplicationsService {
           application_status: true,
           awareness_status: true,
           source: true,
-          department_service: true,
           rejection_reason: true,
-          decision_type: true,
           created_by: true,
           root_application: true,
           parent_application: true,
@@ -1360,9 +1349,7 @@ export class ApplicationsService {
         status_history: { changed_by: true },
         documents: true,
         source: true,
-        department_service: true,
         rejection_reason: true,
-        decision_type: true,
         criminal_case: {
           crime: true,
           district: true,
@@ -1468,7 +1455,6 @@ export class ApplicationsService {
       .leftJoinAndSelect('app.application_status', 'application_status')
       .leftJoinAndSelect('app.district', 'district')
       .leftJoinAndSelect('app.source', 'source')
-      .leftJoinAndSelect('app.decision_type', 'decision_type')
       .leftJoinAndSelect('app.citizen', 'citizen')
       .leftJoinAndSelect('app.transfer', 'transfer')
       .where('app.is_deleted = false')
@@ -1508,7 +1494,6 @@ export class ApplicationsService {
         status_color: a.application_status?.color || 'blue',
         district_name: a.district?.name || null,
         source_name: a.source?.name || null,
-        decision_type_name: a.decision_type?.name || null,
         decision_date: a.decision_date,
         citizen_name: a.citizen?.full_name?.trim() || null,
         transfer_amount: a.transfer?.amount ? Number(a.transfer.amount) : 0,
@@ -1677,52 +1662,6 @@ export class ApplicationsService {
     return this.statisticsService.getSlaOverview(currentUser);
   }
 
-  private async resolveAutoDecisionTypeForStatus(
-    txDecisionTypeRepo: Repository<DecisionType> | undefined,
-    statusObj: ApplicationStatusEntity,
-  ): Promise<DecisionType | null> {
-    if (!txDecisionTypeRepo?.find) return null;
-    const allDecisionTypes = await txDecisionTypeRepo.find({ where: { is_active: true } });
-    if (!allDecisionTypes.length) return null;
-
-    const norm = (v?: string | null) =>
-      (v || '')
-        .toLowerCase()
-        .replace(/[‘’`ʼ']/g, "'")
-        .trim();
-
-    const code = (statusObj.code || '').toUpperCase().trim();
-    const statusName = norm(statusObj.name);
-
-    const findByKeyword = (keywords: string[]) =>
-      allDecisionTypes.find((dt) => {
-        const dtName = norm(dt.name);
-        return keywords.some((kw) => dtName.includes(kw));
-      }) || null;
-
-    if (code === 'RAD_ETILDI' || statusName.includes('rad etil')) {
-      return findByKeyword(['rad etil']);
-    }
-    if (
-      code === 'TEGISHLILIGI_BOYICHA' ||
-      statusName.includes('tegishliligi') ||
-      statusName.includes('hududiy')
-    ) {
-      return findByKeyword(['hududiy', 'tegishliligi']);
-    }
-    if (code === 'JINOYAT_ISHI_QOZGATILDI' || statusName.includes('jinoyat ishi qo')) {
-      return findByKeyword(['jinoyat ishi qo']);
-    }
-
-    // Boshqa statuslar uchun nom bo'yicha aniq moslik bo'lsa avtomatik bog'lanadi
-    return (
-      allDecisionTypes.find((dt) => {
-        const dtName = norm(dt.name);
-        return dtName === statusName || (statusName.length >= 6 && dtName.includes(statusName));
-      }) || null
-    );
-  }
-
   async update(
     id: string,
     dto: UpdateApplicationDto,
@@ -1782,7 +1721,6 @@ export class ApplicationsService {
       await this.applicationRepo.manager.transaction(async (manager) => {
         const txAppRepo = manager.getRepository(Application);
         const txStatusRepo = manager.getRepository(ApplicationStatusEntity);
-        const txDecisionTypeRepo = manager.getRepository(DecisionType);
         const txHistoryRepo = manager.getRepository(ApplicationStatusHistory);
         const txCustomFieldRepo = manager.getRepository(ApplicationCustomField);
 
@@ -1797,26 +1735,11 @@ export class ApplicationsService {
           );
         }
 
-        // Status o'zgarayotgan bo'lsa va foydalanuvchi alohida qaror turi bermagan bo'lsa,
-        // mos qaror turini avtomatik bog'lab ketamiz (takroriy kiritish va xatolikni oldini olish uchun)
         const nextStatusId = resolved.status_id || application.status_id;
         const nextStatusObj = nextStatusId
           ? await txStatusRepo.findOne({ where: { id: nextStatusId } })
           : null;
         const isStatusChanged = Boolean(nextStatusId && nextStatusId !== oldStatusId);
-
-        if (isStatusChanged && nextStatusObj && dto.decision_type_id === undefined) {
-          const autoDecisionType = await this.resolveAutoDecisionTypeForStatus(
-            txDecisionTypeRepo,
-            nextStatusObj,
-          );
-          if (autoDecisionType) {
-            resolved.decision_type_id = autoDecisionType.id;
-            if (!application.decision_date && !dto.decision_date) {
-              application.decision_date = new Date();
-            }
-          }
-        }
 
         // Stale loaded relation ob'ektlarini olib tashlaymiz
         delete (application as unknown as Record<string, unknown>).citizen;
@@ -1828,9 +1751,7 @@ export class ApplicationsService {
         delete (application as unknown as Record<string, unknown>).application_status;
         delete (application as unknown as Record<string, unknown>).status_history;
         delete (application as unknown as Record<string, unknown>).source;
-        delete (application as unknown as Record<string, unknown>).department_service;
         delete (application as unknown as Record<string, unknown>).rejection_reason;
-        delete (application as unknown as Record<string, unknown>).decision_type;
         delete (application as unknown as Record<string, unknown>).workplace;
         delete (application as unknown as Record<string, unknown>).parent_application;
         delete (application as unknown as Record<string, unknown>).root_application;
