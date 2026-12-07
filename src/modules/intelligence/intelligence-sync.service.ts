@@ -1,6 +1,6 @@
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { In, Repository } from 'typeorm';
 
 import { isPgUniqueViolation } from '../../common/utils/normalization.util';
 import { Application } from '../applications/application.entity';
@@ -8,6 +8,7 @@ import { Citizen } from '../applications/citizens/citizen.entity';
 import { SuspectFieldConfig } from '../applications/suspect-fields/suspect-field-config.entity';
 import { Bank } from '../applications/transfers/banks/bank.entity';
 import { Card } from '../applications/transfers/cards/card.entity';
+import { CardPhone } from '../applications/transfers/cards/card-phone.entity';
 import { Transfer } from '../applications/transfers/transfer.entity';
 import { DetectedCrime } from '../detected-crimes/entities/detected-crime.entity';
 import { DigitalIdentifierEntity } from './entities/digital-identifier.entity';
@@ -72,6 +73,9 @@ export class IntelligenceSyncService {
     @Optional()
     @InjectRepository(DetectedCrime)
     private readonly detectedCrimeRepo?: Repository<DetectedCrime>,
+    @Optional()
+    @InjectRepository(CardPhone)
+    private readonly cardPhoneRepo?: Repository<CardPhone>,
   ) {}
 
   /**
@@ -938,6 +942,42 @@ export class IntelligenceSyncService {
               identifier_id: ident.id,
               role: 'SUSPECT',
               note: `${ident.type_label || ident.type}: ${ident.raw_value} egasi`,
+            });
+          }
+        }
+      }
+    }
+
+    // 6. Arizadagi kartalarga bog'langan telefon raqamlar (card_phones) va ularning egalari
+    if (this.cardPhoneRepo && typeof this.cardPhoneRepo.find === 'function') {
+      const cardRoleMap = new Map<string, EntityLinkRole>();
+      for (const l of newLinks) {
+        if (l.card_id && !cardRoleMap.has(l.card_id)) {
+          cardRoleMap.set(l.card_id, l.role);
+        }
+      }
+      const linkedCardIds = Array.from(cardRoleMap.keys());
+      if (linkedCardIds.length > 0) {
+        const cardPhones = await this.cardPhoneRepo.find({
+          where: { card_id: In(linkedCardIds) },
+          relations: { phone: true },
+        });
+        for (const cp of cardPhones) {
+          if (!cp.phone) continue;
+          const role = cardRoleMap.get(cp.card_id) || 'RELATED';
+          pushLink({
+            phone_id: cp.phone.id,
+            citizen_id: cp.phone.citizen_id || null,
+            card_id: cp.card_id,
+            role,
+            note: 'Kartaga bogʻlangan telefon raqam',
+          });
+          if (cp.phone.citizen_id) {
+            pushLink({
+              citizen_id: cp.phone.citizen_id,
+              phone_id: cp.phone.id,
+              role,
+              note: 'Kartaga bogʻlangan telefon raqam egasi',
             });
           }
         }

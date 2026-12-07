@@ -25,12 +25,16 @@ import {
   escapeLikePattern,
   isPgUniqueViolation,
   normalizePassport,
+  normalizePinfl,
+  normalizeUzPhone,
 } from '../../common/utils/normalization.util';
 import { Application } from '../applications/application.entity';
 import { shouldIncludeInDamageTotal } from '../applications/application-chain.util';
 import { Citizen } from '../applications/citizens/citizen.entity';
 import { Bank } from '../applications/transfers/banks/bank.entity';
 import { Card } from '../applications/transfers/cards/card.entity';
+import { CardPhone, type CardPhoneLinkType } from '../applications/transfers/cards/card-phone.entity';
+import type { InlineCitizenInputDto } from '../applications/transfers/cards/dto/card-phone.dto';
 import { PaymentProvider } from '../applications/transfers/payment_providers/payment_provider.entity';
 import { Transfer } from '../applications/transfers/transfer.entity';
 import { DetectedCrime } from '../detected-crimes/entities/detected-crime.entity';
@@ -113,6 +117,9 @@ export class IntelligenceService {
     @Optional()
     @InjectRepository(DetectedCrimeEvidence)
     private readonly detectedCrimeEvidenceRepo?: Repository<DetectedCrimeEvidence>,
+    @Optional()
+    @InjectRepository(CardPhone)
+    private readonly cardPhoneRepo?: Repository<CardPhone>,
   ) {}
 
   // ===========================================================================
@@ -3458,16 +3465,246 @@ export class IntelligenceService {
   /**
    * Bank vipiskasi / Karta yoki Kripto harakati bo'yicha yangi Moliyaviy Oqim O'tkazmasini kiritish
    */
+  private hasInlineCitizenValues(owner?: InlineCitizenInputDto | null): boolean {
+    if (!owner) return false;
+    return Boolean(
+      owner.full_name?.trim() ||
+        owner.passport?.trim() ||
+        owner.pinfl?.trim() ||
+        owner.phone_number?.trim() ||
+        owner.birth_date?.trim() ||
+        (owner.birth_year !== undefined && owner.birth_year !== null) ||
+        owner.gender ||
+        owner.address?.trim() ||
+        owner.district_id?.trim() ||
+        owner.neighborhood_id?.trim() ||
+        owner.occupation_category_id?.trim() ||
+        owner.occupation_id?.trim() ||
+        owner.workplace_id?.trim() ||
+        owner.work_position?.trim(),
+    );
+  }
+
+  private async resolveOrUpsertInlineCitizen(
+    citizenId?: string | null,
+    owner?: InlineCitizenInputDto | null,
+  ): Promise<string | null> {
+    const cleanCitizenId = citizenId?.trim() || null;
+    const hasOwnerData = this.hasInlineCitizenValues(owner);
+    if (!cleanCitizenId && !hasOwnerData) return null;
+
+    const applyFields = (target: Citizen, data: InlineCitizenInputDto, isNew: boolean) => {
+      if (data.full_name !== undefined) {
+        const trimmed = data.full_name?.trim() || null;
+        if (isNew || trimmed !== null || data.full_name === '') {
+          target.full_name = trimmed ? formatUzbekName(trimmed) : null;
+        }
+      }
+      if (data.passport !== undefined) target.passport = normalizePassport(data.passport);
+      if (data.pinfl !== undefined) target.pinfl = normalizePinfl(data.pinfl);
+      if (data.phone_number !== undefined) {
+        target.phone_number = normalizeUzPhone(data.phone_number);
+      }
+      if (data.birth_date !== undefined) target.birth_date = data.birth_date?.trim() || null;
+      if (data.birth_year !== undefined) target.birth_year = data.birth_year ?? null;
+      if (data.gender !== undefined) target.gender = data.gender ?? null;
+      if (data.address !== undefined) target.address = data.address?.trim() || null;
+      if (data.district_id !== undefined) {
+        target.district_id = data.district_id?.trim() || null;
+        delete (target as unknown as Record<string, unknown>).district;
+      }
+      if (data.neighborhood_id !== undefined) {
+        target.neighborhood_id = data.neighborhood_id?.trim() || null;
+        delete (target as unknown as Record<string, unknown>).neighborhood;
+      }
+      if (data.occupation_category_id !== undefined) {
+        target.occupation_category_id = data.occupation_category_id?.trim() || null;
+      }
+      if (data.occupation_id !== undefined) {
+        target.occupation_id = data.occupation_id?.trim() || null;
+      }
+      if (data.workplace_id !== undefined) {
+        target.workplace_id = data.workplace_id?.trim() || null;
+      }
+      if (data.work_position !== undefined) {
+        target.work_position = data.work_position?.trim() || null;
+      }
+    };
+
+    if (cleanCitizenId) {
+      if (!hasOwnerData || !owner) return cleanCitizenId;
+      const existing = await this.citizenRepo.findOne({ where: { id: cleanCitizenId } });
+      if (!existing) return cleanCitizenId;
+      applyFields(existing, owner, false);
+      try {
+        await this.citizenRepo.save(existing);
+      } catch (err) {
+        if (isPgUniqueViolation(err)) {
+          throw new ConflictException(
+            'Ushbu pasport yoki JShShIR (PINFL) bazada boshqa fuqaroga tegishli',
+          );
+        }
+        throw err;
+      }
+      return existing.id;
+    }
+
+    if (!owner) return null;
+    const cleanPinfl = normalizePinfl(owner.pinfl);
+    const cleanPassport = normalizePassport(owner.passport);
+    let matched: Citizen | null = null;
+    if (cleanPinfl) matched = await this.citizenRepo.findOne({ where: { pinfl: cleanPinfl } });
+    if (!matched && cleanPassport) {
+      matched = await this.citizenRepo.findOne({ where: { passport: cleanPassport } });
+    }
+    if (matched) {
+      applyFields(matched, owner, false);
+      const saved = await this.citizenRepo.save(matched);
+      return saved.id;
+    }
+
+    const created = this.citizenRepo.create({});
+    applyFields(created, owner, true);
+    const saved = await this.citizenRepo.save(created);
+    return saved.id;
+  }
+
+  private async applyTransitCardOwnerAndPhone(
+    cardId: string,
+    params: {
+      ownerCitizenId?: string | null;
+      owner?: InlineCitizenInputDto | null;
+      detachOwner?: boolean;
+      phoneNumber?: string | null;
+      phoneLinkType?: CardPhoneLinkType;
+      phoneOwnerCitizenId?: string | null;
+      phoneOwner?: InlineCitizenInputDto | null;
+      phoneDetachOwner?: boolean;
+    },
+  ): Promise<void> {
+    if (params.detachOwner || params.ownerCitizenId || this.hasInlineCitizenValues(params.owner)) {
+      const card = await this.cardRepo.findOne({ where: { id: cardId } });
+      if (card) {
+        let dirty = false;
+        if (params.detachOwner) {
+          if (card.citizen_id !== null) {
+            card.citizen_id = null;
+            delete (card as unknown as Record<string, unknown>).citizen;
+            dirty = true;
+          }
+        } else {
+          const resolvedId = await this.resolveOrUpsertInlineCitizen(
+            params.ownerCitizenId || card.citizen_id || null,
+            params.owner,
+          );
+          if (resolvedId && resolvedId !== card.citizen_id) {
+            card.citizen_id = resolvedId;
+            delete (card as unknown as Record<string, unknown>).citizen;
+            dirty = true;
+          }
+          if (params.owner?.full_name?.trim() && !card.full_name) {
+            card.full_name = formatUzbekName(params.owner.full_name);
+            dirty = true;
+          }
+        }
+        if (dirty) await this.cardRepo.save(card);
+      }
+    }
+
+    const cleanPhone = params.phoneNumber ? normalizePhoneDigits(params.phoneNumber) : '';
+    if (cleanPhone.length >= 7 && this.cardPhoneRepo) {
+      let phone = await this.phoneRepo.findOne({ where: { phone_number: cleanPhone } });
+      if (!phone) {
+        try {
+          phone = await this.phoneRepo.save(this.phoneRepo.create({ phone_number: cleanPhone }));
+        } catch (err) {
+          if (isPgUniqueViolation(err)) {
+            phone = await this.phoneRepo.findOne({ where: { phone_number: cleanPhone } });
+          } else {
+            throw err;
+          }
+        }
+      }
+      if (phone) {
+        if (params.phoneDetachOwner) {
+          if (phone.citizen_id !== null) {
+            phone.citizen_id = null;
+            delete (phone as unknown as Record<string, unknown>).citizen;
+            await this.phoneRepo.save(phone);
+          }
+        } else if (params.phoneOwnerCitizenId || this.hasInlineCitizenValues(params.phoneOwner)) {
+          const resolvedOwnerId = await this.resolveOrUpsertInlineCitizen(
+            params.phoneOwnerCitizenId || phone.citizen_id || null,
+            params.phoneOwner,
+          );
+          if (resolvedOwnerId && resolvedOwnerId !== phone.citizen_id) {
+            phone.citizen_id = resolvedOwnerId;
+            delete (phone as unknown as Record<string, unknown>).citizen;
+            await this.phoneRepo.save(phone);
+          }
+        }
+
+        const existingLinks = await this.cardPhoneRepo.find({ where: { card_id: cardId } });
+        const existingForPhone = existingLinks.find((cp) => cp.phone_id === phone.id);
+        const activeOthers = existingLinks.filter(
+          (cp) => cp.is_active && cp.id !== existingForPhone?.id,
+        );
+        if (activeOthers.length > 0) {
+          for (const other of activeOthers) other.is_active = false;
+          await this.cardPhoneRepo.save(activeOthers);
+        }
+
+        if (existingForPhone) {
+          existingForPhone.is_active = true;
+          if (params.phoneLinkType) existingForPhone.link_type = params.phoneLinkType;
+          await this.cardPhoneRepo.save(existingForPhone);
+        } else {
+          try {
+            await this.cardPhoneRepo.save(
+              this.cardPhoneRepo.create({
+                card_id: cardId,
+                phone_id: phone.id,
+                is_active: true,
+                link_type: params.phoneLinkType || 'SMS_INFORMING',
+              }),
+            );
+          } catch (err) {
+            if (!isPgUniqueViolation(err)) throw err;
+          }
+        }
+      }
+    }
+  }
+
+  /**
+   * Tranzit o'tkazma yaratish (ixtiyoriy manbadan ixtiyoriy qabul qiluvchiga)
+   */
   async createTransitTransfer(
     dto: {
       sender_card_id?: string;
       sender_card_number?: string;
       sender_owner_name?: string;
       sender_bank_name?: string;
+      sender_owner_citizen_id?: string | null;
+      sender_owner?: InlineCitizenInputDto;
+      sender_detach_owner?: boolean;
+      sender_phone_number?: string;
+      sender_phone_link_type?: CardPhoneLinkType;
+      sender_phone_owner_citizen_id?: string | null;
+      sender_phone_owner?: InlineCitizenInputDto;
+      sender_phone_detach_owner?: boolean;
       receiver_card_id?: string;
       receiver_card_number?: string;
       receiver_owner_name?: string;
       receiver_bank_name?: string;
+      receiver_owner_citizen_id?: string | null;
+      receiver_owner?: InlineCitizenInputDto;
+      receiver_detach_owner?: boolean;
+      receiver_phone_number?: string;
+      receiver_phone_link_type?: CardPhoneLinkType;
+      receiver_phone_owner_citizen_id?: string | null;
+      receiver_phone_owner?: InlineCitizenInputDto;
+      receiver_phone_detach_owner?: boolean;
       source_type?: string;
       source_platform?: string;
       source_network?: string;
@@ -3599,6 +3836,18 @@ export class IntelligenceService {
           if (changed) await this.cardRepo.save(existingCard);
         }
       }
+      if (senderCardId) {
+        await this.applyTransitCardOwnerAndPhone(senderCardId, {
+          ownerCitizenId: dto.sender_owner_citizen_id,
+          owner: dto.sender_owner,
+          detachOwner: dto.sender_detach_owner,
+          phoneNumber: dto.sender_phone_number,
+          phoneLinkType: dto.sender_phone_link_type,
+          phoneOwnerCitizenId: dto.sender_phone_owner_citizen_id,
+          phoneOwner: dto.sender_phone_owner,
+          phoneDetachOwner: dto.sender_phone_detach_owner,
+        });
+      }
     }
 
     let receiverCardId =
@@ -3625,6 +3874,18 @@ export class IntelligenceService {
           }
           if (changed) await this.cardRepo.save(existingCard);
         }
+      }
+      if (receiverCardId) {
+        await this.applyTransitCardOwnerAndPhone(receiverCardId, {
+          ownerCitizenId: dto.receiver_owner_citizen_id,
+          owner: dto.receiver_owner,
+          detachOwner: dto.receiver_detach_owner,
+          phoneNumber: dto.receiver_phone_number,
+          phoneLinkType: dto.receiver_phone_link_type,
+          phoneOwnerCitizenId: dto.receiver_phone_owner_citizen_id,
+          phoneOwner: dto.receiver_phone_owner,
+          phoneDetachOwner: dto.receiver_phone_detach_owner,
+        });
       }
     }
 

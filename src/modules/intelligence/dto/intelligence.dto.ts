@@ -10,8 +10,11 @@ import {
   IsUUID,
   MaxLength,
   Min,
+  ValidateNested,
 } from 'class-validator';
 
+import type { CardPhoneLinkType } from '../../applications/transfers/cards/card-phone.entity';
+import { InlineCitizenInputDto } from '../../applications/transfers/cards/dto/card-phone.dto';
 import type { EntityLinkRole } from '../entities/entity-application-link.entity';
 
 export class AddPhoneToCitizenDto {
@@ -116,6 +119,41 @@ export class CreateTransitTransferDto {
 
   @IsOptional()
   @IsUUID()
+  sender_owner_citizen_id?: string | null;
+
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => InlineCitizenInputDto)
+  sender_owner?: InlineCitizenInputDto;
+
+  @IsOptional()
+  @IsBoolean()
+  sender_detach_owner?: boolean;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(35)
+  sender_phone_number?: string;
+
+  @IsOptional()
+  @IsIn(['SMS_INFORMING', 'MOBILE_BANKING', 'CONTACT', 'OTHER'])
+  sender_phone_link_type?: CardPhoneLinkType;
+
+  @IsOptional()
+  @IsUUID()
+  sender_phone_owner_citizen_id?: string | null;
+
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => InlineCitizenInputDto)
+  sender_phone_owner?: InlineCitizenInputDto;
+
+  @IsOptional()
+  @IsBoolean()
+  sender_phone_detach_owner?: boolean;
+
+  @IsOptional()
+  @IsUUID()
   receiver_card_id?: string;
 
   @IsOptional()
@@ -132,6 +170,41 @@ export class CreateTransitTransferDto {
   @IsString()
   @MaxLength(150)
   receiver_bank_name?: string;
+
+  @IsOptional()
+  @IsUUID()
+  receiver_owner_citizen_id?: string | null;
+
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => InlineCitizenInputDto)
+  receiver_owner?: InlineCitizenInputDto;
+
+  @IsOptional()
+  @IsBoolean()
+  receiver_detach_owner?: boolean;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(35)
+  receiver_phone_number?: string;
+
+  @IsOptional()
+  @IsIn(['SMS_INFORMING', 'MOBILE_BANKING', 'CONTACT', 'OTHER'])
+  receiver_phone_link_type?: CardPhoneLinkType;
+
+  @IsOptional()
+  @IsUUID()
+  receiver_phone_owner_citizen_id?: string | null;
+
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => InlineCitizenInputDto)
+  receiver_phone_owner?: InlineCitizenInputDto;
+
+  @IsOptional()
+  @IsBoolean()
+  receiver_phone_detach_owner?: boolean;
 
   @IsOptional()
   @IsString()

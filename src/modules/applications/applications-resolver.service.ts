@@ -24,9 +24,11 @@ import {
 } from '../../common/utils/normalization.util';
 import { cyrillicToLatinNormalized } from '../../common/utils/uzbek-latin.util';
 import { DigitalIdentifierEntity } from '../intelligence/entities/digital-identifier.entity';
+import { PhoneEntity } from '../intelligence/entities/phone.entity';
 import {
   getIdentifierTypeLabel,
   normalizeIdentifierValue,
+  normalizePhoneDigits,
   resolveCanonicalChannelIdentifierType,
 } from '../intelligence/utils/identifier-normalizer.util';
 import { Application } from './application.entity';
@@ -40,6 +42,7 @@ import { Neighborhood } from './neighborhoods/neighborhood.entity';
 import { ApplicationStatus as ApplicationStatusEntity } from './statuses/application-status.entity';
 import { Bank } from './transfers/banks/bank.entity';
 import { Card } from './transfers/cards/card.entity';
+import { CardPhone, type CardPhoneLinkType } from './transfers/cards/card-phone.entity';
 import { TransferCustomField } from './transfers/custom-fields/transfer-custom-field.entity';
 import { PaymentProvider } from './transfers/payment_providers/payment_provider.entity';
 import { Transfer } from './transfers/transfer.entity';
@@ -318,7 +321,400 @@ export class ApplicationsResolverService {
     }
   }
 
+  private asRecord(raw: unknown): Record<string, unknown> | null {
+    return raw && typeof raw === 'object' && !Array.isArray(raw)
+      ? (raw as Record<string, unknown>)
+      : null;
+  }
+
+  private hasInlineOwnerValues(owner: Record<string, unknown> | null | undefined): boolean {
+    if (!owner) return false;
+    const str = (key: string) => {
+      const v = owner[key];
+      return typeof v === 'string' && v.trim() !== '';
+    };
+    return Boolean(
+      str('full_name') ||
+        str('passport') ||
+        str('pinfl') ||
+        str('phone_number') ||
+        str('birth_date') ||
+        (owner.birth_year !== undefined &&
+          owner.birth_year !== null &&
+          String(owner.birth_year).trim() !== '') ||
+        str('gender') ||
+        str('address') ||
+        str('district_id') ||
+        str('neighborhood_id') ||
+        str('occupation_category_id') ||
+        str('occupation_id') ||
+        str('workplace_id') ||
+        str('work_position'),
+    );
+  }
+
+  private async resolveOrUpsertCardOwnerCitizen(
+    manager: EntityManager,
+    citizenId?: string | null,
+    owner?: Record<string, unknown> | null,
+  ): Promise<string | null> {
+    const cleanCitizenId = typeof citizenId === 'string' && citizenId.trim() ? citizenId.trim() : null;
+    const hasOwnerData = this.hasInlineOwnerValues(owner);
+
+    if (!cleanCitizenId && !hasOwnerData) return null;
+
+    const citizenRepo = manager.getRepository(Citizen);
+    if (!citizenRepo) return cleanCitizenId;
+
+    const applyPartialFields = (target: Citizen, data: Record<string, unknown>, isNew: boolean) => {
+      if (data.full_name !== undefined) {
+        const trimmed = typeof data.full_name === 'string' ? data.full_name.trim() : '';
+        if (isNew || trimmed || data.full_name === '') {
+          target.full_name = trimmed ? formatUzbekName(trimmed) : null;
+        }
+      }
+      if (data.passport !== undefined) {
+        target.passport = normalizePassport(
+          typeof data.passport === 'string' ? data.passport : null,
+        );
+      }
+      if (data.pinfl !== undefined) {
+        target.pinfl = normalizePinfl(typeof data.pinfl === 'string' ? data.pinfl : null);
+      }
+      if (data.phone_number !== undefined) {
+        target.phone_number = normalizeUzPhone(
+          typeof data.phone_number === 'string' ? data.phone_number : null,
+        );
+      }
+      if (data.birth_date !== undefined) {
+        const dt = typeof data.birth_date === 'string' ? data.birth_date.trim() : '';
+        target.birth_date = dt || null;
+      }
+      if (data.birth_year !== undefined) {
+        const num =
+          data.birth_year === null || data.birth_year === '' ? null : Number(data.birth_year);
+        target.birth_year = num && Number.isFinite(num) && num >= 1900 && num <= 2100 ? num : null;
+      }
+      if (data.gender !== undefined) {
+        const g = typeof data.gender === 'string' ? data.gender.trim().toLowerCase() : '';
+        target.gender = g === 'male' || g === 'female' ? g : null;
+      }
+      if (data.address !== undefined) {
+        const addr = typeof data.address === 'string' ? data.address.trim() : '';
+        target.address = addr || null;
+      }
+      if (data.district_id !== undefined) {
+        target.district_id =
+          typeof data.district_id === 'string' && data.district_id.trim()
+            ? data.district_id.trim()
+            : null;
+        delete (target as unknown as Record<string, unknown>).district;
+      }
+      if (data.neighborhood_id !== undefined) {
+        target.neighborhood_id =
+          typeof data.neighborhood_id === 'string' && data.neighborhood_id.trim()
+            ? data.neighborhood_id.trim()
+            : null;
+        delete (target as unknown as Record<string, unknown>).neighborhood;
+      }
+      if (data.occupation_category_id !== undefined) {
+        target.occupation_category_id =
+          typeof data.occupation_category_id === 'string' && data.occupation_category_id.trim()
+            ? data.occupation_category_id.trim()
+            : null;
+      }
+      if (data.occupation_id !== undefined) {
+        target.occupation_id =
+          typeof data.occupation_id === 'string' && data.occupation_id.trim()
+            ? data.occupation_id.trim()
+            : null;
+      }
+      if (data.workplace_id !== undefined) {
+        target.workplace_id =
+          typeof data.workplace_id === 'string' && data.workplace_id.trim()
+            ? data.workplace_id.trim()
+            : null;
+      }
+      if (data.work_position !== undefined) {
+        const wp = typeof data.work_position === 'string' ? data.work_position.trim() : '';
+        target.work_position = wp || null;
+      }
+    };
+
+    if (cleanCitizenId) {
+      if (!hasOwnerData || !owner) return cleanCitizenId;
+      const existing = await citizenRepo.findOne({ where: { id: cleanCitizenId } });
+      if (!existing) return cleanCitizenId;
+      const nextPassport =
+        owner.passport !== undefined
+          ? normalizePassport(typeof owner.passport === 'string' ? owner.passport : null)
+          : undefined;
+      const nextPinfl =
+        owner.pinfl !== undefined
+          ? normalizePinfl(typeof owner.pinfl === 'string' ? owner.pinfl : null)
+          : undefined;
+      await this.assertNoCitizenIdentifierCollision(
+        citizenRepo,
+        existing.id,
+        nextPassport,
+        nextPinfl,
+      );
+      applyPartialFields(existing, owner, false);
+      try {
+        await citizenRepo.save(existing);
+      } catch (err) {
+        if (isPgUniqueViolation(err)) {
+          throw new ConflictException(
+            'Ushbu pasport yoki JShShIR (PINFL) bazada boshqa fuqaroga tegishli',
+          );
+        }
+        throw err;
+      }
+      return existing.id;
+    }
+
+    if (!owner) return null;
+
+    const cleanPinfl = normalizePinfl(typeof owner.pinfl === 'string' ? owner.pinfl : null);
+    const cleanPassport = normalizePassport(
+      typeof owner.passport === 'string' ? owner.passport : null,
+    );
+    const cleanPhone = normalizeUzPhone(
+      typeof owner.phone_number === 'string' ? owner.phone_number : null,
+    );
+    const rawFullName = typeof owner.full_name === 'string' ? owner.full_name.trim() : '';
+    const formattedFullName = rawFullName ? formatUzbekName(rawFullName) : null;
+
+    let matched: Citizen | null = null;
+    if (cleanPinfl) {
+      matched = await citizenRepo.findOne({ where: { pinfl: cleanPinfl } });
+    }
+    if (!matched && cleanPassport) {
+      matched = await citizenRepo.findOne({ where: { passport: cleanPassport } });
+    }
+    if (!matched && cleanPhone && cleanPhone.length >= 7) {
+      matched = await this.findCitizenMatchingPhoneAndName(
+        citizenRepo,
+        cleanPhone,
+        formattedFullName,
+        cleanPassport,
+        cleanPinfl,
+      );
+    }
+
+    if (matched) {
+      await this.assertNoCitizenIdentifierCollision(
+        citizenRepo,
+        matched.id,
+        !matched.passport ? cleanPassport : null,
+        !matched.pinfl ? cleanPinfl : null,
+      );
+      applyPartialFields(matched, owner, false);
+      const saved = await citizenRepo.save(matched);
+      return saved.id;
+    }
+
+    const created = citizenRepo.create({});
+    applyPartialFields(created, owner, true);
+    try {
+      const saved = await citizenRepo.save(created);
+      return saved.id;
+    } catch (err) {
+      if (isPgUniqueViolation(err)) {
+        const raced =
+          (cleanPinfl ? await citizenRepo.findOne({ where: { pinfl: cleanPinfl } }) : null) ||
+          (cleanPassport
+            ? await citizenRepo.findOne({ where: { passport: cleanPassport } })
+            : null);
+        if (raced) return raced.id;
+        throw new ConflictException(
+          'Ushbu pasport yoki JShShIR (PINFL) bazada boshqa fuqaroga tegishli',
+        );
+      }
+      throw err;
+    }
+  }
+
+  private async attachCardPhoneAndOwner(
+    manager: EntityManager,
+    cardId: string,
+    params: {
+      phoneNumber?: string | null;
+      linkType?: string | null;
+      ownerCitizenId?: string | null;
+      owner?: Record<string, unknown> | null;
+      detachOwner?: boolean;
+    },
+  ): Promise<void> {
+    const cleanPhone = params.phoneNumber ? normalizePhoneDigits(params.phoneNumber) : '';
+    if (cleanPhone.length < 7) return;
+
+    const phoneRepo = manager.getRepository(PhoneEntity);
+    const cardPhoneRepo = manager.getRepository(CardPhone);
+    if (!phoneRepo || !cardPhoneRepo) return;
+
+    // 1. Yagona phones master jadvalidan topish yoki 1 marta yaratish (AGENTS.md 1.A)
+    let phone = await phoneRepo.findOne({ where: { phone_number: cleanPhone } });
+    if (!phone) {
+      try {
+        phone = await phoneRepo.save(phoneRepo.create({ phone_number: cleanPhone }));
+      } catch (err) {
+        if (isPgUniqueViolation(err)) {
+          phone = await phoneRepo.findOne({ where: { phone_number: cleanPhone } });
+        } else {
+          throw err;
+        }
+      }
+    }
+    if (!phone) return;
+
+    // 2. Telefon egasini (phones.citizen_id) biriktirish / yangilash
+    if (params.detachOwner) {
+      if (phone.citizen_id !== null) {
+        phone.citizen_id = null;
+        delete (phone as unknown as Record<string, unknown>).citizen;
+        await phoneRepo.save(phone);
+      }
+    } else if (params.ownerCitizenId || this.hasInlineOwnerValues(params.owner)) {
+      const targetPhoneOwnerId = params.ownerCitizenId || phone.citizen_id || null;
+      const resolvedPhoneOwnerId = await this.resolveOrUpsertCardOwnerCitizen(
+        manager,
+        targetPhoneOwnerId,
+        params.owner,
+      );
+      if (resolvedPhoneOwnerId && resolvedPhoneOwnerId !== phone.citizen_id) {
+        phone.citizen_id = resolvedPhoneOwnerId;
+        delete (phone as unknown as Record<string, unknown>).citizen;
+        await phoneRepo.save(phone);
+      }
+    }
+
+    // 3. card_phones ulanishini saqlash va yagona active raqam qoidasini ta'minlash
+    const allowedLinkTypes: CardPhoneLinkType[] = [
+      'SMS_INFORMING',
+      'MOBILE_BANKING',
+      'CONTACT',
+      'OTHER',
+    ];
+    const resolvedLinkType: CardPhoneLinkType =
+      typeof params.linkType === 'string' &&
+      allowedLinkTypes.includes(params.linkType as CardPhoneLinkType)
+        ? (params.linkType as CardPhoneLinkType)
+        : 'SMS_INFORMING';
+
+    const existingLinks =
+      typeof cardPhoneRepo.find === 'function'
+        ? await cardPhoneRepo.find({ where: { card_id: cardId } })
+        : [];
+    const existingForPhone = existingLinks.find((cp) => cp.phone_id === phone.id);
+
+    const activeOthers = existingLinks.filter(
+      (cp) => cp.is_active && cp.id !== existingForPhone?.id,
+    );
+    if (activeOthers.length > 0) {
+      for (const other of activeOthers) {
+        other.is_active = false;
+      }
+      await cardPhoneRepo.save(activeOthers);
+    }
+
+    if (existingForPhone) {
+      let dirty = false;
+      if (!existingForPhone.is_active) {
+        existingForPhone.is_active = true;
+        dirty = true;
+      }
+      if (params.linkType && existingForPhone.link_type !== resolvedLinkType) {
+        existingForPhone.link_type = resolvedLinkType;
+        dirty = true;
+      }
+      if (dirty) {
+        await cardPhoneRepo.save(existingForPhone);
+      }
+    } else {
+      try {
+        await cardPhoneRepo.save(
+          cardPhoneRepo.create({
+            card_id: cardId,
+            phone_id: phone.id,
+            is_active: true,
+            link_type: resolvedLinkType,
+          }),
+        );
+      } catch (err) {
+        if (!isPgUniqueViolation(err)) throw err;
+      }
+    }
+  }
+
+  private async applyExplicitCardOwnerAndPhone(
+    manager: EntityManager,
+    cardRepo: Repository<Card>,
+    cardId: string,
+    params: {
+      ownerCitizenId?: string | null;
+      owner?: Record<string, unknown> | null;
+      detachOwner?: boolean;
+      phoneNumber?: string | null;
+      phoneLinkType?: string | null;
+      phoneOwnerCitizenId?: string | null;
+      phoneOwner?: Record<string, unknown> | null;
+      phoneDetachOwner?: boolean;
+    },
+  ): Promise<void> {
+    const hasExplicitOwnerIntent = Boolean(
+      params.detachOwner || params.ownerCitizenId || this.hasInlineOwnerValues(params.owner),
+    );
+    if (hasExplicitOwnerIntent) {
+      const card = await cardRepo.findOne({ where: { id: cardId } });
+      if (card) {
+        let dirty = false;
+        if (params.detachOwner) {
+          if (card.citizen_id !== null) {
+            card.citizen_id = null;
+            delete (card as unknown as Record<string, unknown>).citizen;
+            dirty = true;
+          }
+        } else {
+          const targetOwnerId = params.ownerCitizenId || card.citizen_id || null;
+          const resolvedOwnerId = await this.resolveOrUpsertCardOwnerCitizen(
+            manager,
+            targetOwnerId,
+            params.owner,
+          );
+          if (resolvedOwnerId && resolvedOwnerId !== card.citizen_id) {
+            card.citizen_id = resolvedOwnerId;
+            delete (card as unknown as Record<string, unknown>).citizen;
+            dirty = true;
+          }
+          const ownerFullName =
+            typeof params.owner?.full_name === 'string' && params.owner.full_name.trim()
+              ? formatUzbekName(params.owner.full_name)
+              : null;
+          if (ownerFullName && !card.full_name) {
+            card.full_name = ownerFullName;
+            dirty = true;
+          }
+        }
+        if (dirty) {
+          await cardRepo.save(card);
+        }
+      }
+    }
+
+    if (params.phoneNumber && normalizePhoneDigits(params.phoneNumber).length >= 7) {
+      await this.attachCardPhoneAndOwner(manager, cardId, {
+        phoneNumber: params.phoneNumber,
+        linkType: params.phoneLinkType,
+        ownerCitizenId: params.phoneOwnerCitizenId,
+        owner: params.phoneOwner,
+        detachOwner: params.phoneDetachOwner,
+      });
+    }
+  }
+
   private async resolveOrUpsertTransferCardId(
+    manager: EntityManager,
     cardRepo: Repository<Card>,
     bankRepo: Repository<Bank>,
     params: {
@@ -328,6 +724,14 @@ export class ApplicationsResolverService {
       fullName?: string | null;
       bankId?: string | null;
       bankName?: string | null;
+      ownerCitizenId?: string | null;
+      owner?: Record<string, unknown> | null;
+      detachOwner?: boolean;
+      phoneNumber?: string | null;
+      phoneLinkType?: string | null;
+      phoneOwnerCitizenId?: string | null;
+      phoneOwner?: Record<string, unknown> | null;
+      phoneDetachOwner?: boolean;
     },
   ): Promise<string | null> {
     let resolvedCardId = params.cardId?.trim() ? params.cardId.trim() : null;
@@ -394,6 +798,10 @@ export class ApplicationsResolverService {
       }
     }
 
+    if (resolvedCardId) {
+      await this.applyExplicitCardOwnerAndPhone(manager, cardRepo, resolvedCardId, params);
+    }
+
     return resolvedCardId;
   }
 
@@ -456,7 +864,7 @@ export class ApplicationsResolverService {
           ? tData.parent_transfer_id.trim()
           : null;
 
-    let receiverCardId = await this.resolveOrUpsertTransferCardId(cardRepo, bankRepo, {
+    let receiverCardId = await this.resolveOrUpsertTransferCardId(manager, cardRepo, bankRepo, {
       cardId: typeof tData.receiver_card_id === 'string' ? tData.receiver_card_id : null,
       cardNumber:
         typeof tData.receiver_card_number === 'string' ? tData.receiver_card_number : null,
@@ -470,11 +878,27 @@ export class ApplicationsResolverService {
             : null,
       bankId: typeof tData.receiver_bank_id === 'string' ? tData.receiver_bank_id : null,
       bankName: typeof tData.receiver_bank_name === 'string' ? tData.receiver_bank_name : null,
+      ownerCitizenId:
+        typeof tData.receiver_owner_citizen_id === 'string'
+          ? tData.receiver_owner_citizen_id
+          : null,
+      owner: this.asRecord(tData.receiver_owner),
+      detachOwner: Boolean(tData.receiver_detach_owner),
+      phoneNumber:
+        typeof tData.receiver_phone_number === 'string' ? tData.receiver_phone_number : null,
+      phoneLinkType:
+        typeof tData.receiver_phone_link_type === 'string' ? tData.receiver_phone_link_type : null,
+      phoneOwnerCitizenId:
+        typeof tData.receiver_phone_owner_citizen_id === 'string'
+          ? tData.receiver_phone_owner_citizen_id
+          : null,
+      phoneOwner: this.asRecord(tData.receiver_phone_owner),
+      phoneDetachOwner: Boolean(tData.receiver_phone_detach_owner),
     });
 
     const effectiveSenderCardId =
       opts.senderCardId ||
-      (await this.resolveOrUpsertTransferCardId(cardRepo, bankRepo, {
+      (await this.resolveOrUpsertTransferCardId(manager, cardRepo, bankRepo, {
         cardId: typeof tData.sender_card_id === 'string' ? tData.sender_card_id : null,
         cardNumber: typeof tData.sender_card_number === 'string' ? tData.sender_card_number : null,
         cardExpire: typeof tData.sender_card_expire === 'string' ? tData.sender_card_expire : null,
@@ -486,6 +910,20 @@ export class ApplicationsResolverService {
               : null,
         bankId: typeof tData.sender_bank_id === 'string' ? tData.sender_bank_id : null,
         bankName: typeof tData.sender_bank_name === 'string' ? tData.sender_bank_name : null,
+        ownerCitizenId:
+          typeof tData.sender_owner_citizen_id === 'string' ? tData.sender_owner_citizen_id : null,
+        owner: this.asRecord(tData.sender_owner),
+        detachOwner: Boolean(tData.sender_detach_owner),
+        phoneNumber:
+          typeof tData.sender_phone_number === 'string' ? tData.sender_phone_number : null,
+        phoneLinkType:
+          typeof tData.sender_phone_link_type === 'string' ? tData.sender_phone_link_type : null,
+        phoneOwnerCitizenId:
+          typeof tData.sender_phone_owner_citizen_id === 'string'
+            ? tData.sender_phone_owner_citizen_id
+            : null,
+        phoneOwner: this.asRecord(tData.sender_phone_owner),
+        phoneDetachOwner: Boolean(tData.sender_phone_detach_owner),
       }));
 
     // Chiqish kanali (CARD, CRYPTO, PLATFORM, BANK_ACCOUNT, CASH) va raqamli qabul qiluvchi manzil
@@ -980,16 +1418,24 @@ export class ApplicationsResolverService {
 
       // 2. Yangi yoki mavjud Karta (inline_card)
       if (f.inline_card) {
-        const cdData = f.inline_card as Record<string, string>;
-        const cleaned = normalizeCardNumber(cdData.card_number);
+        const cdData = f.inline_card as Record<string, unknown>;
+        const rawCardNum = typeof cdData.card_number === 'string' ? cdData.card_number : undefined;
+        const cleaned = normalizeCardNumber(rawCardNum);
         if (cleaned && cleaned.length < 8) {
           throw new BadRequestException("Karta raqami kamida 8 ta raqamdan iborat bo'lishi shart");
         }
-        let bankId = cdData.bank_id || null;
-        if (!bankId && cdData.bank_name) {
-          bankId = await this.findOrCreateBankId(bankRepo, cdData.bank_name, cdData.bank_mfo);
+        let bankId = typeof cdData.bank_id === 'string' ? cdData.bank_id : null;
+        const rawBankName = typeof cdData.bank_name === 'string' ? cdData.bank_name : undefined;
+        const rawBankMfo = typeof cdData.bank_mfo === 'string' ? cdData.bank_mfo : undefined;
+        if (!bankId && rawBankName) {
+          bankId = await this.findOrCreateBankId(bankRepo, rawBankName, rawBankMfo);
         }
-        const cardFullName = cdData.full_name ? formatUzbekName(cdData.full_name) : null;
+        const cardFullName =
+          typeof cdData.full_name === 'string' && cdData.full_name.trim()
+            ? formatUzbekName(cdData.full_name)
+            : null;
+        const rawExpire = typeof cdData.expire_date === 'string' ? cdData.expire_date : null;
+        const rawCardCitizenId = typeof cdData.citizen_id === 'string' ? cdData.citizen_id : null;
 
         if (!cardId && cleaned) {
           let existingCard = await cardRepo.findOne({ where: { card_number: cleaned } });
@@ -998,10 +1444,10 @@ export class ApplicationsResolverService {
               existingCard = await cardRepo.save(
                 cardRepo.create({
                   card_number: cleaned,
-                  expire_date: cdData.expire_date || null,
+                  expire_date: rawExpire,
                   full_name: cardFullName,
                   bank_id: bankId,
-                  citizen_id: citizenId || cdData.citizen_id || null,
+                  citizen_id: citizenId || rawCardCitizenId || null,
                 }),
               );
             } catch (err) {
@@ -1039,6 +1485,24 @@ export class ApplicationsResolverService {
             }
             if (dirty) await cardRepo.save(existingCard);
           }
+        }
+
+        if (cardId) {
+          await this.applyExplicitCardOwnerAndPhone(manager, cardRepo, cardId, {
+            ownerCitizenId:
+              typeof cdData.owner_citizen_id === 'string' ? cdData.owner_citizen_id : null,
+            owner: this.asRecord(cdData.owner),
+            detachOwner: Boolean(cdData.detach_owner),
+            phoneNumber: typeof cdData.phone_number === 'string' ? cdData.phone_number : null,
+            phoneLinkType:
+              typeof cdData.phone_link_type === 'string' ? cdData.phone_link_type : null,
+            phoneOwnerCitizenId:
+              typeof cdData.phone_owner_citizen_id === 'string'
+                ? cdData.phone_owner_citizen_id
+                : null,
+            phoneOwner: this.asRecord(cdData.phone_owner),
+            phoneDetachOwner: Boolean(cdData.phone_detach_owner),
+          });
         }
       }
 
@@ -1483,17 +1947,31 @@ export class ApplicationsResolverService {
 
     // 4. Plastik karta (Asosiy / Jabrlanuvchi kartasi)
     if (dto.card_data && Object.keys(dto.card_data).length > 0) {
-      const data = dto.card_data as Record<string, string>;
-      const cleaned = normalizeCardNumber(data.card_number);
+      const data = dto.card_data as Record<string, unknown>;
+      const rawCardNum = typeof data.card_number === 'string' ? data.card_number : undefined;
+      const cleaned = normalizeCardNumber(rawCardNum);
       if (cleaned && cleaned.length < 8) {
         throw new BadRequestException("Karta raqami kamida 8 ta raqamdan iborat bo'lishi shart");
       }
-      const cardFullName = data.full_name ? formatUzbekName(data.full_name) : null;
+      const cardFullName =
+        typeof data.full_name === 'string' && data.full_name.trim()
+          ? formatUzbekName(data.full_name)
+          : null;
 
-      let bankId = data.bank_id || null;
-      if (!bankId && data.bank_name) {
-        bankId = await this.findOrCreateBankId(bankRepo, data.bank_name, data.bank_mfo);
+      let bankId = typeof data.bank_id === 'string' ? data.bank_id : null;
+      const rawBankName = typeof data.bank_name === 'string' ? data.bank_name : undefined;
+      const rawBankMfo = typeof data.bank_mfo === 'string' ? data.bank_mfo : undefined;
+      if (!bankId && rawBankName) {
+        bankId = await this.findOrCreateBankId(bankRepo, rawBankName, rawBankMfo);
       }
+
+      const rawExpire = typeof data.expire_date === 'string' ? data.expire_date : null;
+      const rawCardCitizenId = typeof data.citizen_id === 'string' ? data.citizen_id : null;
+      const hasExplicitCardOwner = Boolean(
+        data.detach_owner ||
+          (typeof data.owner_citizen_id === 'string' && data.owner_citizen_id.trim()) ||
+          this.hasInlineOwnerValues(this.asRecord(data.owner)),
+      );
 
       if (!cardId && cleaned) {
         let existingCard = await cardRepo.findOne({ where: { card_number: cleaned } });
@@ -1502,10 +1980,10 @@ export class ApplicationsResolverService {
             existingCard = await cardRepo.save(
               cardRepo.create({
                 card_number: cleaned,
-                expire_date: data.expire_date || null,
+                expire_date: rawExpire,
                 full_name: cardFullName,
                 bank_id: bankId,
-                citizen_id: citizenId || data.citizen_id || null,
+                citizen_id: hasExplicitCardOwner ? null : citizenId || rawCardCitizenId || null,
               }),
             );
           } catch (err) {
@@ -1527,6 +2005,7 @@ export class ApplicationsResolverService {
             dirty = true;
           }
           if (
+            !hasExplicitCardOwner &&
             !existingCard.citizen_id &&
             citizenId &&
             !(await this.isCardFlaggedAsFraud(manager, existingCard.id))
@@ -1555,6 +2034,21 @@ export class ApplicationsResolverService {
             await cardRepo.save(existingCard);
           }
         }
+      }
+
+      if (cardId) {
+        await this.applyExplicitCardOwnerAndPhone(manager, cardRepo, cardId, {
+          ownerCitizenId:
+            typeof data.owner_citizen_id === 'string' ? data.owner_citizen_id : null,
+          owner: this.asRecord(data.owner),
+          detachOwner: Boolean(data.detach_owner),
+          phoneNumber: typeof data.phone_number === 'string' ? data.phone_number : null,
+          phoneLinkType: typeof data.phone_link_type === 'string' ? data.phone_link_type : null,
+          phoneOwnerCitizenId:
+            typeof data.phone_owner_citizen_id === 'string' ? data.phone_owner_citizen_id : null,
+          phoneOwner: this.asRecord(data.phone_owner),
+          phoneDetachOwner: Boolean(data.phone_detach_owner),
+        });
       }
     }
 

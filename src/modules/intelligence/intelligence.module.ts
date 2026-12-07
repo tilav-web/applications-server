@@ -6,6 +6,7 @@ import { Citizen } from '../applications/citizens/citizen.entity';
 import { SuspectFieldConfig } from '../applications/suspect-fields/suspect-field-config.entity';
 import { Bank } from '../applications/transfers/banks/bank.entity';
 import { Card } from '../applications/transfers/cards/card.entity';
+import { CardPhone } from '../applications/transfers/cards/card-phone.entity';
 import { PaymentProvider } from '../applications/transfers/payment_providers/payment_provider.entity';
 import { Transfer } from '../applications/transfers/transfer.entity';
 import { AuthModule } from '../auth/auth.module';
@@ -31,6 +32,7 @@ import { IntelligenceSyncService } from './intelligence-sync.service';
       EntityApplicationLink,
       Citizen,
       Card,
+      CardPhone,
       Bank,
       PaymentProvider,
       Transfer,

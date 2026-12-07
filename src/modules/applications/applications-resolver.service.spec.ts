@@ -3,6 +3,7 @@ import type { EntityManager, Repository } from 'typeorm';
 
 import { CustomFieldType } from '../../common/enums/custom-field-type.enum';
 import { DigitalIdentifierEntity } from '../intelligence/entities/digital-identifier.entity';
+import { PhoneEntity } from '../intelligence/entities/phone.entity';
 import { Application } from './application.entity';
 import { ApplicationsResolverService } from './applications-resolver.service';
 import { Citizen } from './citizens/citizen.entity';
@@ -13,6 +14,7 @@ import { Neighborhood } from './neighborhoods/neighborhood.entity';
 import { ApplicationStatus } from './statuses/application-status.entity';
 import { Bank } from './transfers/banks/bank.entity';
 import { Card } from './transfers/cards/card.entity';
+import { CardPhone } from './transfers/cards/card-phone.entity';
 import { TransferCustomField } from './transfers/custom-fields/transfer-custom-field.entity';
 import { PaymentProvider } from './transfers/payment_providers/payment_provider.entity';
 import { Transfer } from './transfers/transfer.entity';
@@ -27,6 +29,8 @@ interface MockStore {
   applications: Map<string, Partial<Application>>;
   districts: Map<string, Partial<District>>;
   identifiers: Map<string, Partial<DigitalIdentifierEntity>>;
+  phones: Map<string, Partial<PhoneEntity>>;
+  cardPhones: Map<string, Partial<CardPhone>>;
   fraudCardIds: Set<string>;
 }
 
@@ -166,6 +170,46 @@ function createMockManager(store: MockStore): EntityManager {
     }),
   });
 
+  repos.set(PhoneEntity, {
+    findOne: jest.fn(({ where }: { where: { id?: string; phone_number?: string } }) => {
+      if (where?.id) return Promise.resolve(store.phones.get(where.id) ?? null);
+      if (where?.phone_number) {
+        for (const p of store.phones.values()) {
+          if (p.phone_number === where.phone_number) return Promise.resolve(p);
+        }
+      }
+      return Promise.resolve(null);
+    }),
+    create: jest.fn((data: Partial<PhoneEntity>) => ({ ...data })),
+    save: jest.fn((entity: Partial<PhoneEntity>) => {
+      const id = entity.id || nextId('phone');
+      const saved = { ...entity, id };
+      store.phones.set(id, saved);
+      return Promise.resolve(saved);
+    }),
+  });
+
+  repos.set(CardPhone, {
+    find: jest.fn(({ where }: { where: { card_id?: string } }) => {
+      const out: Partial<CardPhone>[] = [];
+      for (const cp of store.cardPhones.values()) {
+        if (!where?.card_id || cp.card_id === where.card_id) out.push(cp);
+      }
+      return Promise.resolve(out);
+    }),
+    create: jest.fn((data: Partial<CardPhone>) => ({ ...data })),
+    save: jest.fn((entity: Partial<CardPhone> | Partial<CardPhone>[]) => {
+      const list = Array.isArray(entity) ? entity : [entity];
+      const savedList = list.map((item) => {
+        const id = item.id || nextId('cp');
+        const saved = { ...item, id };
+        store.cardPhones.set(id, saved);
+        return saved;
+      });
+      return Promise.resolve(Array.isArray(entity) ? savedList : savedList[0]);
+    }),
+  });
+
   const noopRepo = () => ({
     findOne: jest.fn(() => Promise.resolve(null)),
     create: jest.fn((data: Record<string, unknown>) => ({ ...data })),
@@ -207,6 +251,8 @@ describe('ApplicationsResolverService (multi-transfer create & edit)', () => {
       applications: new Map(),
       districts: new Map(),
       identifiers: new Map(),
+      phones: new Map(),
+      cardPhones: new Map(),
       fraudCardIds: new Set(),
     };
     manager = createMockManager(store);
@@ -811,5 +857,72 @@ describe('ApplicationsResolverService (multi-transfer create & edit)', () => {
     const parentTransfer = store.transfers.get(cfEntities[1].transfer_id!);
     expect(parentTransfer?.id).toBeDefined();
     expect(childTransfer?.parent_transfer_id).toBe(parentTransfer?.id);
+  });
+
+  it('persists card owner, linked phone, and phone owner for both sender card_data and receiver transfer_data without duplicates', async () => {
+    const resolved = await service.resolvePrimaryModels(
+      {
+        card_data: {
+          card_number: '8600 1234 5678 9012',
+          owner: {
+            full_name: 'Karimov Jasur',
+            passport: 'AA1234567',
+          },
+          phone_number: '+998 90 111 22 33',
+          phone_link_type: 'SMS_INFORMING',
+          phone_owner: {
+            full_name: 'Karimova Dilnoza',
+            pinfl: '41201950120034',
+          },
+        },
+        transfer_data: {
+          amount: 1500000,
+          currency: 'UZS',
+          receiver_card_number: '9860 9999 8888 7777',
+          receiver_owner: {
+            full_name: 'Sobirov Rustam',
+            passport: 'AB7654321',
+          },
+          receiver_phone_number: '998915556677',
+          receiver_phone_link_type: 'MOBILE_BANKING',
+          receiver_phone_owner: {
+            full_name: 'Aliyev Sardor',
+          },
+        },
+      },
+      'app-owners-phones',
+      manager,
+    );
+
+    const senderCard = store.cards.get(resolved.card_id!);
+    const transfer = store.transfers.get(resolved.transfer_id!);
+    const receiverCard = store.cards.get(transfer!.receiver_card_id!);
+
+    expect(senderCard?.citizen_id).toBeDefined();
+    expect(store.citizens.get(senderCard!.citizen_id!)?.passport).toBe('AA1234567');
+    expect(receiverCard?.citizen_id).toBeDefined();
+    expect(store.citizens.get(receiverCard!.citizen_id!)?.passport).toBe('AB7654321');
+
+    const senderPhone = Array.from(store.phones.values()).find(
+      (p) => p.phone_number === '998901112233',
+    );
+    const receiverPhone = Array.from(store.phones.values()).find(
+      (p) => p.phone_number === '998915556677',
+    );
+    expect(senderPhone?.citizen_id).toBeDefined();
+    expect(store.citizens.get(senderPhone!.citizen_id!)?.pinfl).toBe('41201950120034');
+    expect(receiverPhone?.citizen_id).toBeDefined();
+    expect(store.citizens.get(receiverPhone!.citizen_id!)?.full_name).toBe('Aliyev Sardor');
+
+    const senderLink = Array.from(store.cardPhones.values()).find(
+      (cp) => cp.card_id === senderCard!.id && cp.phone_id === senderPhone!.id,
+    );
+    const receiverLink = Array.from(store.cardPhones.values()).find(
+      (cp) => cp.card_id === receiverCard!.id && cp.phone_id === receiverPhone!.id,
+    );
+    expect(senderLink?.is_active).toBe(true);
+    expect(senderLink?.link_type).toBe('SMS_INFORMING');
+    expect(receiverLink?.is_active).toBe(true);
+    expect(receiverLink?.link_type).toBe('MOBILE_BANKING');
   });
 });

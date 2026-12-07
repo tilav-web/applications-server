@@ -1376,13 +1376,25 @@ export class ApplicationsService {
         district: true,
         crime: true,
         crime_method: { fields: true },
-        card: { bank: true, citizen: true },
+        card: {
+          bank: true,
+          citizen: true,
+          card_phones: { phone: { citizen: true } },
+        },
         damages: { bank: true, payment_provider: true },
         external_systems: { external_system: true },
         transfer: {
           payment_provider: true,
-          sender_card: { bank: true },
-          receiver_card: { bank: true },
+          sender_card: {
+            bank: true,
+            citizen: true,
+            card_phones: { phone: { citizen: true } },
+          },
+          receiver_card: {
+            bank: true,
+            citizen: true,
+            card_phones: { phone: { citizen: true } },
+          },
           receiver_identifier: true,
           custom_fields: {
             bank: true,
@@ -1397,13 +1409,25 @@ export class ApplicationsService {
             occupation_category: true,
             occupation: true,
           },
-          card: { bank: true, citizen: true },
+          card: {
+            bank: true,
+            citizen: true,
+            card_phones: { phone: { citizen: true } },
+          },
           crime: true,
           district: true,
           transfer: {
             payment_provider: true,
-            sender_card: { bank: true },
-            receiver_card: { bank: true },
+            sender_card: {
+              bank: true,
+              citizen: true,
+              card_phones: { phone: { citizen: true } },
+            },
+            receiver_card: {
+              bank: true,
+              citizen: true,
+              card_phones: { phone: { citizen: true } },
+            },
             receiver_identifier: true,
           },
         },
@@ -1432,6 +1456,26 @@ export class ApplicationsService {
 
     if (application.custom_fields && application.custom_fields.length > 1) {
       application.custom_fields.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+    }
+
+    const sortPhones = (
+      card?: { card_phones?: Array<{ is_active?: boolean; created_at?: Date | string }> } | null,
+    ) => {
+      if (!card?.card_phones || card.card_phones.length <= 1) return;
+      card.card_phones.sort((a, b) => {
+        if (Boolean(a.is_active) !== Boolean(b.is_active)) return a.is_active ? -1 : 1;
+        const tA = a.created_at ? new Date(a.created_at).getTime() : 0;
+        const tB = b.created_at ? new Date(b.created_at).getTime() : 0;
+        return tB - tA;
+      });
+    };
+    sortPhones(application.card);
+    sortPhones(application.transfer?.sender_card);
+    sortPhones(application.transfer?.receiver_card);
+    for (const cf of application.custom_fields || []) {
+      sortPhones(cf.card);
+      sortPhones(cf.transfer?.sender_card);
+      sortPhones(cf.transfer?.receiver_card);
     }
 
     await this.attachChainCounts([application]);
