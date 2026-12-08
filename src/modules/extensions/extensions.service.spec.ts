@@ -263,6 +263,10 @@ describe('ExtensionsService', () => {
       'en-ru-uk',
       'llama_server_cpu',
       'llama_server_cuda',
+      'e_cyber_qwen3_4b',
+      'qwen3_4b',
+      'qwen3_8b',
+      'gemma3_4b',
       'qwen25_1_5b',
       'qwen25_7b',
     ]);
@@ -279,7 +283,7 @@ describe('ExtensionsService', () => {
     );
     const aliased = await service.getPublicRelease('applications_agent');
     expect(aliased.code).toBe('local_voice_bridge');
-    expect(aliased.models).toHaveLength(8);
+    expect(aliased.models).toHaveLength(12);
     expect(extensionRepo.findOne).toHaveBeenLastCalledWith({
       where: { code: 'local_voice_bridge', kind: 'local_bridge' },
     });
