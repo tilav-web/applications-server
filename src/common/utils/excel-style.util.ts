@@ -72,13 +72,16 @@ export function styleExcelDataRow(row: ExcelJS.Row, wrapKeys?: string[]): void {
       const cell = row.getCell(key);
       cell.alignment = { vertical: 'middle', horizontal: 'left', wrapText: true };
       const text = typeof cell.value === 'string' ? cell.value : '';
-      if (text.length > 45) {
-        const estimated = Math.min(5, Math.ceil(text.length / 45));
+      if (text.length > 0) {
+        const lineCount = text
+          .split('\n')
+          .reduce((sum, part) => sum + Math.max(1, Math.ceil(part.length / 45)), 0);
+        const estimated = Math.min(8, lineCount);
         if (estimated > maxLines) maxLines = estimated;
       }
     }
     if (maxLines > 1) {
-      row.height = Math.min(84, 16 + maxLines * 14);
+      row.height = Math.min(130, 16 + maxLines * 14);
     }
   }
 }
@@ -121,21 +124,57 @@ export function applyExcelAutoFilter(ws: ExcelJS.Worksheet, headerRowNum = 1): v
   };
 }
 
+const TASHKENT_OFFSET_MS = 5 * 60 * 60 * 1000;
+
+/**
+ * Sanani O'zbekiston standarti bo'yicha `Kun.Oy.Yil` (`DD.MM.YYYY`) formatiga keltiradi.
+ */
+export function formatExcelDate(value?: string | Date | null): string {
+  if (!value) return '—';
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed) return '—';
+    if (/^\d{2}\.\d{2}\.\d{4}$/.test(trimmed)) return trimmed;
+    const ymdMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
+    if (ymdMatch) {
+      return `${ymdMatch[3]}.${ymdMatch[2]}.${ymdMatch[1]}`;
+    }
+  }
+
+  const parsed = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(parsed.getTime())) {
+    return typeof value === 'string' ? value.trim() || '—' : '—';
+  }
+
+  const shifted = new Date(parsed.getTime() + TASHKENT_OFFSET_MS);
+  const dd = String(shifted.getUTCDate()).padStart(2, '0');
+  const mm = String(shifted.getUTCMonth() + 1).padStart(2, '0');
+  const yyyy = shifted.getUTCFullYear();
+  return `${dd}.${mm}.${yyyy}`;
+}
+
 export function formatTransferDateTime(
   transferDate?: string | Date | null,
   transferTime?: string | null,
   fallbackCreatedAt?: string | Date | null,
 ): string {
   if (transferDate) {
-    const datePart =
-      typeof transferDate === 'string'
-        ? transferDate.trim().slice(0, 10)
-        : new Date(transferDate).toISOString().slice(0, 10);
+    const datePart = formatExcelDate(transferDate);
     const timePart = transferTime ? transferTime.trim().slice(0, 5) : '';
     return timePart ? `${datePart} ${timePart}` : datePart;
   }
   if (fallbackCreatedAt) {
-    return new Date(fallbackCreatedAt).toISOString().slice(0, 16).replace('T', ' ');
+    const parsed =
+      fallbackCreatedAt instanceof Date ? fallbackCreatedAt : new Date(fallbackCreatedAt);
+    if (!Number.isNaN(parsed.getTime())) {
+      const shifted = new Date(parsed.getTime() + TASHKENT_OFFSET_MS);
+      const dd = String(shifted.getUTCDate()).padStart(2, '0');
+      const mm = String(shifted.getUTCMonth() + 1).padStart(2, '0');
+      const yyyy = shifted.getUTCFullYear();
+      const hh = String(shifted.getUTCHours()).padStart(2, '0');
+      const min = String(shifted.getUTCMinutes()).padStart(2, '0');
+      return `${dd}.${mm}.${yyyy} ${hh}:${min}`;
+    }
   }
   return '—';
 }

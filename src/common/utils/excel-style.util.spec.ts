@@ -1,5 +1,7 @@
 import {
   escapeExcelCriteriaLiteral,
+  formatExcelDate,
+  formatTransferDateTime,
   sanitizeExcelRow,
   sanitizeExcelValue,
 } from './excel-style.util';
@@ -39,5 +41,18 @@ describe('excel-style.util', () => {
 
   it('escapes Excel wildcard and quote characters in criteria literals', () => {
     expect(escapeExcelCriteriaLiteral('A*B?C~"D"')).toBe('A~*B~?C~~""D""');
+  });
+
+  it('formats dates as DD.MM.YYYY (Kun.Oy.Yil) in Asia/Tashkent timezone', () => {
+    expect(formatExcelDate('2026-12-08')).toBe('08.12.2026');
+    expect(formatExcelDate(new Date('2026-11-20T00:00:00.000Z'))).toBe('20.11.2026');
+    expect(formatExcelDate(new Date('2026-12-07T19:30:00.000Z'))).toBe('08.12.2026');
+    expect(formatExcelDate('08.12.2026')).toBe('08.12.2026');
+    expect(formatExcelDate(null)).toBe('—');
+
+    expect(formatTransferDateTime('2026-12-08', '14:35:00')).toBe('08.12.2026 14:35');
+    expect(formatTransferDateTime(null, null, new Date('2026-12-08T05:15:00.000Z'))).toBe(
+      '08.12.2026 10:15',
+    );
   });
 });

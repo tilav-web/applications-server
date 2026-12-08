@@ -88,10 +88,25 @@ describe('ApplicationsExcelService', () => {
       'Xulosa va Statistika',
     ]);
 
-    // Sheet 1: formula injection sanitized (leading '=' and '@' prefixed with "'") + dynamic column populated
+    // Sheet 1: formula injection sanitized, DD.MM.YYYY date, transfer cards & amounts included, dynamic column populated
     const wsApps = wb.getWorksheet("Arizalar ro'yxati")!;
+    expect(wsApps.getRow(2).getCell('date').value).toBe('20.11.2026');
     expect(wsApps.getRow(2).getCell('citizen_name').value).toBe("'=CMD|calc Ali");
+    expect(wsApps.getRow(2).getCell('sender_cards').value).toBe('8600111122223333');
+    expect(wsApps.getRow(2).getCell('receiver_cards').value).toBe(
+      '9860444455556666\nBinance: TXYZ',
+    );
+    expect(wsApps.getRow(2).getCell('transfer_amounts').value).toBe('1 000 000 UZS\n500 000 UZS');
+    expect((wsApps.getRow(2).getCell('total_amount').value as { result: number }).result).toBe(
+      6_500_000,
+    );
     expect(wsApps.getRow(2).getCell('dyn_method_bot').value).toBe("'@scam_bot");
+
+    // Sheet 1 totals row references dynamic column letters (T=transfers_count, X=total_amount, Y=suspects_count)
+    const totalAmountCol = wsApps.getColumn('total_amount').letter;
+    expect((wsApps.getRow(3).getCell('total_amount').value as { formula: string }).formula).toBe(
+      `SUM(${totalAmountCol}2:${totalAmountCol}2)`,
+    );
 
     // Sheet 2: 2 unique transfers (tr-1 deduplicated) + header + 3 footer rows = 6 rows
     const wsTr = wb.getWorksheet("Pul o'tkazmalari")!;
@@ -113,6 +128,11 @@ describe('ApplicationsExcelService', () => {
     expect(totalLossFormula).toContain('"Birlamchi zarar"');
     expect(totalLossFormula).toContain("SUMIFS('Kartasiz zararlar'");
     expect(totalLossFormula).toContain('"Asosiy"');
+
+    // District summary formula must point to the updated total_amount column letter in Arizalar ro'yxati
+    const districtRow = wsSummary.getRow(19);
+    const distLossFormula = (districtRow.getCell(5).value as { formula: string }).formula;
+    expect(distLossFormula).toContain(`'Arizalar ro''yxati'!${totalAmountCol}2:${totalAmountCol}2`);
   });
 
   it('marks transit transfers and DUPLICATE applications properly so they do not inflate loss totals', async () => {

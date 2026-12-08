@@ -10,6 +10,7 @@ import {
   applyExcelAutoFilter,
   escapeExcelCriteriaLiteral,
   formatDestinationType,
+  formatExcelDate,
   formatTransferDateTime,
   formatTransferStatus,
   sanitizeExcelRow,
@@ -86,7 +87,7 @@ export class ApplicationsExcelService {
     );
 
     // 1. Sheet 1: Arizalar ro'yxati (Bosh jadval)
-    this.buildApplicationsSheet(workbook, applications);
+    const appSheetCols = this.buildApplicationsSheet(workbook, applications, extraTransfersMap);
 
     // 2. Sheet 2: Pul o'tkazmalari (Barcha asosiy + qo'shimcha + tranzit tranzaksiyalar)
     this.buildTransfersSheet(workbook, applications, extraTransfersMap);
@@ -105,6 +106,7 @@ export class ApplicationsExcelService {
       allTransfersCount,
       allDamagesCount,
       allSuspectsCount,
+      appSheetCols,
     );
 
     return Promise.resolve(workbook);
@@ -113,7 +115,11 @@ export class ApplicationsExcelService {
   /**
    * 1-SHEET: Arizalar ro'yxati (Bosh jadval)
    */
-  private buildApplicationsSheet(workbook: ExcelJS.Workbook, applications: Application[]): void {
+  private buildApplicationsSheet(
+    workbook: ExcelJS.Workbook,
+    applications: Application[],
+    extraTransfersMap?: Map<string, Transfer[]>,
+  ): { statusCol: string; districtCol: string; totalAmountCol: string } {
     const ws = workbook.addWorksheet("Arizalar ro'yxati", {
       views: [{ state: 'frozen', ySplit: 1 }],
     });
@@ -171,8 +177,11 @@ export class ApplicationsExcelService {
       { header: 'Ish Joyi / Tashkilot', key: 'workplace', width: 30 }, // R (18)
       { header: 'Lavozimi', key: 'work_position', width: 22 }, // S (19)
       { header: "O'tkazmalar Soni", key: 'transfers_count', width: 16 }, // T (20)
-      { header: "Zarar Miqdori (so'm)", key: 'total_amount', width: 22 }, // U (21)
-      { header: 'Gumonlanuvchilar', key: 'suspects_count', width: 16 }, // V (22)
+      { header: 'Jabrlanuvchi Kartasi', key: 'sender_cards', width: 22 }, // U (21)
+      { header: 'Qabul Qiluvchi Karta / Rekvizit', key: 'receiver_cards', width: 28 }, // V (22)
+      { header: "O'tkazma Summalari", key: 'transfer_amounts', width: 24 }, // W (23)
+      { header: "Zarar Miqdori (so'm)", key: 'total_amount', width: 22 }, // X (24)
+      { header: 'Gumonlanuvchilar', key: 'suspects_count', width: 16 }, // Y (25)
       { header: "Bog'langan Arizalar", key: 'relations', width: 24 }, // W (23)
       { header: 'Protsessual Muddat (SLA)', key: 'sla_deadline', width: 22 }, // X (24)
       { header: 'Qaror / Jinoyat Ishi Raqami', key: 'decision', width: 26 }, // Y (25)
@@ -197,16 +206,27 @@ export class ApplicationsExcelService {
       const citizen = app.citizen;
       const citizenName = citizen?.full_name?.trim() || '—';
 
-      const dateStr = app.date
-        ? new Date(app.date).toISOString().slice(0, 10)
-        : app.created_at
-          ? new Date(app.created_at).toISOString().slice(0, 10)
-          : '—';
+      const dateStr = formatExcelDate(app.date || app.created_at);
 
       const statusName = app.application_status?.name || app.status || 'Yangi';
       const appNumber = app.application_number || `AR-${app.id.slice(0, 8)}`;
 
+      const appTransfers = this.extractAllTransfers(app, extraTransfersMap);
+      const transferSummary = this.summarizeTransfersForApp(appTransfers);
+      const appSuspectsCount = this.extractSuspectItems(app.suspect_tree).length;
+
       const includeDamage = shouldIncludeInDamageTotal(app.repeat_type);
+      const primaryTransfersUzs = appTransfers.reduce((sum, t) => {
+        if (t.is_transit) return sum;
+        const curr = (t.currency || 'UZS').toUpperCase();
+        return curr === 'UZS' ? sum + (Number(t.amount) || 0) : sum;
+      }, 0);
+      const primaryDamagesUzs = (app.damages || []).reduce((sum, d) => {
+        const curr = (d.currency || 'UZS').toUpperCase();
+        return curr === 'UZS' ? sum + (Number(d.amount) || 0) : sum;
+      }, 0);
+      const computedTotalUzs = includeDamage ? primaryTransfersUzs + primaryDamagesUzs : 0;
+
       const transfersFormula = `COUNTIF('Pul o''tkazmalari'!$B:$B, B${rowNum})`;
       const amountFormula = includeDamage
         ? `SUMIFS('Pul o''tkazmalari'!$F:$F, 'Pul o''tkazmalari'!$B:$B, B${rowNum}, 'Pul o''tkazmalari'!$G:$G, "UZS", 'Pul o''tkazmalari'!$O:$O, "Birlamchi zarar")+SUMIFS('Kartasiz zararlar'!$F:$F, 'Kartasiz zararlar'!$B:$B, B${rowNum}, 'Kartasiz zararlar'!$G:$G, "UZS", 'Kartasiz zararlar'!$J:$J, "Asosiy")`
@@ -261,7 +281,7 @@ export class ApplicationsExcelService {
       const workplaceStr = app.workplace?.name || citizen?.workplace?.name || '—';
       const workPositionStr = app.work_position || citizen?.work_position || '—';
       const slaDeadlineStr = app.deadline_at
-        ? `${new Date(app.deadline_at).toISOString().slice(0, 10)}${
+        ? `${formatExcelDate(app.deadline_at)}${
             app.extended_until
               ? ` (Uzaytirilgan: ${app.sla_days || 30} kun)`
               : app.sla_days
@@ -293,9 +313,12 @@ export class ApplicationsExcelService {
           occupation: citizen?.occupation?.name || '—',
           workplace: workplaceStr,
           work_position: workPositionStr,
-          transfers_count: { formula: transfersFormula },
-          total_amount: amountFormula ? { formula: amountFormula } : 0,
-          suspects_count: { formula: suspectsFormula },
+          transfers_count: { formula: transfersFormula, result: appTransfers.length },
+          sender_cards: transferSummary.senderCards,
+          receiver_cards: transferSummary.receiverCards,
+          transfer_amounts: transferSummary.transferAmounts,
+          total_amount: amountFormula ? { formula: amountFormula, result: computedTotalUzs } : 0,
+          suspects_count: { formula: suspectsFormula, result: appSuspectsCount },
           relations: relationsStr,
           sla_deadline: slaDeadlineStr,
           decision: decisionStr,
@@ -319,12 +342,28 @@ export class ApplicationsExcelService {
         }),
       );
 
-      styleExcelDataRow(row, ['address', 'description', 'notes']);
+      styleExcelDataRow(row, [
+        'address',
+        'sender_cards',
+        'receiver_cards',
+        'transfer_amounts',
+        'description',
+        'notes',
+      ]);
 
       row.getCell('app_num').numFmt = '@';
+      row.getCell('date').numFmt = '@';
+      row.getCell('date').alignment = { horizontal: 'center', vertical: 'middle' };
       row.getCell('phone').numFmt = '@';
       row.getCell('passport').numFmt = '@';
       row.getCell('pinfl').numFmt = '@';
+      row.getCell('sender_cards').numFmt = '@';
+      row.getCell('receiver_cards').numFmt = '@';
+      row.getCell('transfer_amounts').alignment = {
+        horizontal: 'right',
+        vertical: 'middle',
+        wrapText: true,
+      };
 
       const amountCell = row.getCell('total_amount');
       amountCell.numFmt = '#,##0.00';
@@ -339,13 +378,21 @@ export class ApplicationsExcelService {
       suspectCell.alignment = { horizontal: 'center', vertical: 'middle' };
     });
 
+    const transfersCountCol = ws.getColumn('transfers_count').letter;
+    const totalAmountCol = ws.getColumn('total_amount').letter;
+    const suspectsCountCol = ws.getColumn('suspects_count').letter;
+    const statusCol = ws.getColumn('status').letter;
+    const districtCol = ws.getColumn('district').letter;
+
     const lastDataRow = ws.rowCount;
     if (lastDataRow >= 2) {
       const summaryRow = ws.addRow({
         work_position: 'JAMI:',
-        transfers_count: { formula: `SUM(T2:T${lastDataRow})` },
-        total_amount: { formula: `SUM(U2:U${lastDataRow})` },
-        suspects_count: { formula: `SUM(V2:V${lastDataRow})` },
+        transfers_count: {
+          formula: `SUM(${transfersCountCol}2:${transfersCountCol}${lastDataRow})`,
+        },
+        total_amount: { formula: `SUM(${totalAmountCol}2:${totalAmountCol}${lastDataRow})` },
+        suspects_count: { formula: `SUM(${suspectsCountCol}2:${suspectsCountCol}${lastDataRow})` },
       });
 
       styleExcelTotalRow(summaryRow);
@@ -363,6 +410,8 @@ export class ApplicationsExcelService {
         vertical: 'middle',
       };
     }
+
+    return { statusCol, districtCol, totalAmountCol };
   }
 
   /**
@@ -541,7 +590,7 @@ export class ApplicationsExcelService {
             contract: dmg.contract_number || '—',
             amount: Number(dmg.amount || 0),
             currency: dmg.currency || 'UZS',
-            damage_date: dmg.damage_date || '—',
+            damage_date: formatExcelDate(dmg.damage_date),
             description: dmg.description || '—',
             damage_scope: damageScope,
           }),
@@ -594,7 +643,7 @@ export class ApplicationsExcelService {
     let suspectIndex = 0;
     for (const app of applications) {
       const suspectItems = this.extractSuspectItems(app.suspect_tree);
-      const dateStr = app.created_at ? new Date(app.created_at).toISOString().slice(0, 10) : '—';
+      const dateStr = formatExcelDate(app.created_at);
       const crimeStr = app.crime ? app.crime.article || app.crime.title : '—';
       const appNumber = app.application_number || `AR-${app.id.slice(0, 8)}`;
 
@@ -651,6 +700,7 @@ export class ApplicationsExcelService {
     transferCount: number,
     damageCount: number,
     suspectCount: number,
+    appSheetCols: { statusCol: string; districtCol: string; totalAmountCol: string },
   ): void {
     const ws = workbook.addWorksheet('Xulosa va Statistika');
 
@@ -765,7 +815,7 @@ export class ApplicationsExcelService {
       const safeStatus = escapeExcelCriteriaLiteral(statusName);
       const valCell = r.getCell(3);
       valCell.value = {
-        formula: `COUNTIF('Arizalar ro''yxati'!E2:E${maxAppRow}, "${safeStatus}")`,
+        formula: `COUNTIF('Arizalar ro''yxati'!${appSheetCols.statusCol}2:${appSheetCols.statusCol}${maxAppRow}, "${safeStatus}")`,
       };
       valCell.font = { name: 'Calibri', size: 10, bold: true, color: { argb: '000000' } };
       valCell.numFmt = '#,##0';
@@ -842,7 +892,7 @@ export class ApplicationsExcelService {
       const safeDistrict = escapeExcelCriteriaLiteral(districtName);
       const valCell = r.getCell(3);
       valCell.value = {
-        formula: `COUNTIF('Arizalar ro''yxati'!F2:F${maxAppRow}, "${safeDistrict}")`,
+        formula: `COUNTIF('Arizalar ro''yxati'!${appSheetCols.districtCol}2:${appSheetCols.districtCol}${maxAppRow}, "${safeDistrict}")`,
       };
       valCell.font = { name: 'Calibri', size: 10, bold: true, color: { argb: '000000' } };
       valCell.numFmt = '#,##0';
@@ -854,7 +904,7 @@ export class ApplicationsExcelService {
 
       const distAmountCell = r.getCell(5);
       distAmountCell.value = {
-        formula: `SUMIF('Arizalar ro''yxati'!F2:F${maxAppRow}, "${safeDistrict}", 'Arizalar ro''yxati'!U2:U${maxAppRow})`,
+        formula: `SUMIF('Arizalar ro''yxati'!${appSheetCols.districtCol}2:${appSheetCols.districtCol}${maxAppRow}, "${safeDistrict}", 'Arizalar ro''yxati'!${appSheetCols.totalAmountCol}2:${appSheetCols.totalAmountCol}${maxAppRow})`,
       };
       distAmountCell.font = { name: 'Calibri', size: 10, bold: true, color: { argb: '000000' } };
       distAmountCell.numFmt = '#,##0.00';
@@ -864,6 +914,57 @@ export class ApplicationsExcelService {
       this.applyBorder(r, 2, 5);
       curRow++;
     });
+  }
+
+  private formatAmountWithSpaces(amount: number): string {
+    const fixed = Number.isInteger(amount) ? String(amount) : amount.toFixed(2);
+    const [intPart, decPart] = fixed.split('.');
+    const grouped = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
+    return decPart ? `${grouped}.${decPart}` : grouped;
+  }
+
+  private summarizeTransfersForApp(transfers: TransferItem[]): {
+    senderCards: string;
+    receiverCards: string;
+    transferAmounts: string;
+  } {
+    if (transfers.length === 0) {
+      return { senderCards: '—', receiverCards: '—', transferAmounts: '—' };
+    }
+
+    const uniqueSenders: string[] = [];
+    const seenSenders = new Set<string>();
+    const receiverLines: string[] = [];
+    const amountLines: string[] = [];
+
+    for (const t of transfers) {
+      const sender = (t.sender_card?.card_number || t.sender_card?.masked_number || '').trim();
+      if (sender && !seenSenders.has(sender)) {
+        seenSenders.add(sender);
+        uniqueSenders.push(sender);
+      }
+
+      const receiver = (
+        t.receiver_card?.card_number ||
+        t.receiver_card?.masked_number ||
+        t.receiver_identifier?.raw_value ||
+        t.receiver_identifier?.value ||
+        t.destination_label ||
+        ''
+      ).trim();
+      receiverLines.push(receiver || '—');
+
+      const amountNum = Number(t.amount) || 0;
+      const currency = (t.currency || 'UZS').trim();
+      const transitTag = t.is_transit ? ' (tranzit)' : '';
+      amountLines.push(`${this.formatAmountWithSpaces(amountNum)} ${currency}${transitTag}`);
+    }
+
+    return {
+      senderCards: uniqueSenders.length > 0 ? uniqueSenders.join('\n') : '—',
+      receiverCards: receiverLines.every((r) => r === '—') ? '—' : receiverLines.join('\n'),
+      transferAmounts: amountLines.join('\n'),
+    };
   }
 
   private extractAllTransfers(
