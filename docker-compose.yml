@@ -1,5 +1,11 @@
 name: applications
 
+x-default-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: '10m'
+    max-file: '5'
+
 services:
   # ---------------------------------------------------------------------------
   # NestJS Backend API
@@ -8,19 +14,26 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+    image: applications-server:latest
     container_name: uvd_app_server
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 1536m
+    cpus: 2.0
+    pids_limit: 256
+    logging: *default-logging
     ports:
       - '127.0.0.1:${BACKEND_EXTERNAL_PORT:-3001}:3000'
     volumes:
-      - ./templates:/usr/src/app/templates
+      - ./templates:/usr/src/app/templates:ro
       - ${DOWNLOADS_HOST_DIR:-../downloads}:/usr/src/app/downloads:ro
     environment:
       - PORT=3000
-      - NODE_ENV=${NODE_ENV:-development}
+      - NODE_ENV=${NODE_ENV:-production}
       - DOWNLOADS_DIR=/usr/src/app/downloads
       - COOKIE_SECURE=${COOKIE_SECURE:-true}
-      - CORS_ORIGINS=${CORS_ORIGINS:-http://localhost:5173,http://localhost:3000}
+      - CORS_ORIGINS=${CORS_ORIGINS:?CORS_ORIGINS environment variable is required}
       # Ma'lumotlar bazasi sozlamalari
       - DB_HOST=postgres
       - DB_PORT=5432
@@ -28,6 +41,7 @@ services:
       - DB_PASSWORD=${DB_PASSWORD:?DB_PASSWORD environment variable is required}
       - DB_NAME=${DB_NAME:-uvd_app_db}
       - DB_SYNCHRONIZE=${DB_SYNCHRONIZE:-false}
+      - DB_MIGRATIONS_RUN=${DB_MIGRATIONS_RUN:-true}
       # Redis sozlamalari
       - REDIS_HOST=redis
       - REDIS_PORT=6379
@@ -54,6 +68,18 @@ services:
       - SUPER_ADMIN_FIRST_NAME=${SUPER_ADMIN_FIRST_NAME:-Admin}
       - SUPER_ADMIN_LAST_NAME=${SUPER_ADMIN_LAST_NAME:-Boshqaruvchi}
       - SUPER_ADMIN_PHONE=${SUPER_ADMIN_PHONE:-+998901234567}
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "fetch('http://127.0.0.1:3000/health').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))",
+        ]
+      interval: 15s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
     depends_on:
       postgres:
         condition: service_healthy
@@ -68,9 +94,15 @@ services:
   # PostgreSQL Database
   # ---------------------------------------------------------------------------
   postgres:
-    image: postgres:16-alpine
+    image: postgres:16.8-alpine
     container_name: uvd_app_postgres
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 2048m
+    cpus: 2.0
+    pids_limit: 256
+    logging: *default-logging
     ports:
       - '127.0.0.1:${DB_EXTERNAL_PORT:-5436}:5432'
     environment:
@@ -91,10 +123,27 @@ services:
   # Redis Cache & Session Store
   # ---------------------------------------------------------------------------
   redis:
-    image: redis:7-alpine
+    image: redis:7.4-alpine
     container_name: uvd_app_redis
     restart: unless-stopped
-    command: ['redis-server', '--requirepass', '${REDIS_PASSWORD:?REDIS_PASSWORD environment variable is required}']
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 512m
+    cpus: 1.0
+    pids_limit: 128
+    logging: *default-logging
+    command:
+      [
+        'redis-server',
+        '--appendonly',
+        'yes',
+        '--maxmemory',
+        '384mb',
+        '--maxmemory-policy',
+        'allkeys-lru',
+        '--requirepass',
+        '${REDIS_PASSWORD:?REDIS_PASSWORD environment variable is required}',
+      ]
     ports:
       - '127.0.0.1:${REDIS_EXTERNAL_PORT:-6383}:6379'
     volumes:
@@ -110,14 +159,18 @@ services:
       - uvd_app_network
 
   # ---------------------------------------------------------------------------
-  # MinIO S3 Object Storage
+  # MinIO S3 Object Storage (non-root)
   # ---------------------------------------------------------------------------
   minio:
-    image: cgr.dev/chainguard/minio:latest
+    image: minio/minio:RELEASE.2025-02-28T09-55-16Z
     container_name: uvd_app_minio
-    user: '0:0'
     restart: unless-stopped
-    entrypoint: minio
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 1024m
+    cpus: 1.5
+    pids_limit: 256
+    logging: *default-logging
     command: server /data --console-address ":9001"
     ports:
       - '127.0.0.1:${MINIO_EXTERNAL_PORT:-9200}:9000' # MinIO S3 API (faqat localhost)
@@ -128,22 +181,27 @@ services:
     volumes:
       - minio_data:/data
     healthcheck:
-      test: ['CMD', 'mc', 'ready', 'local']
-      interval: 5s
+      test: ['CMD', 'curl', '-sf', 'http://127.0.0.1:9000/minio/health/live']
+      interval: 10s
       timeout: 5s
       retries: 5
     networks:
       - uvd_app_network
 
   # ---------------------------------------------------------------------------
-  # ONLYOFFICE Document Server
+  # ONLYOFFICE Document Server (loopback only — proxied via Nginx/Backend)
   # ---------------------------------------------------------------------------
   onlyoffice:
-    image: onlyoffice/documentserver:latest
+    image: onlyoffice/documentserver:8.3
     container_name: uvd_app_onlyoffice
     restart: unless-stopped
+    # Note: ONLYOFFICE entrypoint switches UIDs internally (supervisor/ds), so no-new-privileges is omitted.
+    mem_limit: 3072m
+    cpus: 2.0
+    pids_limit: 512
+    logging: *default-logging
     ports:
-      - '${ONLYOFFICE_PORT:-8084}:80'
+      - '127.0.0.1:${ONLYOFFICE_PORT:-8084}:80'
     environment:
       - JWT_ENABLED=true
       - JWT_SECRET=${ONLYOFFICE_JWT_SECRET:?ONLYOFFICE_JWT_SECRET environment variable is required}
@@ -156,9 +214,15 @@ services:
   # CrowdSec Intrusion Detection & Traffic Security Engine
   # ---------------------------------------------------------------------------
   crowdsec:
-    image: crowdsecurity/crowdsec:latest
+    image: crowdsecurity/crowdsec:v1.6.8
     container_name: uvd_app_crowdsec
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 512m
+    cpus: 1.0
+    pids_limit: 128
+    logging: *default-logging
     environment:
       - COLLECTIONS=crowdsecurity/nginx crowdsecurity/http-cve crowdsecurity/base-http-scenarios
       - GID=1000

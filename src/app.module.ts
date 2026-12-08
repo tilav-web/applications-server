@@ -16,6 +16,7 @@ import { CriminalCasesModule } from './modules/criminal-cases/criminal-cases.mod
 import { DetectedCrimesModule } from './modules/detected-crimes/detected-crimes.module';
 import { ExtensionsModule } from './modules/extensions/extensions.module';
 import { FinancialFlowModule } from './modules/financial-flow/financial-flow.module';
+import { HealthModule } from './modules/health/health.module';
 import { ImportJobsModule } from './modules/import-jobs/import-jobs.module';
 import { IntelligenceModule } from './modules/intelligence/intelligence.module';
 import { MinioModule } from './modules/minio/minio.module';
@@ -53,7 +54,7 @@ import { UsersModule } from './modules/users/users.module';
           autoLoadEntities: true,
           synchronize,
           migrations: [__dirname + '/migrations/*{.ts,.js}'],
-          migrationsRun: true,
+          migrationsRun: config.get<string>('DB_MIGRATIONS_RUN', 'true') === 'true',
           extra: {
             max: parseInt(config.get<string>('DB_POOL_MAX', '25'), 10),
             idleTimeoutMillis: 30000,
@@ -87,6 +88,7 @@ import { UsersModule } from './modules/users/users.module';
     DetectedCrimesModule,
     ExtensionsModule,
     FinancialFlowModule,
+    HealthModule,
     ImportJobsModule,
     IntelligenceModule,
   ],

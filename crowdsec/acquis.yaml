@@ -1,6 +1,8 @@
+source: file
 filenames:
   - /var/log/nginx/access.log
   - /var/log/nginx/error.log
+  - /var/log/nginx/applications.access.log
+  - /var/log/nginx/applications.error.log
 labels:
   type: nginx
-
