@@ -895,7 +895,7 @@ export class CriminalCasesStatisticsService {
       .addSelect('neighborhood.longitude', 'neighborhood_longitude')
       .addSelect('cc.damage_amount', 'damage_amount')
       .addSelect('cc.damage_currency', 'damage_currency')
-      .addSelect('cc.article', 'case_article')
+      .addSelect('cc.crime_article_raw', 'case_article')
       .addSelect('crime.article', 'crime_article')
       .addSelect('crime.title', 'crime_title')
       .where('cc.is_deleted = false');
