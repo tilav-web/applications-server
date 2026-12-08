@@ -249,12 +249,22 @@ describe('NotificationsService', () => {
       expect(methodNotif?.title).toBe('Yangi ariza — APK');
       expect(methodNotif?.message).toContain('M0110232/2026-9999');
       expect(methodNotif?.message).toContain("O'g'rilik — APK");
+      expect(methodNotif?.message).toContain('Qarshi sh.');
+      expect(methodNotif?.message).not.toContain('Karimov Ali');
+      expect(methodNotif?.message).not.toContain('Zararli APK');
       expect(methodNotif?.sent_to_telegram).toBe(true);
       expect(telegramBot.sendMessage).toHaveBeenCalledWith(
         '777111',
         expect.stringContaining('<code>M0110232/2026-9999</code>'),
         undefined,
       );
+      const sentHtml = String(telegramBot.sendMessage.mock.calls[0]?.[1] || '');
+      expect(sentHtml).toContain('Yo‘nalish:');
+      expect(sentHtml).toContain('Hudud:');
+      expect(sentHtml).toContain('Zarar:');
+      expect(sentHtml).not.toContain('Arizachi');
+      expect(sentHtml).not.toContain('Karimov Ali');
+      expect(sentHtml).not.toContain('Qisqacha');
 
       const districtNotif = savedNotifs.find((n) => n.type === 'NEW_APPLICATION');
       expect(districtNotif?.user_id).toBe('u-plain');

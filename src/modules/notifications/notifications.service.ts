@@ -162,19 +162,9 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
       if (distName) {
         lines.push(`📍 <b>Hudud:</b> ${esc(distName)}`);
       }
-      const citName = asStr(metadata.citizen_name);
-      if (citName) {
-        const citPhone = asStr(metadata.citizen_phone);
-        const phoneSuffix = citPhone ? ` (${citPhone})` : '';
-        lines.push(`👤 <b>Arizachi:</b> ${esc(`${citName}${phoneSuffix}`)}`);
-      }
       const amt = asStr(metadata.formatted_amount);
       if (amt) {
         lines.push(`💰 <b>Zarar:</b> ${esc(amt)}`);
-      }
-      const excerpt = asStr(metadata.summary_excerpt);
-      if (excerpt) {
-        lines.push(`📝 <b>Qisqacha:</b> ${esc(excerpt)}`);
       }
       return lines.join('\n');
     }
@@ -279,15 +269,11 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
   private buildCrimeMethodAlertPayload(app: Application, isReassigned = false) {
     const appNum = app.application_number || 'Raqamsiz';
     const districtName = app.district?.name || 'Noma‘lum tuman';
-    const citizenName = app.citizen?.full_name?.trim() || 'Noma‘lum fuqaro';
-    const citizenPhone = app.citizen?.phone_number?.trim() || '';
     const crimeArticle = app.crime?.article?.trim() || app.crime?.title?.trim() || '';
     const methodName = app.crime_method?.name?.trim() || 'Biriktirilgan yo‘nalish';
     const amount = this.computeApplicationLossAmount(app);
     const formattedAmount =
       amount > 0 ? `${new Intl.NumberFormat('uz-UZ').format(Math.round(amount))} UZS` : '';
-    const rawDesc = (app.description || '').replace(/\s+/g, ' ').trim();
-    const summaryExcerpt = rawDesc.length > 160 ? `${rawDesc.slice(0, 157)}...` : rawDesc;
 
     const title = isReassigned
       ? `Yo‘nalishingizga o‘tkazildi — ${methodName}`
@@ -297,13 +283,9 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
       `Ariza №: ${appNum}`,
       `Yo‘nalish: ${crimeArticle ? `${crimeArticle} — ${methodName}` : methodName}`,
       `Hudud: ${districtName}`,
-      `Arizachi: ${citizenPhone ? `${citizenName} (${citizenPhone})` : citizenName}`,
     ];
     if (formattedAmount) {
       messageLines.push(`Zarar: ${formattedAmount}`);
-    }
-    if (summaryExcerpt) {
-      messageLines.push(`Qisqacha: ${summaryExcerpt}`);
     }
 
     return {
@@ -320,11 +302,8 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
         crime_article: crimeArticle || null,
         district_id: app.district_id || null,
         district_name: districtName,
-        citizen_name: citizenName,
-        citizen_phone: citizenPhone || null,
         amount,
         formatted_amount: formattedAmount || null,
-        summary_excerpt: summaryExcerpt || null,
       },
     };
   }
