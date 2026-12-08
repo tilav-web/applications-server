@@ -94,7 +94,6 @@ export interface CriminalCaseMapStatsResponse {
     district_name: string | null;
     latitude: number | null;
     longitude: number | null;
-    population: number | null;
     count: number;
     totalLoss: number;
     percent: number;
@@ -884,7 +883,6 @@ export class CriminalCasesStatisticsService {
       .addSelect('neighborhood.district_id', 'neighborhood_district_id')
       .addSelect('neighborhood.latitude', 'neighborhood_latitude')
       .addSelect('neighborhood.longitude', 'neighborhood_longitude')
-      .addSelect('neighborhood.population', 'neighborhood_population')
       .addSelect('cc.damage_amount', 'damage_amount')
       .addSelect('cc.damage_currency', 'damage_currency')
       .where('cc.is_deleted = false');
@@ -919,7 +917,6 @@ export class CriminalCasesStatisticsService {
         neighborhood_district_id: string | null;
         neighborhood_latitude: number | string | null;
         neighborhood_longitude: number | string | null;
-        neighborhood_population: number | string | null;
         damage_amount: string | null;
         damage_currency: string | null;
       }>(),
@@ -972,7 +969,6 @@ export class CriminalCasesStatisticsService {
         district_name: string | null;
         latitude: number | null;
         longitude: number | null;
-        population: number | null;
         count: number;
         totalLoss: number;
       }
@@ -1015,10 +1011,6 @@ export class CriminalCasesStatisticsService {
           longitude:
             c.neighborhood_longitude !== null && c.neighborhood_longitude !== undefined
               ? Number(c.neighborhood_longitude)
-              : null,
-          population:
-            c.neighborhood_population !== null && c.neighborhood_population !== undefined
-              ? Number(c.neighborhood_population)
               : null,
           count: 0,
           totalLoss: 0,
