@@ -54,7 +54,12 @@ export const AGENT_TOOLS_CATALOG: ReadonlyArray<AgentToolSpec> = [
     description:
       'Mavzu yoki jinoyat usuli (APK, online savdo, Telegram va b.) bo‘yicha arizalar, jabrlangan fuqarolar, qo‘zg‘atilgan va aniqlangan jinoyatlar kross-tahlili.',
     params: [
-      { name: 'topic', type: 'string', required: true, description: 'Mavzu yoki usul (APK, online savdo va b.)' },
+      {
+        name: 'topic',
+        type: 'string',
+        required: true,
+        description: 'Mavzu yoki usul (APK, online savdo va b.)',
+      },
       { name: 'period', type: 'string', description: 'today | week | month | year | all' },
     ],
   },
@@ -77,8 +82,10 @@ export const AGENT_TOOLS_CATALOG: ReadonlyArray<AgentToolSpec> = [
     id: 'list_applications',
     method: 'GET',
     path: '/agent/applications',
-    description: 'Arizalar ro‘yxatini boy filtrlar (hudud, fuqaro, karta, modda, summa, sana, SLA, J/I) bilan qidirish.',
-    chaining_hint: 'Avval lookup_reference yoki list_citizens/list_cards orqali ID larni aniqlashtirib keyin chaqiring.',
+    description:
+      'Arizalar ro‘yxatini boy filtrlar (hudud, fuqaro, karta, modda, summa, sana, SLA, J/I) bilan qidirish.',
+    chaining_hint:
+      'Avval lookup_reference yoki list_citizens/list_cards orqali ID larni aniqlashtirib keyin chaqiring.',
     params: [
       { name: 'search', type: 'string', description: 'Ariza raqami, fabula yoki fuqaro ismi' },
       { name: 'district_id', type: 'uuid', description: 'Tuman ID si' },
@@ -90,7 +97,11 @@ export const AGENT_TOOLS_CATALOG: ReadonlyArray<AgentToolSpec> = [
       { name: 'crime_method_id', type: 'uuid', description: 'Sodir etish usuli ID si' },
       { name: 'status_id', type: 'uuid', description: 'Ariza statusi ID si' },
       { name: 'source_id', type: 'uuid', description: 'Murojaat manbasi ID si' },
-      { name: 'provider_id', type: 'uuid', description: 'To‘lov provayderi ID si (Click, Payme...)' },
+      {
+        name: 'provider_id',
+        type: 'uuid',
+        description: 'To‘lov provayderi ID si (Click, Payme...)',
+      },
       { name: 'bank_id', type: 'uuid', description: 'Bank ID si' },
       { name: 'min_loss', type: 'number', description: 'Minimal zarar (so‘m)' },
       { name: 'max_loss', type: 'number', description: 'Maksimal zarar (so‘m)' },
@@ -98,7 +109,11 @@ export const AGENT_TOOLS_CATALOG: ReadonlyArray<AgentToolSpec> = [
       { name: 'date_to', type: 'string', description: 'Tugash sanasi (YYYY-MM-DD)' },
       { name: 'sla_filter', type: 'string', description: 'overdue | due_24h | due_72h | active' },
       { name: 'has_criminal_case', type: 'boolean', description: 'Jinoyat ishi bog‘langanmi' },
-      { name: 'unresolved_only', type: 'boolean', description: 'Faqat hali hal qilinmagan arizalar' },
+      {
+        name: 'unresolved_only',
+        type: 'boolean',
+        description: 'Faqat hali hal qilinmagan arizalar',
+      },
       { name: 'limit', type: 'number', description: 'Natijalar soni (1–25)' },
     ],
   },
@@ -106,14 +121,16 @@ export const AGENT_TOOLS_CATALOG: ReadonlyArray<AgentToolSpec> = [
     id: 'get_application',
     method: 'GET',
     path: '/agent/applications/:id',
-    description: 'Bitta arizaning to‘liq tafsilotlari (fuqaro, o‘tkazmalar, kartalar, bog‘liqliklar).',
+    description:
+      'Bitta arizaning to‘liq tafsilotlari (fuqaro, o‘tkazmalar, kartalar, bog‘liqliklar).',
     params: [{ name: 'id', type: 'uuid', required: true, description: 'Ariza UUID si' }],
   },
   {
     id: 'list_citizens',
     method: 'GET',
     path: '/agent/citizens',
-    description: 'Fuqarolarni F.I.SH., pasport, JSHSHIR, telefon, tuman, mahalla, jins, tug‘ilgan yil bo‘yicha qidirish.',
+    description:
+      'Fuqarolarni F.I.SH., pasport, JSHSHIR, telefon, tuman, mahalla, jins, tug‘ilgan yil bo‘yicha qidirish.',
     params: [
       { name: 'search', type: 'string', description: 'F.I.SH., pasport, JSHSHIR yoki telefon' },
       { name: 'district_id', type: 'uuid', description: 'Yashash tumani ID si' },
@@ -129,19 +146,25 @@ export const AGENT_TOOLS_CATALOG: ReadonlyArray<AgentToolSpec> = [
     id: 'get_citizen',
     method: 'GET',
     path: '/agent/citizens/:id',
-    description: 'Fuqaroning to‘liq profili, bog‘langan kartalari, telefonlari va 360° dosye xulosasi.',
+    description:
+      'Fuqaroning to‘liq profili, bog‘langan kartalari, telefonlari va 360° dosye xulosasi.',
     params: [{ name: 'id', type: 'uuid', required: true, description: 'Fuqaro UUID si' }],
   },
   {
     id: 'list_cards',
     method: 'GET',
     path: '/agent/cards',
-    description: 'Plastik kartalarni raqam, egasi, bank, fuqaro, karta turi/holati bo‘yicha qidirish.',
+    description:
+      'Plastik kartalarni raqam, egasi, bank, fuqaro, karta turi/holati bo‘yicha qidirish.',
     params: [
       { name: 'search', type: 'string', description: 'Karta raqami yoki karta egasi ismi' },
       { name: 'bank_id', type: 'uuid', description: 'Bank ID si' },
       { name: 'citizen_id', type: 'uuid', description: 'Karta egasi (fuqaro) ID si' },
-      { name: 'card_type', type: 'string', description: 'UZCARD | HUMO | VISA | MASTERCARD | VIRTUAL' },
+      {
+        name: 'card_type',
+        type: 'string',
+        description: 'UZCARD | HUMO | VISA | MASTERCARD | VIRTUAL',
+      },
       { name: 'card_status', type: 'string', description: 'ACTIVE | BLOCKED | EXPIRED | ARRESTED' },
       { name: 'limit', type: 'number', description: 'Natijalar soni (1–25)' },
     ],
@@ -157,15 +180,28 @@ export const AGENT_TOOLS_CATALOG: ReadonlyArray<AgentToolSpec> = [
     id: 'list_transfers',
     method: 'GET',
     path: '/agent/transfers',
-    description: 'Pul o‘tkazmalarini ariza, jo‘natuvchi/qabul qiluvchi karta, provayder, bank, summa va sana bo‘yicha qidirish.',
+    description:
+      'Pul o‘tkazmalarini ariza, jo‘natuvchi/qabul qiluvchi karta, provayder, bank, summa va sana bo‘yicha qidirish.',
     params: [
       { name: 'application_id', type: 'uuid', description: 'Ariza ID si' },
       { name: 'sender_card_id', type: 'uuid', description: 'Jo‘natuvchi karta ID si' },
-      { name: 'receiver_card_id', type: 'uuid', description: 'Qabul qiluvchi (firibgar) karta ID si' },
-      { name: 'card_number', type: 'string', description: 'Jo‘natuvchi yoki qabul qiluvchi karta raqami' },
+      {
+        name: 'receiver_card_id',
+        type: 'uuid',
+        description: 'Qabul qiluvchi (firibgar) karta ID si',
+      },
+      {
+        name: 'card_number',
+        type: 'string',
+        description: 'Jo‘natuvchi yoki qabul qiluvchi karta raqami',
+      },
       { name: 'provider_id', type: 'uuid', description: 'To‘lov provayderi ID si' },
       { name: 'bank_id', type: 'uuid', description: 'Bank ID si' },
-      { name: 'destination_type', type: 'string', description: 'CARD | CRYPTO | CASH | PLATFORM | BANK_ACCOUNT' },
+      {
+        name: 'destination_type',
+        type: 'string',
+        description: 'CARD | CRYPTO | CASH | PLATFORM | BANK_ACCOUNT',
+      },
       { name: 'min_amount', type: 'number', description: 'Minimal summa' },
       { name: 'max_amount', type: 'number', description: 'Maksimal summa' },
       { name: 'date_from', type: 'string', description: 'Boshlang‘ich sana (YYYY-MM-DD)' },
@@ -184,14 +220,23 @@ export const AGENT_TOOLS_CATALOG: ReadonlyArray<AgentToolSpec> = [
     id: 'list_criminal_cases',
     method: 'GET',
     path: '/agent/criminal-cases',
-    description: 'Qo‘zg‘atilgan jinoyat ishlarini raqam, tuman, modda, platforma, fosh etilganlik, karta/telefon va zarar bo‘yicha qidirish.',
+    description:
+      'Qo‘zg‘atilgan jinoyat ishlarini raqam, tuman, modda, platforma, fosh etilganlik, karta/telefon va zarar bo‘yicha qidirish.',
     params: [
       { name: 'search', type: 'string', description: 'J/I raqami, fabula yoki jabrlanuvchi' },
       { name: 'district_id', type: 'uuid', description: 'Tuman ID si' },
       { name: 'crime_id', type: 'uuid', description: 'JK moddasi ID si' },
       { name: 'crime_method_id', type: 'uuid', description: 'Usul ID si' },
-      { name: 'platform', type: 'string', description: 'TELEGRAM | INSTAGRAM | OLX | BANK_APP | SMS_CALL | GAME | WEBSITE' },
-      { name: 'procedural_stage', type: 'string', description: 'SENT_TO_COURT | TERMINATED | WANTED | IN_INVESTIGATION | SUSPENDED_UNKNOWN' },
+      {
+        name: 'platform',
+        type: 'string',
+        description: 'TELEGRAM | INSTAGRAM | OLX | BANK_APP | SMS_CALL | GAME | WEBSITE',
+      },
+      {
+        name: 'procedural_stage',
+        type: 'string',
+        description: 'SENT_TO_COURT | TERMINATED | WANTED | IN_INVESTIGATION | SUSPENDED_UNKNOWN',
+      },
       { name: 'is_solved', type: 'boolean', description: 'Fosh etilganmi' },
       { name: 'linked_only', type: 'boolean', description: 'Faqat arizaga bog‘langan J/I lar' },
       { name: 'application_id', type: 'uuid', description: 'Bog‘langan ariza ID si' },
@@ -207,14 +252,16 @@ export const AGENT_TOOLS_CATALOG: ReadonlyArray<AgentToolSpec> = [
     id: 'get_criminal_case',
     method: 'GET',
     path: '/agent/criminal-cases/:id',
-    description: 'Bitta jinoyat ishining to‘liq tafsilotlari (bog‘langan arizalar, kartalar, telefonlar).',
+    description:
+      'Bitta jinoyat ishining to‘liq tafsilotlari (bog‘langan arizalar, kartalar, telefonlar).',
     params: [{ name: 'id', type: 'uuid', required: true, description: 'Jinoyat ishi UUID si' }],
   },
   {
     id: 'list_detected_crimes',
     method: 'GET',
     path: '/agent/detected-crimes',
-    description: 'Aniqlangan jinoyatlarni raqam, tuman, modda, status, tergovchi va organ bo‘yicha qidirish.',
+    description:
+      'Aniqlangan jinoyatlarni raqam, tuman, modda, status, tergovchi va organ bo‘yicha qidirish.',
     params: [
       { name: 'search', type: 'string', description: 'Sarlavha, KUSP, bildirgi yoki ish raqami' },
       { name: 'district_id', type: 'uuid', description: 'Tuman ID si' },
@@ -232,7 +279,9 @@ export const AGENT_TOOLS_CATALOG: ReadonlyArray<AgentToolSpec> = [
     method: 'GET',
     path: '/agent/detected-crimes/:id',
     description: 'Aniqlangan jinoyatning to‘liq tafsilotlari.',
-    params: [{ name: 'id', type: 'uuid', required: true, description: 'Aniqlangan jinoyat UUID si' }],
+    params: [
+      { name: 'id', type: 'uuid', required: true, description: 'Aniqlangan jinoyat UUID si' },
+    ],
   },
   {
     id: 'list_phones',
@@ -242,7 +291,11 @@ export const AGENT_TOOLS_CATALOG: ReadonlyArray<AgentToolSpec> = [
     params: [
       { name: 'search', type: 'string', description: 'Telefon raqami' },
       { name: 'citizen_id', type: 'uuid', description: 'Fuqaro ID si' },
-      { name: 'operator', type: 'string', description: 'Operator nomi (Uzmobile, Ucell, Beeline...)' },
+      {
+        name: 'operator',
+        type: 'string',
+        description: 'Operator nomi (Uzmobile, Ucell, Beeline...)',
+      },
       { name: 'limit', type: 'number', description: 'Natijalar soni (1–25)' },
     ],
   },

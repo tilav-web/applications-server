@@ -237,10 +237,7 @@ export class AgentController {
   }
 
   @Get('identifiers/:id')
-  findOneIdentifier(
-    @Param('id', ParseUUIDPipe) id: string,
-    @CurrentUser() user: JwtAccessPayload,
-  ) {
+  findOneIdentifier(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: JwtAccessPayload) {
     return this.resourcesService.findOneIdentifier(id, user);
   }
 }

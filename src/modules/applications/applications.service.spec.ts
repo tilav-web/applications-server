@@ -475,7 +475,7 @@ describe('ApplicationsService', () => {
       applicationRepo.createQueryBuilder
         .mockReturnValueOnce(qb)
         .mockReturnValueOnce(createMockQb({ getRawMany: jest.fn().mockResolvedValue([]) }));
-      applicationRepo.find.mockResolvedValue([{ id: UUID_1 }, { id: UUID_2 }]);
+      applicationRepo.find.mockResolvedValue([{ id: UUID_1 }]);
       relationsService.attachRelationsSummaries.mockImplementation((items: Application[]) => {
         items[0].relations_summary = {
           total: 2,

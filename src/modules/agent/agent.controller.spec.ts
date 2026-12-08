@@ -77,16 +77,18 @@ describe('AgentController & Agent Resource DTO validation', () => {
     const guards = Reflect.getMetadata(GUARDS_METADATA, AgentController);
     expect(guards).toEqual([AgentReadGuard, RolesGuard]);
 
-    const auditRoles = Reflect.getMetadata(
-      ROLES_KEY,
-      AgentController.prototype.getAuditSummary,
-    );
+    const getAuditSummaryHandler = Object.getOwnPropertyDescriptor(
+      AgentController.prototype,
+      'getAuditSummary',
+    )?.value as object;
+    const auditRoles = Reflect.getMetadata(ROLES_KEY, getAuditSummaryHandler);
     expect(auditRoles).toEqual([Role.SUPER_ADMIN]);
 
-    const appsRoles = Reflect.getMetadata(
-      ROLES_KEY,
-      AgentController.prototype.findAllApplications,
-    );
+    const findAllAppsHandler = Object.getOwnPropertyDescriptor(
+      AgentController.prototype,
+      'findAllApplications',
+    )?.value as object;
+    const appsRoles = Reflect.getMetadata(ROLES_KEY, findAllAppsHandler);
     expect(appsRoles).toBeUndefined();
   });
 

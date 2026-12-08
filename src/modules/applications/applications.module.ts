@@ -7,6 +7,8 @@ import { Application } from './application.entity';
 import { ApplicationStatusHistory } from './application-status-history.entity';
 import { ApplicationsController } from './applications.controller';
 import { ApplicationsService } from './applications.service';
+import { ApplicationsBulkService } from './applications-bulk.service';
+import { ApplicationsChainService } from './applications-chain.service';
 import { ApplicationsRealtimeService } from './applications-realtime.service';
 import { ApplicationsRelationsService } from './applications-relations.service';
 import { ApplicationsResolverService } from './applications-resolver.service';
@@ -127,6 +129,8 @@ import { WorkplacesModule } from './workplaces/workplaces.module';
   ],
   providers: [
     ApplicationsService,
+    ApplicationsChainService,
+    ApplicationsBulkService,
     ApplicationsRealtimeService,
     ApplicationsResolverService,
     ApplicationsRelationsService,
@@ -139,6 +143,8 @@ import { WorkplacesModule } from './workplaces/workplaces.module';
   ],
   exports: [
     ApplicationsService,
+    ApplicationsChainService,
+    ApplicationsBulkService,
     ApplicationsRealtimeService,
     ApplicationsResolverService,
     ApplicationsRelationsService,

@@ -20,7 +20,11 @@ import { EntityApplicationLink } from './entities/entity-application-link.entity
 import { PhoneEntity } from './entities/phone.entity';
 import { IntelligenceController } from './intelligence.controller';
 import { IntelligenceService } from './intelligence.service';
+import { IntelligenceBindingService } from './intelligence-binding.service';
+import { IntelligenceDossierService } from './intelligence-dossier.service';
 import { IntelligenceExportService } from './intelligence-export.service';
+import { IntelligenceGraphService } from './intelligence-graph.service';
+import { IntelligenceSearchService } from './intelligence-search.service';
 import { IntelligenceSyncService } from './intelligence-sync.service';
 
 @Global()
@@ -47,7 +51,23 @@ import { IntelligenceSyncService } from './intelligence-sync.service';
     FinancialFlowModule,
   ],
   controllers: [IntelligenceController],
-  providers: [IntelligenceSyncService, IntelligenceService, IntelligenceExportService],
-  exports: [IntelligenceSyncService, IntelligenceService, IntelligenceExportService],
+  providers: [
+    IntelligenceSyncService,
+    IntelligenceSearchService,
+    IntelligenceDossierService,
+    IntelligenceBindingService,
+    IntelligenceGraphService,
+    IntelligenceService,
+    IntelligenceExportService,
+  ],
+  exports: [
+    IntelligenceSyncService,
+    IntelligenceSearchService,
+    IntelligenceDossierService,
+    IntelligenceBindingService,
+    IntelligenceGraphService,
+    IntelligenceService,
+    IntelligenceExportService,
+  ],
 })
 export class IntelligenceModule {}

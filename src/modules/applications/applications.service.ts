@@ -18,6 +18,7 @@ import type { JwtAccessPayload } from '../../common/types/jwt-payload.interface'
 import {
   assertDistrictAccess,
   getAllowedDistrictIds,
+  isDistrictScopedRole,
 } from '../../common/utils/district-scope.util';
 import {
   buildDualScriptLikeParam,
@@ -30,14 +31,10 @@ import { NotificationsService } from '../notifications/notifications.service';
 import { SlaQueueService } from '../notifications/sla-queue.service';
 import { User } from '../users/user.entity';
 import { Application } from './application.entity';
-import {
-  assertNoChainCycle,
-  computeNextRepeatSequence,
-  resolveRootApplicationId,
-} from './application-chain.util';
 import { ApplicationStatusHistory } from './application-status-history.entity';
+import { ApplicationsBulkService } from './applications-bulk.service';
+import { ApplicationsChainService } from './applications-chain.service';
 import {
-  ALLOWED_ROW_COLORS,
   type ApplicationRowColor,
   ApplicationsRealtimeService,
 } from './applications-realtime.service';
@@ -99,7 +96,30 @@ export class ApplicationsService {
     @Optional()
     @InjectRepository(ApplicationRowColorItem)
     private readonly rowColorRepo?: Repository<ApplicationRowColorItem>,
+    @Optional()
+    private readonly injectedChainService?: ApplicationsChainService,
+    @Optional()
+    private readonly injectedBulkService?: ApplicationsBulkService,
   ) {}
+
+  private get chainService(): ApplicationsChainService {
+    if (this.injectedChainService) return this.injectedChainService;
+    return new ApplicationsChainService(this.applicationRepo, this.userRepo);
+  }
+
+  private get bulkService(): ApplicationsBulkService {
+    if (this.injectedBulkService) return this.injectedBulkService;
+    return new ApplicationsBulkService(
+      this.applicationRepo,
+      this.userRepo,
+      this.intelligenceSync,
+      this.slaQueueService,
+      this.relationsService,
+      this.realtimeService,
+      this.chainService,
+      this.rowColorRepo,
+    );
+  }
 
   private async resolveApplicationChain(
     txAppRepo: Repository<Application>,
@@ -107,112 +127,18 @@ export class ApplicationsService {
     parentApplicationId: string | null | undefined,
     currentId?: string,
     allowedDistrictIds: string[] | null = null,
-  ): Promise<{
-    repeat_type: ApplicationRepeatType;
-    parent_application_id: string | null;
-    root_application_id: string | null;
-    repeat_sequence: number;
-  }> {
-    const effectiveRepeatType = repeatType || ApplicationRepeatType.PRIMARY;
-    if (effectiveRepeatType === ApplicationRepeatType.PRIMARY) {
-      return {
-        repeat_type: ApplicationRepeatType.PRIMARY,
-        parent_application_id: null,
-        root_application_id: null,
-        repeat_sequence: 1,
-      };
-    }
-
-    if (!parentApplicationId) {
-      return {
-        repeat_type: effectiveRepeatType,
-        parent_application_id: null,
-        root_application_id: null,
-        repeat_sequence: 2,
-      };
-    }
-
-    const parent = await txAppRepo.findOne({
-      where: { id: parentApplicationId, is_deleted: false },
-      select: {
-        id: true,
-        district_id: true,
-        parent_application_id: true,
-        root_application_id: true,
-        repeat_sequence: true,
-      },
-    });
-    if (!parent) {
-      throw new NotFoundException("Bog'lanayotgan avvalgi ariza topilmadi");
-    }
-    if (allowedDistrictIds !== null) {
-      assertDistrictAccess(
-        allowedDistrictIds,
-        parent.district_id,
-        "Siz faqat o'zingizga biriktirilgan tuman(lar) arizalarini zanjir sifatida bog'lay olasiz",
-      );
-    }
-
-    // Sikl himoyasi: ota zanjir bo'ylab yuqoriga yurib joriy ID uchramasligini tekshiramiz
-    const ancestorIds = new Set<string>();
-    let cursor: string | null | undefined = parent.parent_application_id;
-    let hops = 0;
-    while (cursor && hops < 30) {
-      ancestorIds.add(cursor);
-      const anc = await txAppRepo.findOne({
-        where: { id: cursor },
-        select: { id: true, parent_application_id: true },
-      });
-      cursor = anc?.parent_application_id || null;
-      hops++;
-    }
-    assertNoChainCycle(currentId, parent.id, ancestorIds);
-
-    const rootId = resolveRootApplicationId(parent);
-    const maxSeqQb = txAppRepo
-      .createQueryBuilder('a')
-      .select('COALESCE(MAX(a.repeat_sequence), 1)', 'maxSeq')
-      .where('a.is_deleted = false')
-      .andWhere('(a.id = :rootId OR a.root_application_id = :rootId)', { rootId });
-    if (currentId) {
-      maxSeqQb.andWhere('a.id != :currentId', { currentId });
-    }
-    const maxSeqRaw = await maxSeqQb.getRawOne<{ maxSeq?: string | number }>();
-    const nextSeq = computeNextRepeatSequence(Number(maxSeqRaw?.maxSeq || 1));
-
-    return {
-      repeat_type: effectiveRepeatType,
-      parent_application_id: parent.id,
-      root_application_id: rootId,
-      repeat_sequence: nextSeq,
-    };
+  ) {
+    return this.chainService.resolveApplicationChain(
+      txAppRepo,
+      repeatType,
+      parentApplicationId,
+      currentId,
+      allowedDistrictIds,
+    );
   }
 
   private async attachChainCounts(items: Application[]): Promise<void> {
-    if (items.length === 0) return;
-    const rootIds = Array.from(new Set(items.map((item) => item.root_application_id || item.id)));
-    if (rootIds.length === 0) return;
-
-    const rows = await this.applicationRepo
-      .createQueryBuilder('a')
-      .select('COALESCE(a.root_application_id, a.id)', 'rootId')
-      .addSelect('COUNT(a.id)::int', 'cnt')
-      .where('a.is_deleted = false')
-      .andWhere('(a.id IN (:...rootIds) OR a.root_application_id IN (:...rootIds))', {
-        rootIds,
-      })
-      .groupBy('COALESCE(a.root_application_id, a.id)')
-      .getRawMany<{ rootId: string; cnt: string | number }>();
-
-    const countMap = new Map<string, number>();
-    for (const r of rows) {
-      countMap.set(r.rootId, Number(r.cnt || 1));
-    }
-
-    for (const item of items) {
-      const rootKey = item.root_application_id || item.id;
-      item.chain_count = countMap.get(rootKey) ?? 1;
-    }
+    return this.chainService.attachChainCounts(items);
   }
 
   private async saveApplicationDamages(
@@ -329,7 +255,7 @@ export class ApplicationsService {
     }
 
     const application = await this.findOne(applicationId, currentUser);
-    if (currentUser && currentUser.role === Role.DISTRICT_OFFICER) {
+    if (currentUser && isDistrictScopedRole(currentUser.role)) {
       const assignedDistrictIds = await getAllowedDistrictIds(this.userRepo, currentUser);
       assertDistrictAccess(
         assignedDistrictIds,
@@ -390,7 +316,7 @@ export class ApplicationsService {
         relations: { assigned_districts: true },
       });
       creatorUserId = user?.id || null;
-      if (currentUser.role === Role.DISTRICT_OFFICER) {
+      if (isDistrictScopedRole(currentUser.role)) {
         assignedDistrictIds = user?.assigned_districts?.map((d) => d.id) || [];
         if (dto.district_id) {
           assertDistrictAccess(
@@ -541,111 +467,63 @@ export class ApplicationsService {
     return this.findOne(savedId, currentUser);
   }
 
-  async findAll(
-    pageOrParams:
-      | number
-      | {
-          page?: number;
-          limit?: number;
-          search?: string;
-          status?: string;
-          status_id?: string;
-          district_id?: string;
-          crime_id?: string;
-          crime_method_id?: string;
-          application_number?: string;
-          citizen_name?: string;
-          card_number?: string;
-          phone_number?: string;
-          description?: string;
-          date?: string;
-          date_from?: string;
-          date_to?: string;
-          min_amount?: string | number;
-          max_amount?: string | number;
-          relations_filter?: string;
-          sla_filter?: string;
-          repeat_type?: string;
-          awareness_status_id?: string;
-          external_system_id?: string;
-          external_system_status?: string;
-          missing_external_system_id?: string;
-          row_color?: string;
-          has_criminal_case?: string;
-          informed?: string;
-        } = 1,
-    limitParam = 10,
-    searchParam?: string,
-    statusParam?: string,
+  private async buildApplicationFilterQuery(
+    params: {
+      search?: string;
+      status?: string;
+      status_id?: string;
+      district_id?: string;
+      crime_id?: string;
+      crime_method_id?: string;
+      application_number?: string;
+      citizen_name?: string;
+      card_number?: string;
+      phone_number?: string;
+      description?: string;
+      date?: string;
+      date_from?: string;
+      date_to?: string;
+      min_amount?: string | number;
+      max_amount?: string | number;
+      sla_filter?: string;
+      repeat_type?: string;
+      awareness_status_id?: string;
+      external_system_id?: string;
+      external_system_status?: string;
+      missing_external_system_id?: string;
+      row_color?: string;
+      has_criminal_case?: string;
+      informed?: string;
+    },
     currentUser?: JwtAccessPayload,
-  ): Promise<PaginatedResult<Application>> {
-    let page = 1;
-    let limit = 10;
-    let search: string | undefined;
-    let status: string | undefined;
-    let status_id: string | undefined;
-    let district_id: string | undefined;
-    let crime_id: string | undefined;
-    let crime_method_id: string | undefined;
-    let application_number: string | undefined;
-    let citizen_name: string | undefined;
-    let card_number: string | undefined;
-    let phone_number: string | undefined;
-    let description: string | undefined;
-    let date: string | undefined;
-    let date_from: string | undefined;
-    let date_to: string | undefined;
-    let min_amount: string | number | undefined;
-    let max_amount: string | number | undefined;
-    let relations_filter: string | undefined;
-    let sla_filter: string | undefined;
-    let repeat_type: string | undefined;
-    let awareness_status_id: string | undefined;
-    let external_system_id: string | undefined;
-    let external_system_status: string | undefined;
-    let missing_external_system_id: string | undefined;
-    let row_color: string | undefined;
-    let has_criminal_case: string | undefined;
-    let informed: string | undefined;
-
-    if (typeof pageOrParams === 'object') {
-      page = Number(pageOrParams.page) || 1;
-      limit = Number(pageOrParams.limit) || 10;
-      search = pageOrParams.search;
-      status = pageOrParams.status;
-      status_id = pageOrParams.status_id;
-      district_id = pageOrParams.district_id;
-      crime_id = pageOrParams.crime_id;
-      crime_method_id = pageOrParams.crime_method_id;
-      application_number = pageOrParams.application_number;
-      citizen_name = pageOrParams.citizen_name;
-      card_number = pageOrParams.card_number;
-      phone_number = pageOrParams.phone_number;
-      description = pageOrParams.description;
-      date = pageOrParams.date;
-      date_from = pageOrParams.date_from;
-      date_to = pageOrParams.date_to;
-      min_amount = pageOrParams.min_amount;
-      max_amount = pageOrParams.max_amount;
-      relations_filter = pageOrParams.relations_filter;
-      sla_filter = pageOrParams.sla_filter;
-      repeat_type = pageOrParams.repeat_type;
-      awareness_status_id = pageOrParams.awareness_status_id;
-      external_system_id = pageOrParams.external_system_id;
-      external_system_status = pageOrParams.external_system_status;
-      missing_external_system_id = pageOrParams.missing_external_system_id;
-      row_color = pageOrParams.row_color;
-      has_criminal_case = pageOrParams.has_criminal_case;
-      informed = pageOrParams.informed;
-    } else {
-      page = Number(pageOrParams) || 1;
-      limit = Number(limitParam) || 10;
-      search = searchParam;
-      status = statusParam;
-    }
-
-    page = Math.max(1, page);
-    limit = Math.max(1, limit);
+  ) {
+    const {
+      search,
+      status,
+      status_id,
+      district_id,
+      crime_id,
+      crime_method_id,
+      application_number,
+      citizen_name,
+      card_number,
+      phone_number,
+      description,
+      date,
+      date_from,
+      date_to,
+      min_amount,
+      max_amount,
+      sla_filter,
+      repeat_type,
+      awareness_status_id,
+      external_system_id,
+      external_system_status,
+      missing_external_system_id,
+      row_color,
+      has_criminal_case,
+      informed,
+    } = params;
 
     const qb = this.applicationRepo
       .createQueryBuilder('app')
@@ -955,6 +833,145 @@ export class ApplicationsService {
     }
 
     qb.orderBy('app.created_at', 'DESC');
+    return { qb, allowedDistrictIds };
+  }
+
+  async findAll(
+    pageOrParams:
+      | number
+      | {
+          page?: number;
+          limit?: number;
+          search?: string;
+          status?: string;
+          status_id?: string;
+          district_id?: string;
+          crime_id?: string;
+          crime_method_id?: string;
+          application_number?: string;
+          citizen_name?: string;
+          card_number?: string;
+          phone_number?: string;
+          description?: string;
+          date?: string;
+          date_from?: string;
+          date_to?: string;
+          min_amount?: string | number;
+          max_amount?: string | number;
+          relations_filter?: string;
+          sla_filter?: string;
+          repeat_type?: string;
+          awareness_status_id?: string;
+          external_system_id?: string;
+          external_system_status?: string;
+          missing_external_system_id?: string;
+          row_color?: string;
+          has_criminal_case?: string;
+          informed?: string;
+        } = 1,
+    limitParam = 10,
+    searchParam?: string,
+    statusParam?: string,
+    currentUser?: JwtAccessPayload,
+  ): Promise<PaginatedResult<Application>> {
+    let page = 1;
+    let limit = 10;
+    let search: string | undefined;
+    let status: string | undefined;
+    let status_id: string | undefined;
+    let district_id: string | undefined;
+    let crime_id: string | undefined;
+    let crime_method_id: string | undefined;
+    let application_number: string | undefined;
+    let citizen_name: string | undefined;
+    let card_number: string | undefined;
+    let phone_number: string | undefined;
+    let description: string | undefined;
+    let date: string | undefined;
+    let date_from: string | undefined;
+    let date_to: string | undefined;
+    let min_amount: string | number | undefined;
+    let max_amount: string | number | undefined;
+    let relations_filter: string | undefined;
+    let sla_filter: string | undefined;
+    let repeat_type: string | undefined;
+    let awareness_status_id: string | undefined;
+    let external_system_id: string | undefined;
+    let external_system_status: string | undefined;
+    let missing_external_system_id: string | undefined;
+    let row_color: string | undefined;
+    let has_criminal_case: string | undefined;
+    let informed: string | undefined;
+
+    if (typeof pageOrParams === 'object') {
+      page = Number(pageOrParams.page) || 1;
+      limit = Number(pageOrParams.limit) || 10;
+      search = pageOrParams.search;
+      status = pageOrParams.status;
+      status_id = pageOrParams.status_id;
+      district_id = pageOrParams.district_id;
+      crime_id = pageOrParams.crime_id;
+      crime_method_id = pageOrParams.crime_method_id;
+      application_number = pageOrParams.application_number;
+      citizen_name = pageOrParams.citizen_name;
+      card_number = pageOrParams.card_number;
+      phone_number = pageOrParams.phone_number;
+      description = pageOrParams.description;
+      date = pageOrParams.date;
+      date_from = pageOrParams.date_from;
+      date_to = pageOrParams.date_to;
+      min_amount = pageOrParams.min_amount;
+      max_amount = pageOrParams.max_amount;
+      relations_filter = pageOrParams.relations_filter;
+      sla_filter = pageOrParams.sla_filter;
+      repeat_type = pageOrParams.repeat_type;
+      awareness_status_id = pageOrParams.awareness_status_id;
+      external_system_id = pageOrParams.external_system_id;
+      external_system_status = pageOrParams.external_system_status;
+      missing_external_system_id = pageOrParams.missing_external_system_id;
+      row_color = pageOrParams.row_color;
+      has_criminal_case = pageOrParams.has_criminal_case;
+      informed = pageOrParams.informed;
+    } else {
+      page = Number(pageOrParams) || 1;
+      limit = Number(limitParam) || 10;
+      search = searchParam;
+      status = statusParam;
+    }
+
+    page = Math.max(1, page);
+    limit = Math.max(1, limit);
+
+    const { qb, allowedDistrictIds } = await this.buildApplicationFilterQuery(
+      {
+        search,
+        status,
+        status_id,
+        district_id,
+        crime_id,
+        crime_method_id,
+        application_number,
+        citizen_name,
+        card_number,
+        phone_number,
+        description,
+        date,
+        date_from,
+        date_to,
+        min_amount,
+        max_amount,
+        sla_filter,
+        repeat_type,
+        awareness_status_id,
+        external_system_id,
+        external_system_status,
+        missing_external_system_id,
+        row_color,
+        has_criminal_case,
+        informed,
+      },
+      currentUser,
+    );
 
     const relations = {
       application_status: true,
@@ -1008,9 +1025,11 @@ export class ApplicationsService {
       relations_filter === 'fraud_clue' ||
       relations_filter === 'cross_role'
     ) {
-      const matchedApps = await qb.select('app.id').getMany();
-      const allIds = matchedApps.map((a) => a.id);
-      if (allIds.length === 0) {
+      // To'liq 15-relation gidratsiyasisiz faqat yengil ustunlarni olib bog'lanishlarni hisoblaymiz
+      const lightweightApps = await qb
+        .select(['app.id', 'app.created_at', 'app.citizen_id', 'app.card_id', 'app.transfer_id'])
+        .getMany();
+      if (lightweightApps.length === 0) {
         return {
           items: [],
           meta: {
@@ -1024,37 +1043,48 @@ export class ApplicationsService {
         };
       }
 
-      const allItems = await this.applicationRepo.find({
-        where: { id: In(allIds) },
-        relations,
-      });
-      const allOrderMap = new Map(allIds.map((id, idx) => [id, idx]));
-      allItems.sort((a, b) => (allOrderMap.get(a.id) ?? 0) - (allOrderMap.get(b.id) ?? 0));
-      await this.relationsService.attachRelationsSummaries(allItems, allowedDistrictIds);
-      await this.attachChainCounts(allItems);
+      const BATCH = 500;
+      const filteredSummaryById = new Map<string, Application['relations_summary']>();
+      const filteredIds: string[] = [];
+      for (let i = 0; i < lightweightApps.length; i += BATCH) {
+        const batch = lightweightApps.slice(i, i + BATCH);
+        await this.relationsService.attachRelationsSummaries(batch, allowedDistrictIds);
+        for (const item of batch) {
+          const rs = item.relations_summary;
+          if (!rs) continue;
+          const matches =
+            (relations_filter === 'with_relations' &&
+              (rs.total > 0 || (rs.detected_crimes_count || 0) > 0)) ||
+            (relations_filter === 'fraud_card' && (rs.cards > 0 || rs.has_fraud_card_link)) ||
+            (relations_filter === 'fraud_clue' && (rs.suspects || 0) > 0) ||
+            (relations_filter === 'cross_role' && Boolean(rs.has_cross_role_collision));
+          if (matches) {
+            filteredIds.push(item.id);
+            filteredSummaryById.set(item.id, rs);
+          }
+        }
+      }
 
-      const filtered = allItems.filter((item) => {
-        const rs = item.relations_summary;
-        if (!rs) return false;
-        if (relations_filter === 'with_relations') {
-          return rs.total > 0 || (rs.detected_crimes_count || 0) > 0;
-        }
-        if (relations_filter === 'fraud_card') {
-          return rs.cards > 0 || rs.has_fraud_card_link;
-        }
-        if (relations_filter === 'fraud_clue') {
-          return (rs.suspects || 0) > 0;
-        }
-        if (relations_filter === 'cross_role') {
-          return Boolean(rs.has_cross_role_collision);
-        }
-        return true;
-      });
-
-      const total = filtered.length;
+      const total = filteredIds.length;
       const skip = (page - 1) * limit;
-      const paginatedItems = filtered.slice(skip, skip + limit);
-      sanitizeListItems(paginatedItems);
+      const pageIds = filteredIds.slice(skip, skip + limit);
+      let paginatedItems: Application[] = [];
+      if (pageIds.length > 0) {
+        paginatedItems = await this.applicationRepo.find({
+          where: { id: In(pageIds) },
+          relations,
+        });
+        const pageOrderMap = new Map(pageIds.map((id, idx) => [id, idx]));
+        paginatedItems.sort(
+          (a, b) => (pageOrderMap.get(a.id) ?? 0) - (pageOrderMap.get(b.id) ?? 0),
+        );
+        for (const item of paginatedItems) {
+          item.relations_summary = filteredSummaryById.get(item.id);
+        }
+        await this.attachChainCounts(paginatedItems);
+        sanitizeListItems(paginatedItems);
+      }
+
       const totalPages = Math.ceil(total / limit) || 1;
 
       return {
@@ -1446,8 +1476,8 @@ export class ApplicationsService {
       throw new NotFoundException(`Ariza (ID: ${id}) topilmadi`);
     }
 
-    // IDOR himoyasi: Tuman xodimi faqat o'ziga biriktirilgan tuman(lar) arizasini ko'ra oladi
-    if (currentUser && currentUser.role === Role.DISTRICT_OFFICER) {
+    // IDOR himoyasi: Tuman darajasidagi xodim faqat o'ziga biriktirilgan tuman(lar) arizasini ko'ra oladi
+    if (currentUser && isDistrictScopedRole(currentUser.role)) {
       const assignedDistrictIds = await getAllowedDistrictIds(this.userRepo, currentUser);
       assertDistrictAccess(
         assignedDistrictIds,
@@ -1495,63 +1525,7 @@ export class ApplicationsService {
    */
   async getApplicationChain(id: string, currentUser?: JwtAccessPayload) {
     const current = await this.findOne(id, currentUser);
-    const rootId = current.root_application_id || current.id;
-
-    let assignedDistrictIds: string[] | null = null;
-    if (currentUser && currentUser.role === Role.DISTRICT_OFFICER) {
-      assignedDistrictIds = await getAllowedDistrictIds(this.userRepo, currentUser);
-    }
-
-    const qb = this.applicationRepo
-      .createQueryBuilder('app')
-      .leftJoinAndSelect('app.application_status', 'application_status')
-      .leftJoinAndSelect('app.district', 'district')
-      .leftJoinAndSelect('app.source', 'source')
-      .leftJoinAndSelect('app.citizen', 'citizen')
-      .leftJoinAndSelect('app.transfer', 'transfer')
-      .where('app.is_deleted = false')
-      .andWhere('(app.id = :rootId OR app.root_application_id = :rootId)', { rootId })
-      .orderBy('app.repeat_sequence', 'ASC')
-      .addOrderBy('app.date', 'ASC', 'NULLS LAST')
-      .addOrderBy('app.created_at', 'ASC');
-
-    if (assignedDistrictIds !== null) {
-      if (assignedDistrictIds.length > 0) {
-        qb.andWhere('app.district_id IN (:...userDistricts)', {
-          userDistricts: assignedDistrictIds,
-        });
-      } else {
-        qb.andWhere('app.id = :currentId', { currentId: current.id });
-      }
-    }
-
-    const chainApps = await qb.getMany();
-
-    return {
-      root_application_id: rootId,
-      current_application_id: current.id,
-      total: chainApps.length,
-      items: chainApps.map((a) => ({
-        id: a.id,
-        application_number: a.application_number,
-        date: a.date || a.created_at,
-        repeat_type: a.repeat_type,
-        repeat_sequence: a.repeat_sequence,
-        repeat_reason: a.repeat_reason,
-        is_review_terminated: a.is_review_terminated,
-        termination_note: a.termination_note,
-        parent_application_id: a.parent_application_id,
-        status: a.status,
-        status_name: a.application_status?.name || a.status || 'Yangi',
-        status_color: a.application_status?.color || 'blue',
-        district_name: a.district?.name || null,
-        source_name: a.source?.name || null,
-        decision_date: a.decision_date,
-        citizen_name: a.citizen?.full_name?.trim() || null,
-        transfer_amount: a.transfer?.amount ? Number(a.transfer.amount) : 0,
-        transfer_currency: a.transfer?.currency || 'UZS',
-      })),
-    };
+    return this.chainService.getApplicationChainForCurrent(current, currentUser);
   }
 
   /**
@@ -1559,7 +1533,7 @@ export class ApplicationsService {
    */
   async findByCitizen(citizenId: string, excludeId?: string, currentUser?: JwtAccessPayload) {
     let assignedDistrictIds: string[] | null = null;
-    if (currentUser && currentUser.role === Role.DISTRICT_OFFICER) {
+    if (currentUser && isDistrictScopedRole(currentUser.role)) {
       assignedDistrictIds = await getAllowedDistrictIds(this.userRepo, currentUser);
       if (assignedDistrictIds && assignedDistrictIds.length === 0) {
         return [];
@@ -1728,7 +1702,7 @@ export class ApplicationsService {
           "Rahbar (Boss) hisobi faqat ma'lumotlarni ko'rish (read-only) rejimida ishlaydi",
         );
       }
-      if (currentUser.role === Role.DISTRICT_OFFICER) {
+      if (isDistrictScopedRole(currentUser.role)) {
         officerDistrictIds = await getAllowedDistrictIds(this.userRepo, currentUser);
         assertDistrictAccess(
           officerDistrictIds,
@@ -2076,42 +2050,7 @@ export class ApplicationsService {
   }
 
   private async detachDeletedApplicationFromChain(deletedApp: Application): Promise<void> {
-    if (typeof this.applicationRepo.find !== 'function') return;
-    const deletedId = deletedApp.id;
-
-    if (deletedApp.parent_application_id) {
-      // O'rta bo'g'in o'chirilsa: bevosita bolalarini yuqoridagi otaga ulaymiz
-      await this.applicationRepo.update(
-        { parent_application_id: deletedId, is_deleted: false },
-        { parent_application_id: deletedApp.parent_application_id },
-      );
-      return;
-    }
-
-    // Ildiz (root) ariza o'chirilsa: eng birinchi faol avlodni yangi ildiz sifatida ko'taramiz
-    const descendants = await this.applicationRepo.find({
-      where: [
-        { root_application_id: deletedId, is_deleted: false },
-        { parent_application_id: deletedId, is_deleted: false },
-      ],
-      order: { repeat_sequence: 'ASC', created_at: 'ASC' },
-      select: { id: true, parent_application_id: true, repeat_sequence: true },
-    });
-    if (descendants.length === 0) return;
-
-    const newRoot = descendants[0];
-    await this.applicationRepo.update(newRoot.id, {
-      parent_application_id: null,
-      root_application_id: null,
-      repeat_sequence: 1,
-    });
-
-    for (const desc of descendants.slice(1)) {
-      await this.applicationRepo.update(desc.id, {
-        root_application_id: newRoot.id,
-        ...(desc.parent_application_id === deletedId ? { parent_application_id: newRoot.id } : {}),
-      });
-    }
+    return this.chainService.detachDeletedApplicationFromChain(deletedApp);
   }
 
   async remove(
@@ -2160,41 +2099,10 @@ export class ApplicationsService {
   }
 
   async getRealtimeDistrictScope(currentUser?: JwtAccessPayload): Promise<string[] | null> {
-    if (currentUser && currentUser.role === Role.DISTRICT_OFFICER) {
+    if (currentUser && isDistrictScopedRole(currentUser.role)) {
       return getAllowedDistrictIds(this.userRepo, currentUser);
     }
     return null;
-  }
-
-  private async normalizeRowColor(raw?: string | null): Promise<ApplicationRowColor | null> {
-    if (raw === null || raw === undefined) return null;
-    const trimmed = String(raw).trim().toLowerCase();
-    if (!trimmed) return null;
-
-    if (this.rowColorRepo) {
-      const found = await this.rowColorRepo.findOne({
-        where: { code: ILike(escapeLikePattern(trimmed)), is_active: true },
-      });
-      if (found) return found.code;
-      throw new BadRequestException(`Noto'g'ri yoki nofaol rang kodi: ${trimmed}`);
-    }
-
-    if (!(ALLOWED_ROW_COLORS as readonly string[]).includes(trimmed)) {
-      throw new BadRequestException(
-        `Noto'g'ri rang qiymati. Ruxsat etilgan ranglar: ${ALLOWED_ROW_COLORS.join(', ')}`,
-      );
-    }
-    return trimmed;
-  }
-
-  private async resolveActorDisplayName(currentUser?: JwtAccessPayload): Promise<string | null> {
-    if (!currentUser) return null;
-    const user = await this.userRepo.findOne({
-      where: { auth_id: currentUser.sub },
-      select: { id: true, first_name: true, last_name: true },
-    });
-    const full = [user?.last_name, user?.first_name].filter(Boolean).join(' ').trim();
-    return full || currentUser.username || null;
   }
 
   async updateRowColor(
@@ -2207,158 +2115,18 @@ export class ApplicationsService {
     row_color_by: string | null;
     row_color_updated_at: string | null;
   }> {
-    if (currentUser?.role === Role.BOSS) {
-      throw new ForbiddenException(
-        "Rahbar (Boss) hisobi faqat ma'lumotlarni ko'rish (read-only) rejimida ishlaydi",
-      );
-    }
-
-    const color = await this.normalizeRowColor(rawColor);
-
-    const app = await this.applicationRepo.findOne({
-      where: { id, is_deleted: false },
-      select: { id: true, district_id: true },
-    });
-    if (!app) {
-      throw new NotFoundException(`Ariza (ID: ${id}) topilmadi`);
-    }
-
-    if (currentUser && currentUser.role === Role.DISTRICT_OFFICER) {
-      const allowedDistrictIds = await getAllowedDistrictIds(this.userRepo, currentUser);
-      assertDistrictAccess(
-        allowedDistrictIds,
-        app.district_id,
-        "Siz faqat o'zingizga biriktirilgan tuman(lar) arizalarini belgilashingiz mumkin",
-      );
-    }
-
-    const actorName = await this.resolveActorDisplayName(currentUser);
-    const now = color ? new Date() : null;
-    const actorBy = color ? actorName : null;
-
-    await this.applicationRepo.update(id, {
-      row_color: color,
-      row_color_by: actorBy,
-      row_color_updated_at: now,
-    });
-
-    const updatedAtIso = now ? now.toISOString() : null;
-    this.realtimeService.broadcastRowColorUpdate({
-      type: 'row_color_updated',
-      items: [
-        {
-          id: app.id,
-          district_id: app.district_id ?? null,
-          row_color: color,
-          row_color_by: actorBy,
-          row_color_updated_at: updatedAtIso,
-        },
-      ],
-      actor_auth_id: currentUser?.sub ?? null,
-      actor_name: actorName,
-    });
-
-    return {
-      id: app.id,
-      row_color: color,
-      row_color_by: actorBy,
-      row_color_updated_at: updatedAtIso,
-    };
-  }
-
-  private async resolveBulkTargetApps(
-    input: string[] | BulkApplicationSelectionDto,
-    currentUser?: JwtAccessPayload,
-  ): Promise<Array<{ id: string; district_id: string | null }>> {
-    const payload: BulkApplicationSelectionDto = Array.isArray(input)
-      ? { mode: 'ids', ids: input }
-      : input;
-    const mode = payload.mode || 'ids';
-
-    if (mode === 'filter') {
-      const filters = payload.filters || {};
-      const result = await this.findAll(
-        {
-          ...(filters as Record<string, string | number | undefined>),
-          page: 1,
-          limit: 50000,
-        },
-        50000,
-        undefined,
-        undefined,
-        currentUser,
-      );
-      const excludedSet = new Set(
-        (payload.excluded_ids || []).filter((id) => typeof id === 'string' && isUUID(id)),
-      );
-      return result.items
-        .filter((a) => !excludedSet.has(a.id))
-        .map((a) => ({ id: a.id, district_id: a.district_id ?? null }));
-    }
-
-    const uniqueIds = Array.from(new Set((payload.ids || []).filter((id) => isUUID(id))));
-    if (uniqueIds.length === 0) {
-      throw new BadRequestException('Kamida bitta ariza tanlanishi shart');
-    }
-
-    const apps = await this.applicationRepo.find({
-      where: { id: In(uniqueIds), is_deleted: false },
-      select: { id: true, district_id: true },
-    });
-
-    if (currentUser && currentUser.role === Role.DISTRICT_OFFICER) {
-      const allowedDistrictIds = (await getAllowedDistrictIds(this.userRepo, currentUser)) ?? [];
-      const scoped = apps.filter(
-        (a) => a.district_id !== null && allowedDistrictIds.includes(a.district_id),
-      );
-      if (scoped.length === 0) {
-        throw new ForbiddenException(
-          "Siz faqat o'zingizga biriktirilgan tuman(lar) arizalarini boshqarishingiz mumkin",
-        );
-      }
-      return scoped;
-    }
-
-    return apps;
+    return this.bulkService.updateRowColor(id, rawColor, currentUser);
   }
 
   async bulkRemove(
     input: string[] | BulkApplicationSelectionDto,
     currentUser?: JwtAccessPayload,
   ): Promise<{ success: boolean; affected: number }> {
-    if (currentUser?.role === Role.BOSS) {
-      throw new ForbiddenException(
-        "Rahbar (Boss) hisobi faqat ma'lumotlarni ko'rish (read-only) rejimida ishlaydi",
-      );
-    }
-
-    const targetApps = await this.resolveBulkTargetApps(input, currentUser);
-    if (targetApps.length === 0) {
-      return { success: true, affected: 0 };
-    }
-
-    const actor = currentUser
-      ? await this.userRepo.findOne({ where: { auth_id: currentUser.sub } })
-      : null;
-
-    const now = new Date();
-    const targetIds = targetApps.map((a) => a.id);
-    const CHUNK = 1000;
-    for (let i = 0; i < targetIds.length; i += CHUNK) {
-      const chunk = targetIds.slice(i, i + CHUNK);
-      await this.applicationRepo
-        .createQueryBuilder()
-        .update(Application)
-        .set({
-          is_deleted: true,
-          deleted_at: now,
-          deleted_by_id: actor?.id || null,
-        })
-        .where('id IN (:...chunk)', { chunk })
-        .execute();
-    }
-
-    return { success: true, affected: targetIds.length };
+    return this.bulkService.bulkRemove(
+      input,
+      (params, user) => this.buildApplicationFilterQuery(params, user),
+      currentUser,
+    );
   }
 
   async bulkUpdateRowColor(
@@ -2374,62 +2142,12 @@ export class ApplicationsService {
       row_color_updated_at: string | null;
     }>;
   }> {
-    if (currentUser?.role === Role.BOSS) {
-      throw new ForbiddenException(
-        "Rahbar (Boss) hisobi faqat ma'lumotlarni ko'rish (read-only) rejimida ishlaydi",
-      );
-    }
-
-    const color = await this.normalizeRowColor(rawColor);
-    const targetApps = await this.resolveBulkTargetApps(input, currentUser);
-
-    if (targetApps.length === 0) {
-      throw new NotFoundException('Tanlangan arizalar topilmadi');
-    }
-
-    const actorName = await this.resolveActorDisplayName(currentUser);
-    const now = color ? new Date() : null;
-    const actorBy = color ? actorName : null;
-    const updatedAtIso = now ? now.toISOString() : null;
-
-    const targetIds = targetApps.map((a) => a.id);
-    const CHUNK = 1000;
-    for (let i = 0; i < targetIds.length; i += CHUNK) {
-      const chunk = targetIds.slice(i, i + CHUNK);
-      await this.applicationRepo.update(
-        { id: In(chunk) },
-        {
-          row_color: color,
-          row_color_by: actorBy,
-          row_color_updated_at: now,
-        },
-      );
-    }
-
-    // SSE broadcastini katta ommaviy o'zgarishda haddan tashqari katta payload bo'lmasligi uchun 500 tagacha yuboramiz
-    const broadcastItems = targetApps.slice(0, 500).map((app) => ({
-      id: app.id,
-      district_id: app.district_id ?? null,
-      row_color: color,
-      row_color_by: actorBy,
-      row_color_updated_at: updatedAtIso,
-    }));
-    this.realtimeService.broadcastRowColorUpdate({
-      type: 'row_color_updated',
-      items: broadcastItems,
-      actor_auth_id: currentUser?.sub ?? null,
-      actor_name: actorName,
-    });
-
-    return {
-      updatedCount: targetApps.length,
-      items: targetApps.slice(0, 500).map((app) => ({
-        id: app.id,
-        row_color: color,
-        row_color_by: actorBy,
-        row_color_updated_at: updatedAtIso,
-      })),
-    };
+    return this.bulkService.bulkUpdateRowColor(
+      input,
+      rawColor,
+      (params, user) => this.buildApplicationFilterQuery(params, user),
+      currentUser,
+    );
   }
 
   async getStatistics(

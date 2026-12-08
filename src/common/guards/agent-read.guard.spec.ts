@@ -53,7 +53,11 @@ describe('AgentReadGuard', () => {
     const res = { setHeader: jest.fn() };
 
     await expect(guard.canActivate(createMockContext(req, res))).resolves.toBe(true);
-    expect(req.user).toMatchObject({ sub: 'user-1', role: Role.DISTRICT_OFFICER, scope: 'agent:read' });
+    expect(req.user).toMatchObject({
+      sub: 'user-1',
+      role: Role.DISTRICT_OFFICER,
+      scope: 'agent:read',
+    });
   });
 
   it('forbids non-GET methods even with a valid token', async () => {

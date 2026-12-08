@@ -72,7 +72,12 @@ describe('AgentService', () => {
     });
 
     const res = await service.getOverview('month', user);
-    expect(applicationsService.getStatistics).toHaveBeenCalledWith('month', undefined, undefined, user);
+    expect(applicationsService.getStatistics).toHaveBeenCalledWith(
+      'month',
+      undefined,
+      undefined,
+      user,
+    );
     expect(res.topic).toContain('Bu oy');
     expect(res.kpis).toHaveLength(4);
     expect(res.kpis[0].value).toBe('42');
@@ -107,7 +112,12 @@ describe('AgentService', () => {
     });
 
     const res = await service.getEntityBriefByQuery('8600123456789012', user);
-    expect(intelligenceService.globalSearch).toHaveBeenCalledWith('8600123456789012', undefined, 8, user);
+    expect(intelligenceService.globalSearch).toHaveBeenCalledWith(
+      '8600123456789012',
+      undefined,
+      8,
+      user,
+    );
     expect(intelligenceService.getCardDossier).toHaveBeenCalledWith('card-1', user);
     expect(res.topic).toContain('8600 1234 5678 9012');
     expect(res.links[0].route).toBe('/cards/card-1');

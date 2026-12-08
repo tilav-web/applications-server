@@ -503,7 +503,10 @@ describe('AgentResourcesService (diverse queries & security)', () => {
   // ---------------------------------------------------------------------------
   it('supports all 14 reference lookup types and rejects unauthorized/unknown tables', async () => {
     for (const refType of AGENT_REFERENCE_TYPES) {
-      const qb = createMockQb([{ id: `${refType}-1`, name: 'Test', article: '168', full_name: 'Inv' }], 1);
+      const qb = createMockQb(
+        [{ id: `${refType}-1`, name: 'Test', article: '168', full_name: 'Inv' }],
+        1,
+      );
       mockRepo.createQueryBuilder.mockReturnValueOnce(qb);
       const res = await service.lookupReference(
         refType,
@@ -533,21 +536,29 @@ describe('AgentResourcesService (diverse queries & security)', () => {
 
     mockRepo.createQueryBuilder
       .mockReturnValueOnce(
-        createMockQb([
-          {
-            id: 'app-1',
-            application_number: '501/2026',
-            citizen_id: 'c-1',
-            citizen: { full_name: 'KARIMOV A.' },
-            transfer: { amount: 25_000_000, currency: 'UZS' },
-          },
-        ], 3),
+        createMockQb(
+          [
+            {
+              id: 'app-1',
+              application_number: '501/2026',
+              citizen_id: 'c-1',
+              citizen: { full_name: 'KARIMOV A.' },
+              transfer: { amount: 25_000_000, currency: 'UZS' },
+            },
+          ],
+          3,
+        ),
       ) // todayApps
       .mockReturnValueOnce(createMockQb([], 2)) // overdueApps
-      .mockReturnValueOnce(createMockQb([{ id: 'cc-1', case_number: 'M1/2026', is_solved: true }], 1)) // todayCases
+      .mockReturnValueOnce(
+        createMockQb([{ id: 'cc-1', case_number: 'M1/2026', is_solved: true }], 1),
+      ) // todayCases
       .mockReturnValueOnce(createMockQb([{ id: 'dc-1', title: 'APK firibgarlik' }], 2)) // todayDetected
       .mockReturnValueOnce(
-        createMockQb([{ id: 'card-1', card_number: '9860080314509367', card_status: 'BLOCKED' }], 4),
+        createMockQb(
+          [{ id: 'card-1', card_number: '9860080314509367', card_status: 'BLOCKED' }],
+          4,
+        ),
       ); // suspiciousCards
 
     const saRes = await service.getDailyBrief(superAdmin, {

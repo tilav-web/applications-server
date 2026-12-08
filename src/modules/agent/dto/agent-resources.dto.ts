@@ -11,15 +11,20 @@ import {
   Min,
 } from 'class-validator';
 
-const toOptionalInt = ({ value }: { value: unknown }) =>
-  value === undefined || value === '' ? undefined : Number.parseInt(String(value), 10);
+const toOptionalInt = ({ value }: { value: unknown }) => {
+  if (value === undefined || value === null || value === '') return undefined;
+  if (typeof value === 'number') return Number.isFinite(value) ? Math.trunc(value) : NaN;
+  if (typeof value === 'string') return Number.parseInt(value, 10);
+  return NaN;
+};
 
 const toOptionalNumber = ({ value }: { value: unknown }) =>
   value === undefined || value === '' ? undefined : Number(value);
 
 const toOptionalBool = ({ value }: { value: unknown }) => {
-  if (value === undefined || value === '') return undefined;
+  if (value === undefined || value === null || value === '') return undefined;
   if (typeof value === 'boolean') return value;
+  if (typeof value !== 'string' && typeof value !== 'number') return undefined;
   const s = String(value).trim().toLowerCase();
   if (s === 'true' || s === '1') return true;
   if (s === 'false' || s === '0') return false;

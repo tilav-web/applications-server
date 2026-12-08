@@ -33,6 +33,7 @@ import type { ApplicationsDistrictReportFilters } from './applications-statistic
 import { CreateApplicationDto } from './dto/create-application.dto';
 import { ExportCyberControlDto } from './dto/export-cybercontrol.dto';
 import { ExtendDeadlineDto } from './dto/extend-deadline.dto';
+import { ToggleExternalSystemDto } from './dto/toggle-external-system.dto';
 import { UpdateApplicationDto } from './dto/update-application.dto';
 import {
   BulkApplicationSelectionDto,
@@ -456,7 +457,7 @@ export class ApplicationsController {
   )
   toggleExternalSystem(
     @Param('id', ParseUUIDPipe) id: string,
-    @Body() body: { external_system_id: string; entered: boolean },
+    @Body() body: ToggleExternalSystemDto,
     @CurrentUser() currentUser?: JwtAccessPayload,
   ) {
     return this.applicationsService.toggleExternalSystem(

@@ -4,8 +4,12 @@ import { DataSource, Repository } from 'typeorm';
 
 import { Role } from '../../common/enums/role.enum';
 import type { JwtAccessPayload } from '../../common/types/jwt-payload.interface';
-import { assertDistrictAccess, getAllowedDistrictIds } from '../../common/utils/district-scope.util';
+import {
+  assertDistrictAccess,
+  getAllowedDistrictIds,
+} from '../../common/utils/district-scope.util';
 import { normalizeForDualScriptSearch } from '../../common/utils/dual-script-search.util';
+import { escapeLikePattern } from '../../common/utils/normalization.util';
 import { Application } from '../applications/application.entity';
 import { Citizen } from '../applications/citizens/citizen.entity';
 import { Crime } from '../applications/crimes/crime.entity';
@@ -51,7 +55,10 @@ export interface AgentListResponse<T> {
   items: T[];
 }
 
-function clampPageLimit(page?: number, limit?: number): { page: number; limit: number; skip: number } {
+function clampPageLimit(
+  page?: number,
+  limit?: number,
+): { page: number; limit: number; skip: number } {
   const safePage = Math.max(1, Math.min(200, page ?? 1));
   const safeLimit = Math.max(1, Math.min(25, limit ?? 10));
   return { page: safePage, limit: safeLimit, skip: (safePage - 1) * safeLimit };
@@ -288,20 +295,18 @@ export class AgentResourcesService {
     });
     const sourceTransfers =
       transferRows.length > 0 ? transferRows : app.transfer ? [app.transfer] : [];
-    const allTransfers = sourceTransfers.map(
-      (t) => ({
-        id: t.id,
-        amount: t.amount,
-        currency: t.currency,
-        transfer_date: t.transfer_date,
-        destination_type: t.destination_type,
-        provider: t.payment_provider?.name ?? null,
-        sender_card_id: t.sender_card_id,
-        sender_card_number: t.sender_card?.card_number ?? null,
-        receiver_card_id: t.receiver_card_id,
-        receiver_card_number: t.receiver_card?.card_number ?? null,
-      }),
-    );
+    const allTransfers = sourceTransfers.map((t) => ({
+      id: t.id,
+      amount: t.amount,
+      currency: t.currency,
+      transfer_date: t.transfer_date,
+      destination_type: t.destination_type,
+      provider: t.payment_provider?.name ?? null,
+      sender_card_id: t.sender_card_id,
+      sender_card_number: t.sender_card?.card_number ?? null,
+      receiver_card_id: t.receiver_card_id,
+      receiver_card_number: t.receiver_card?.card_number ?? null,
+    }));
 
     return {
       id: app.id,
@@ -377,8 +382,8 @@ export class AgentResourcesService {
       qb.andWhere('EXTRACT(YEAR FROM c.birth_date) <= :byTo', { byTo: dto.birth_year_to });
     }
     if (dto.search?.trim()) {
-      const raw = dto.search.trim();
-      const norm = normalizeForDualScriptSearch(raw);
+      const raw = escapeLikePattern(dto.search.trim());
+      const norm = escapeLikePattern(normalizeForDualScriptSearch(dto.search.trim()));
       qb.andWhere(
         `(uz_search_norm(c.full_name) ILIKE :s OR c.passport ILIKE :rawPat OR c.pinfl ILIKE :rawPat OR c.phone_number ILIKE :rawPat)`,
         { s: `%${norm}%`, rawPat: `%${raw}%` },
@@ -469,7 +474,7 @@ export class AgentResourcesService {
     if (dto.search?.trim()) {
       const raw = dto.search.trim();
       const digits = raw.replace(/\D/g, '');
-      const norm = normalizeForDualScriptSearch(raw);
+      const norm = escapeLikePattern(normalizeForDualScriptSearch(raw));
       if (digits.length >= 4) {
         qb.andWhere(
           `(card.card_number ILIKE :digitsPat OR uz_search_norm(card.full_name) ILIKE :normPat)`,
@@ -800,13 +805,11 @@ export class AgentResourcesService {
     }
     assertDistrictAccess(allowedDistricts, cc.district_id ?? cc.cyber_district_id);
 
-    const linkedApps = await this.dataSource
-      .getRepository(Application)
-      .find({
-        where: { criminal_case_id: cc.id, is_deleted: false },
-        select: { id: true, application_number: true, status: true, created_at: true },
-        take: 15,
-      });
+    const linkedApps = await this.dataSource.getRepository(Application).find({
+      where: { criminal_case_id: cc.id, is_deleted: false },
+      select: { id: true, application_number: true, status: true, created_at: true },
+      take: 15,
+    });
 
     return {
       id: cc.id,
@@ -816,9 +819,7 @@ export class AgentResourcesService {
       crime: cc.crime
         ? { id: cc.crime.id, article: cc.crime.article }
         : { id: null, article: cc.crime_article_raw },
-      crime_method: cc.crime_method
-        ? { id: cc.crime_method.id, name: cc.crime_method.name }
-        : null,
+      crime_method: cc.crime_method ? { id: cc.crime_method.id, name: cc.crime_method.name } : null,
       is_solved: cc.is_solved,
       procedural_stage: cc.procedural_stage,
       platform: cc.platform,
@@ -883,10 +884,11 @@ export class AgentResourcesService {
       qb.andWhere('dc.detected_at <= :dTo', { dTo });
     }
     if (dto.search?.trim()) {
-      const norm = normalizeForDualScriptSearch(dto.search.trim());
+      const raw = escapeLikePattern(dto.search.trim());
+      const norm = escapeLikePattern(normalizeForDualScriptSearch(dto.search.trim()));
       qb.andWhere(
         `(uz_search_norm(dc.title) ILIKE :s OR uz_search_norm(dc.description) ILIKE :s OR dc.case_number ILIKE :rawPat OR dc.kusp_number ILIKE :rawPat)`,
-        { s: `%${norm}%`, rawPat: `%${dto.search.trim()}%` },
+        { s: `%${norm}%`, rawPat: `%${raw}%` },
       );
     }
 
@@ -946,9 +948,7 @@ export class AgentResourcesService {
       detected_at: dc.detected_at,
       district: dc.district ? { id: dc.district.id, name: dc.district.name } : null,
       crime: dc.crime ? { id: dc.crime.id, article: dc.crime.article } : null,
-      crime_method: dc.crime_method
-        ? { id: dc.crime_method.id, name: dc.crime_method.name }
-        : null,
+      crime_method: dc.crime_method ? { id: dc.crime_method.id, name: dc.crime_method.name } : null,
       status: dc.crime_status?.name ?? dc.application_status?.name ?? null,
       investigator: dc.investigator?.full_name ?? null,
       organ: dc.investigating_organ?.name ?? null,
@@ -989,12 +989,12 @@ export class AgentResourcesService {
       qb.andWhere('p.citizen_id = :cId', { cId: dto.citizen_id });
     }
     if (dto.operator?.trim()) {
-      qb.andWhere('p.operator ILIKE :op', { op: `%${dto.operator.trim()}%` });
+      qb.andWhere('p.operator ILIKE :op', { op: `%${escapeLikePattern(dto.operator.trim())}%` });
     }
     if (dto.search?.trim()) {
       const digits = dto.search.replace(/\D/g, '') || dto.search.trim();
       qb.andWhere('(p.phone_number ILIKE :pat OR p.formatted_number ILIKE :pat)', {
-        pat: `%${digits}%`,
+        pat: `%${escapeLikePattern(digits)}%`,
       });
     }
 
@@ -1059,11 +1059,11 @@ export class AgentResourcesService {
       qb.andWhere('di.citizen_id = :cId', { cId: dto.citizen_id });
     }
     if (dto.type?.trim()) {
-      qb.andWhere('di.type ILIKE :t', { t: `%${dto.type.trim()}%` });
+      qb.andWhere('di.type ILIKE :t', { t: `%${escapeLikePattern(dto.type.trim())}%` });
     }
     if (dto.search?.trim()) {
       qb.andWhere('(di.raw_value ILIKE :pat OR di.normalized_value ILIKE :pat)', {
-        pat: `%${dto.search.trim()}%`,
+        pat: `%${escapeLikePattern(dto.search.trim())}%`,
       });
     }
 
@@ -1112,8 +1112,9 @@ export class AgentResourcesService {
   ): Promise<{ type: string; total: number; items: Array<Record<string, unknown>> }> {
     const type = rawType.trim().toLowerCase();
     const limit = Math.max(1, Math.min(50, dto.limit ?? 20));
-    const search = dto.search?.trim() || '';
-    const norm = search ? normalizeForDualScriptSearch(search) : '';
+    const rawSearch = dto.search?.trim() || '';
+    const search = rawSearch ? escapeLikePattern(rawSearch) : '';
+    const norm = rawSearch ? escapeLikePattern(normalizeForDualScriptSearch(rawSearch)) : '';
     const allowedDistricts = await this.resolveAllowedDistricts(currentUser);
 
     switch (type) {
@@ -1255,7 +1256,10 @@ export class AgentResourcesService {
       case 'investigators': {
         const qb = this.dataSource.getRepository(Investigator).createQueryBuilder('inv');
         if (search) qb.andWhere('inv.full_name ILIKE :raw', { raw: `%${search}%` });
-        const [rows, total] = await qb.orderBy('inv.full_name', 'ASC').take(limit).getManyAndCount();
+        const [rows, total] = await qb
+          .orderBy('inv.full_name', 'ASC')
+          .take(limit)
+          .getManyAndCount();
         return { type, total, items: rows.map((r) => ({ id: r.id, full_name: r.full_name })) };
       }
       case 'organs': {
@@ -1332,7 +1336,7 @@ export class AgentResourcesService {
         suspiciousCards.items.length > 0
           ? ` (${suspiciousCards.items
               .slice(0, 2)
-              .map((c) => String(c.card_number ?? ''))
+              .map((c) => (typeof c.card_number === 'string' ? c.card_number : ''))
               .filter(Boolean)
               .join(', ')})`
           : ''
@@ -1467,10 +1471,14 @@ export class AgentResourcesService {
     }
 
     const links: Array<{ label: string; route: string }> = [];
-    if (appsRes.items[0]?.route) {
+    if (typeof appsRes.items[0]?.route === 'string') {
+      const appNum =
+        typeof appsRes.items[0].application_number === 'string'
+          ? appsRes.items[0].application_number
+          : '';
       links.push({
-        label: `Ariza № ${String(appsRes.items[0].application_number ?? '')}`,
-        route: String(appsRes.items[0].route),
+        label: `Ariza № ${appNum}`,
+        route: appsRes.items[0].route,
       });
     }
     if (affectedCitizens[0]) {
@@ -1479,10 +1487,12 @@ export class AgentResourcesService {
         route: affectedCitizens[0].route,
       });
     }
-    if (casesRes.items[0]?.route) {
+    if (typeof casesRes.items[0]?.route === 'string') {
+      const caseNum =
+        typeof casesRes.items[0].case_number === 'string' ? casesRes.items[0].case_number : '';
       links.push({
-        label: `J/I ${String(casesRes.items[0].case_number ?? '')}`,
-        route: String(casesRes.items[0].route),
+        label: `J/I ${caseNum}`,
+        route: casesRes.items[0].route,
       });
     }
     links.push({
@@ -1499,7 +1509,11 @@ export class AgentResourcesService {
     return {
       topic: `"${topic}" bo‘yicha kross-tahlil (${periodLabel})`,
       kpis: [
-        { label: 'Arizalar', value: String(appsRes.total), tone: appsRes.total > 0 ? 'primary' : 'default' },
+        {
+          label: 'Arizalar',
+          value: String(appsRes.total),
+          tone: appsRes.total > 0 ? 'primary' : 'default',
+        },
         { label: 'Jabrlanuvchilar', value: String(affectedCitizens.length), tone: 'warning' },
         { label: 'Qo‘zg‘atilgan J/I', value: String(casesRes.total), tone: 'danger' },
         { label: 'Aniqlangan jinoyat', value: String(detectedRes.total), tone: 'success' },
