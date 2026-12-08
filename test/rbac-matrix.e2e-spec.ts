@@ -14,6 +14,7 @@ import { RolesGuard } from '../src/common/guards/roles.guard';
 import type { JwtAccessPayload } from '../src/common/types/jwt-payload.interface';
 import { AgentController } from '../src/modules/agent/agent.controller';
 import { AgentService } from '../src/modules/agent/agent.service';
+import { AgentAnalyticsService } from '../src/modules/agent/agent-analytics.service';
 import { AgentResourcesService } from '../src/modules/agent/agent-resources.service';
 import { ApplicationsController } from '../src/modules/applications/applications.controller';
 import { ApplicationsService } from '../src/modules/applications/applications.service';
@@ -144,6 +145,7 @@ describe('HTTP RBAC, Token Scope, ValidationPipe & Security Headers (E2E)', () =
         { provide: CardsService, useValue: mockCardsService },
         { provide: AgentService, useValue: { getApplicationBrief: jest.fn(() => ({})) } },
         { provide: AgentResourcesService, useValue: {} },
+        { provide: AgentAnalyticsService, useValue: {} },
         { provide: MinioService, useValue: mockMinioService },
         {
           provide: getRepositoryToken(UploadedFileEntity),

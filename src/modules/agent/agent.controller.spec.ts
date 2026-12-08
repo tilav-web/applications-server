@@ -11,6 +11,7 @@ import { RolesGuard } from '../../common/guards/roles.guard';
 import type { JwtAccessPayload } from '../../common/types/jwt-payload.interface';
 import { AgentController } from './agent.controller';
 import type { AgentService } from './agent.service';
+import type { AgentAnalyticsService } from './agent-analytics.service';
 import type { AgentResourcesService } from './agent-resources.service';
 import { AGENT_REFERENCE_TYPES, AGENT_TOOLS_CATALOG } from './agent-tools.catalog';
 import {
@@ -63,6 +64,17 @@ describe('AgentController & Agent Resource DTO validation', () => {
     findOneIdentifier: jest.fn().mockResolvedValue({ ok: true }),
   };
 
+  const analyticsService = {
+    getFraudstersLeaderboard: jest.fn().mockResolvedValue({ ok: true }),
+    getFraudClusters: jest.fn().mockResolvedValue({ ok: true }),
+    getHiddenLinks: jest.fn().mockResolvedValue({ ok: true }),
+    getAnomalies: jest.fn().mockResolvedValue({ ok: true }),
+    getFinancialFlowCardBrief: jest.fn().mockResolvedValue({ ok: true }),
+    getApplicationRelationsBrief: jest.fn().mockResolvedValue({ ok: true }),
+    getRadarBrief: jest.fn().mockResolvedValue({ ok: true }),
+    getDistrictComparison: jest.fn().mockResolvedValue({ ok: true }),
+  };
+
   let controller: AgentController;
 
   beforeEach(() => {
@@ -70,6 +82,7 @@ describe('AgentController & Agent Resource DTO validation', () => {
     controller = new AgentController(
       agentService as unknown as AgentService,
       resourcesService as unknown as AgentResourcesService,
+      analyticsService as unknown as AgentAnalyticsService,
     );
   });
 
@@ -92,9 +105,9 @@ describe('AgentController & Agent Resource DTO validation', () => {
     expect(appsRoles).toBeUndefined();
   });
 
-  it('returns the v2 tools catalog and delegates all aggregated and per-model read-only routes', async () => {
+  it('returns the v3 tools catalog and delegates all aggregated, analytics, and per-model read-only routes', async () => {
     const catalog = controller.getToolsCatalog();
-    expect(catalog.version).toBe('2');
+    expect(catalog.version).toBe('3');
     expect(catalog.reference_types).toBe(AGENT_REFERENCE_TYPES);
     expect(catalog.tools).toBe(AGENT_TOOLS_CATALOG);
 
@@ -107,10 +120,31 @@ describe('AgentController & Agent Resource DTO validation', () => {
     await controller.getSlaRisks(user);
     await controller.searchEntities({ q: '8600' }, user);
     await controller.getEntityByQuery({ q: '8600123456789012' }, user);
-    await controller.getEntityById('card', uuid, user);
+    await controller.getEntityById('card', uuid, { detail: 'full' }, user);
+    expect(agentService.getEntityBriefById).toHaveBeenCalledWith('card', uuid, user, 'full');
     await controller.getApplicationBrief(uuid, user);
     await controller.getCriminalCasesSummary({ period: 'week' }, user);
     await controller.getAuditSummary();
+
+    await controller.getFraudstersLeaderboard({ sort_by: 'risk' }, user);
+    await controller.getFraudClusters({ min_size: 2 }, user);
+    await controller.getHiddenLinks({ mode: 'cross_role_collisions' }, user);
+    await controller.getAnomalies({ days: 14 }, user);
+    await controller.getFinancialFlowCard('8600123456789012', user);
+    await controller.getApplicationRelations(uuid, user);
+    await controller.checkRadar({ card_number: '8600123456789012' }, user);
+    await controller.getDistrictComparison({ period: 'month' }, user);
+    expect(analyticsService.getFraudstersLeaderboard).toHaveBeenCalledTimes(1);
+    expect(analyticsService.getFraudClusters).toHaveBeenCalledTimes(1);
+    expect(analyticsService.getHiddenLinks).toHaveBeenCalledTimes(1);
+    expect(analyticsService.getAnomalies).toHaveBeenCalledTimes(1);
+    expect(analyticsService.getFinancialFlowCardBrief).toHaveBeenCalledWith(
+      '8600123456789012',
+      user,
+    );
+    expect(analyticsService.getApplicationRelationsBrief).toHaveBeenCalledWith(uuid, user);
+    expect(analyticsService.getRadarBrief).toHaveBeenCalledTimes(1);
+    expect(analyticsService.getDistrictComparison).toHaveBeenCalledWith('month', user);
 
     await controller.findAllApplications({ min_loss: 50_000_000 }, user);
     await controller.findOneApplication(uuid, user);

@@ -8,8 +8,17 @@ import { AgentReadGuard } from '../../common/guards/agent-read.guard';
 import { RolesGuard } from '../../common/guards/roles.guard';
 import type { JwtAccessPayload } from '../../common/types/jwt-payload.interface';
 import { AgentService } from './agent.service';
+import { AgentAnalyticsService } from './agent-analytics.service';
 import { AgentResourcesService } from './agent-resources.service';
 import { AGENT_REFERENCE_TYPES, AGENT_TOOLS_CATALOG } from './agent-tools.catalog';
+import {
+  AgentAnomaliesQueryDto,
+  AgentClustersQueryDto,
+  AgentEntityDetailQueryDto,
+  AgentFraudstersQueryDto,
+  AgentHiddenLinksQueryDto,
+  AgentRadarQueryDto,
+} from './dto/agent-analytics.dto';
 import {
   AgentDistrictQueryDto,
   AgentEntityQueryDto,
@@ -41,6 +50,7 @@ export class AgentController {
   constructor(
     private readonly agentService: AgentService,
     private readonly resourcesService: AgentResourcesService,
+    private readonly analyticsService: AgentAnalyticsService,
   ) {}
 
   // ---------------------------------------------------------------------------
@@ -49,7 +59,7 @@ export class AgentController {
   @Get('tools')
   getToolsCatalog() {
     return {
-      version: '2',
+      version: '3',
       reference_types: AGENT_REFERENCE_TYPES,
       tools: AGENT_TOOLS_CATALOG,
     };
@@ -110,9 +120,57 @@ export class AgentController {
   getEntityById(
     @Param('type') type: string,
     @Param('id', ParseUUIDPipe) id: string,
+    @Query() query: AgentEntityDetailQueryDto,
     @CurrentUser() user: JwtAccessPayload,
   ) {
-    return this.agentService.getEntityBriefById(type, id, user);
+    return this.agentService.getEntityBriefById(type, id, user, query.detail ?? 'brief');
+  }
+
+  // ---------------------------------------------------------------------------
+  // 2.1. Deep Investigative Analytics (Fraudsters, Clusters, Hidden Links, Anomalies)
+  // ---------------------------------------------------------------------------
+  @Get('analytics/fraudsters')
+  getFraudstersLeaderboard(
+    @Query() query: AgentFraudstersQueryDto,
+    @CurrentUser() user: JwtAccessPayload,
+  ) {
+    return this.analyticsService.getFraudstersLeaderboard(query, user);
+  }
+
+  @Get('analytics/clusters')
+  getFraudClusters(@Query() query: AgentClustersQueryDto, @CurrentUser() user: JwtAccessPayload) {
+    return this.analyticsService.getFraudClusters(query, user);
+  }
+
+  @Get('analytics/hidden-links')
+  getHiddenLinks(@Query() query: AgentHiddenLinksQueryDto, @CurrentUser() user: JwtAccessPayload) {
+    return this.analyticsService.getHiddenLinks(query, user);
+  }
+
+  @Get('analytics/anomalies')
+  getAnomalies(@Query() query: AgentAnomaliesQueryDto, @CurrentUser() user: JwtAccessPayload) {
+    return this.analyticsService.getAnomalies(query, user);
+  }
+
+  @Get('financial-flow/card/:cardNumber')
+  getFinancialFlowCard(
+    @Param('cardNumber') cardNumber: string,
+    @CurrentUser() user: JwtAccessPayload,
+  ) {
+    return this.analyticsService.getFinancialFlowCardBrief(cardNumber, user);
+  }
+
+  @Get('intelligence/radar')
+  checkRadar(@Query() query: AgentRadarQueryDto, @CurrentUser() user: JwtAccessPayload) {
+    return this.analyticsService.getRadarBrief(query, user);
+  }
+
+  @Get('reports/district-comparison')
+  getDistrictComparison(
+    @Query() query: AgentOverviewQueryDto,
+    @CurrentUser() user: JwtAccessPayload,
+  ) {
+    return this.analyticsService.getDistrictComparison(query.period ?? 'month', user);
   }
 
   @Get('application/:id')
@@ -154,6 +212,14 @@ export class AgentController {
     @CurrentUser() user: JwtAccessPayload,
   ) {
     return this.resourcesService.findOneApplication(id, user);
+  }
+
+  @Get('applications/:id/relations')
+  getApplicationRelations(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUser() user: JwtAccessPayload,
+  ) {
+    return this.analyticsService.getApplicationRelationsBrief(id, user);
   }
 
   @Get('citizens')

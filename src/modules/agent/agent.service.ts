@@ -338,6 +338,7 @@ export class AgentService {
     dossier: Awaited<ReturnType<IntelligenceService['getCardDossier']>>,
     fallbackTitle: string,
     dossierRoute: string,
+    includeFull = false,
   ): AgentFactsResponse {
     const st = dossier.stats;
     const cardNum =
@@ -404,6 +405,22 @@ export class AgentService {
         multiHopChainsCount: dossier.multiHopChains.length,
         districts: st.byDistrict.slice(0, 5),
         criminalCasesCount: dossier.criminalCases?.length ?? 0,
+        ...(includeFull
+          ? {
+              transfers: (dossier.transfers ?? []).slice(0, 15),
+              coOccurringClues: (dossier.coOccurringClues ?? []).slice(0, 15),
+              multiHopChains: (dossier.multiHopChains ?? []).slice(0, 15),
+              probableMatches: (dossier.probableMatches ?? []).slice(0, 10),
+              networkGraphSummary: {
+                nodes: dossier.networkGraph?.nodes?.length ?? 0,
+                edges: dossier.networkGraph?.edges?.length ?? 0,
+              },
+              financialGraphSummary: {
+                nodes: dossier.financialGraph?.nodes?.length ?? 0,
+                edges: dossier.financialGraph?.edges?.length ?? 0,
+              },
+            }
+          : {}),
       },
     };
   }
@@ -472,15 +489,17 @@ export class AgentService {
     entityType: string,
     id: string,
     currentUser?: JwtAccessPayload,
+    detail: 'brief' | 'full' = 'brief',
   ): Promise<AgentFactsResponse> {
     const cleanType = entityType.trim().toLowerCase();
+    const includeFull = detail === 'full';
     if (cleanType === 'card' || cleanType === 'cards') {
       const dossier = await this.intelligenceService.getCardDossier(id, currentUser);
       const cardNum =
         typeof dossier.card?.card_number === 'string' && dossier.card.card_number.trim()
           ? dossier.card.card_number
           : 'Karta';
-      return this.formatDossierBrief(dossier, cardNum, `/cards/${id}`);
+      return this.formatDossierBrief(dossier, cardNum, `/cards/${id}`, includeFull);
     }
     if (cleanType === 'citizen' || cleanType === 'citizens') {
       const dossier = await this.intelligenceService.getCitizenDossier(id, currentUser);
@@ -488,15 +507,20 @@ export class AgentService {
         typeof dossier.citizen?.full_name === 'string' && dossier.citizen.full_name.trim()
           ? dossier.citizen.full_name
           : 'Fuqaro';
-      return this.formatDossierBrief(dossier, citizenName, `/citizens/${id}`);
+      return this.formatDossierBrief(dossier, citizenName, `/citizens/${id}`, includeFull);
     }
     if (cleanType === 'phone' || cleanType === 'phones') {
       const dossier = await this.intelligenceService.getPhoneDossier(id, currentUser);
-      return this.formatDossierBrief(dossier, 'Telefon', `/dossier/phone/${id}`);
+      return this.formatDossierBrief(dossier, 'Telefon', `/dossier/phone/${id}`, includeFull);
     }
     if (cleanType === 'identifier' || cleanType === 'identifiers') {
       const dossier = await this.intelligenceService.getIdentifierDossier(id, currentUser);
-      return this.formatDossierBrief(dossier, 'Raqamli iz', `/dossier/identifier/${id}`);
+      return this.formatDossierBrief(
+        dossier,
+        'Raqamli iz',
+        `/dossier/identifier/${id}`,
+        includeFull,
+      );
     }
     throw new BadRequestException(`Qo‘llab-quvvatlanmaydigan obyekt turi: ${entityType}`);
   }

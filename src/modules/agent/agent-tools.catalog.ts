@@ -325,4 +325,121 @@ export const AGENT_TOOLS_CATALOG: ReadonlyArray<AgentToolSpec> = [
     description: 'Raqamli izning 360° dosyesi.',
     params: [{ name: 'id', type: 'uuid', required: true, description: 'Identifikator UUID si' }],
   },
+  {
+    id: 'analytics_fraudsters',
+    method: 'GET',
+    path: '/agent/analytics/fraudsters',
+    description:
+      'Butun baza (arizalar + jinoyat ishlari + aniqlangan jinoyatlar) bo‘yicha firibgar va dropper obyektlarining (karta, telefon, raqamli iz, fuqaro) xavf reytingi.',
+    chaining_hint:
+      'Firibgarlar ro‘yxati, eng xavfli dropper kartalar yoki tumanlararo takroriy jinoyatchilar so‘ralganda birinchi bo‘lib chaqiring.',
+    params: [
+      {
+        name: 'entity_type',
+        type: 'string',
+        description: 'card | phone | identifier | citizen | all',
+      },
+      { name: 'district_id', type: 'uuid', description: 'Tuman ID si' },
+      { name: 'crime_id', type: 'uuid', description: 'JK moddasi ID si' },
+      { name: 'period', type: 'string', description: 'today | week | month | year | all' },
+      { name: 'min_victims', type: 'number', description: 'Kamida epizod/jabrlanuvchi soni' },
+      { name: 'min_amount', type: 'number', description: 'Kamida zarar summasi (UZS)' },
+      { name: 'sort_by', type: 'string', description: 'risk | victims | amount | districts' },
+      { name: 'page', type: 'number', description: 'Sahifa raqami' },
+      { name: 'limit', type: 'number', description: 'Natija soni (1–30)' },
+    ],
+  },
+  {
+    id: 'analytics_clusters',
+    method: 'GET',
+    path: '/agent/analytics/clusters',
+    description:
+      'Uyushgan firibgar guruhlari (OCG klasterlari): umumiy karta, tranzit o‘tkazma, telefon, fuqaro va jinoyat ishlari orqali birlashgan yashirin guruhlarni aniqlaydi.',
+    params: [
+      {
+        name: 'min_size',
+        type: 'number',
+        description: 'Guruhdagi minimal obyektlar soni (default 2)',
+      },
+      { name: 'min_damage', type: 'number', description: 'Minimal umumiy zarar (UZS)' },
+      {
+        name: 'cross_district_only',
+        type: 'boolean',
+        description: 'Faqat 2+ tumanga tarqalgan guruhlar',
+      },
+      { name: 'period', type: 'string', description: 'today | week | month | year | all' },
+      { name: 'limit', type: 'number', description: 'Natija soni (1–20)' },
+    ],
+  },
+  {
+    id: 'analytics_hidden_links',
+    method: 'GET',
+    path: '/agent/analytics/hidden-links',
+    description:
+      'Yashirin bog‘liqliklar: 4 sakrashgacha (BFS) qo‘shni tarmoq, ikki obyekt o‘rtasidagi eng qisqa ko‘prik yo‘l, ham jabrlanuvchi ham dropper koliziyalari va bog‘lanmagan ehtimoliy mosliklar.',
+    params: [
+      {
+        name: 'mode',
+        type: 'string',
+        description: 'neighbors | shortest_path | cross_role_collisions | probable_matches',
+      },
+      { name: 'entity_type', type: 'string', description: 'card | citizen | phone | identifier' },
+      { name: 'entity_id', type: 'uuid', description: 'Boshlang‘ich obyekt UUID si' },
+      { name: 'target_type', type: 'string', description: 'Ikkinchi obyekt turi (shortest_path)' },
+      { name: 'target_id', type: 'uuid', description: 'Ikkinchi obyekt UUID si (shortest_path)' },
+      { name: 'max_hops', type: 'number', description: 'Maksimal sakrash chuqurligi (1–4)' },
+      { name: 'limit', type: 'number', description: 'Natija soni (1–30)' },
+    ],
+  },
+  {
+    id: 'analytics_anomalies',
+    method: 'GET',
+    path: '/agent/analytics/anomalies',
+    description:
+      'Tizim ko‘rmagan xavf signallari: hudud/usul bo‘yicha keskin portlashlar (2x+), 30 daqiqa ichida tezkor naqdlashtirish, fan-in/smurfing dropper kartalar, dropper kiritilmagan yirik zararlar va dublikat fabulalar.',
+    params: [
+      { name: 'days', type: 'number', description: 'Tahlil oynasi kunlarda (7–90, default 14)' },
+      { name: 'limit', type: 'number', description: 'Har bir kategoriya bo‘yicha limit (1–20)' },
+    ],
+  },
+  {
+    id: 'financial_flow_card',
+    method: 'GET',
+    path: '/agent/financial-flow/card/:cardNumber',
+    description:
+      '16 xonali karta bo‘yicha moliyaviy oqim (kiruvchi/chiquvchi summa, rol, xavf, bog‘liq arizalar).',
+    params: [
+      { name: 'cardNumber', type: 'string', required: true, description: '16 xonali karta raqami' },
+    ],
+  },
+  {
+    id: 'application_relations',
+    method: 'GET',
+    path: '/agent/applications/:id/relations',
+    description:
+      'Ariza bo‘yicha bog‘liq arizalar, aniqlangan jinoyat kesishishlari va takroriy murojaat zanjiri.',
+    params: [{ name: 'id', type: 'uuid', required: true, description: 'Ariza UUID si' }],
+  },
+  {
+    id: 'intelligence_radar',
+    method: 'GET',
+    path: '/agent/intelligence/radar',
+    description:
+      'Karta, telefon, JSHSHIR, pasport yoki raqamli iz bo‘yicha tezkor koliziya radar tekshiruvi.',
+    params: [
+      { name: 'card_number', type: 'string', description: 'Karta raqami' },
+      { name: 'phone', type: 'string', description: 'Telefon raqami' },
+      { name: 'pinfl', type: 'string', description: 'JSHSHIR (14 raqam)' },
+      { name: 'passport', type: 'string', description: 'Pasport seriya/raqam' },
+      { name: 'identifier', type: 'string', description: 'Telegram/IMEI/IP/kripto' },
+    ],
+  },
+  {
+    id: 'district_comparison',
+    method: 'GET',
+    path: '/agent/reports/district-comparison',
+    description:
+      'Barcha tumanlar kesimida arizalar, qo‘zg‘atilgan jinoyat ishlari, fosh etish foizi va aniqlangan jinoyatlar qiyosiy tahlili.',
+    params: [{ name: 'period', type: 'string', description: 'today | week | month | year | all' }],
+  },
 ];
