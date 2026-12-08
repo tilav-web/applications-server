@@ -426,4 +426,102 @@ describe('FinancialFlowService', () => {
       transfer_amount: 6_500_000,
     });
   });
+
+  describe('getCardDetails', () => {
+    it('returns empty shape for blank or non-existent card numbers', async () => {
+      const cardRepo = { findOne: jest.fn().mockResolvedValue(null) };
+      const flowService = new FinancialFlowService(
+        cardRepo as unknown as Repository<Card>,
+        {} as Repository<Transfer>,
+        {} as Repository<Application>,
+        {} as Repository<Bank>,
+        {} as Repository<User>,
+      );
+
+      expect(await flowService.getCardDetails('   ')).toEqual({
+        card: null,
+        node: undefined,
+        linkedApplications: [],
+      });
+      expect(await flowService.getCardDetails('8600 0000 0000 0000')).toEqual({
+        card: null,
+        node: undefined,
+        linkedApplications: [],
+      });
+    });
+
+    it('enforces district isolation in getCardDetails for DISTRICT_OFFICER and returns enriched details when authorized', async () => {
+      const cardEntity = {
+        id: 'card-det-1',
+        card_number: '8600123456789012',
+        bank: { name: 'Milliy Bank (NBU)' },
+        citizen: { id: 'cit-1', full_name: 'Karimov Ali', district_id: 'dist-b' },
+      };
+
+      const directAppsQb = {
+        leftJoinAndSelect: jest.fn().mockReturnThis(),
+        where: jest.fn().mockReturnThis(),
+        andWhere: jest.fn().mockReturnThis(),
+        orderBy: jest.fn().mockReturnThis(),
+        take: jest.fn().mockReturnThis(),
+        getMany: jest.fn(),
+      };
+
+      const flowService = new FinancialFlowService(
+        { findOne: jest.fn().mockResolvedValue(cardEntity) } as unknown as Repository<Card>,
+        {
+          find: jest.fn().mockResolvedValue([
+            {
+              id: 'tr-det-1',
+              amount: 2_000_000,
+              currency: 'UZS',
+              receiver_card_id: 'card-det-1',
+              sender_card_id: 'card-sender',
+              created_at: new Date('2026-12-01'),
+            },
+          ]),
+        } as unknown as Repository<Transfer>,
+        {
+          createQueryBuilder: jest.fn(() => directAppsQb),
+        } as unknown as Repository<Application>,
+        {} as Repository<Bank>,
+        {
+          findOne: jest.fn().mockResolvedValue({
+            auth_id: 'off-a',
+            assigned_districts: [{ id: 'dist-a' }],
+          }),
+        } as unknown as Repository<User>,
+      );
+
+      // 1) Officer in dist-a has 0 linked apps in dist-a AND card owner is in dist-b -> hidden (IDOR protection)
+      directAppsQb.getMany.mockResolvedValueOnce([]);
+      const blocked = await flowService.getCardDetails('8600 1234 5678 9012', {
+        sub: 'off-a',
+        username: 'off_a',
+        role: Role.DISTRICT_OFFICER,
+      });
+      expect(blocked.card).toBeNull();
+      expect(blocked.linkedApplications).toEqual([]);
+
+      // 2) Authorized SUPER_ADMIN gets full card, node metrics, and linked applications
+      directAppsQb.getMany.mockResolvedValueOnce([
+        {
+          id: 'app-det-1',
+          application_number: '2026-555',
+          district_id: 'dist-b',
+          created_at: new Date('2026-12-01'),
+          citizen: { full_name: 'Karimov Ali' },
+          transfer: { amount: 2_000_000, currency: 'UZS', receiver_card_id: 'card-det-1' },
+        },
+      ]);
+      const allowed = await flowService.getCardDetails('8600 1234 5678 9012', {
+        sub: 'sa-1',
+        username: 'admin',
+        role: Role.SUPER_ADMIN,
+      });
+      expect(allowed.card?.id).toBe('card-det-1');
+      expect(allowed.linkedApplications).toHaveLength(1);
+      expect(allowed.linkedApplications[0].id).toBe('app-det-1');
+    });
+  });
 });

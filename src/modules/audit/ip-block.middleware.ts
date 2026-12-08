@@ -12,7 +12,7 @@ export class IpBlockMiddleware implements NestMiddleware {
     const blocked = await this.auditService.isIpBlocked(ip);
     if (blocked) {
       const method = req.method?.toUpperCase() || 'GET';
-      const rawPath = req.path || req.originalUrl?.split('?')[0] || '/';
+      const rawPath = req.originalUrl?.split('?')[0] || req.path || '/';
       void this.auditService.recordTraffic(ip, method, rawPath, 403);
       res.status(403).json({
         statusCode: 403,

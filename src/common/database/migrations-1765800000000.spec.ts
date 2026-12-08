@@ -1,6 +1,6 @@
 import type { QueryRunner } from 'typeorm';
 
-import { FixSchemaRelationsAndTransitTransfers1765800000000 } from './1765800000000-FixSchemaRelationsAndTransitTransfers';
+import { FixSchemaRelationsAndTransitTransfers1765800000000 } from '../../migrations/1765800000000-FixSchemaRelationsAndTransitTransfers';
 
 describe('FixSchemaRelationsAndTransitTransfers1765800000000 migration', () => {
   it('creates transit columns, applications.transfer_id FK, all 4 partial unique indexes on entity_application_links, and active case_number index in safe order', async () => {

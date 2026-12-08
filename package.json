@@ -29,6 +29,7 @@
     "test:cov": "jest --coverage",
     "test:debug": "node --inspect-brk -r tsconfig-paths/register -r ts-node/register node_modules/.bin/jest --runInBand",
     "test:e2e": "jest --config ./test/jest-e2e.json",
+    "test:integration": "jest --config ./test/jest-integration.json --runInBand",
     "prepare": "test -d .git && husky || true"
   },
   "dependencies": {
@@ -126,9 +127,27 @@
       "node_modules/(?!(@nestjs/(config|jwt|typeorm)|typeorm)/)"
     ],
     "collectCoverageFrom": [
-      "**/*.(t|j)s"
+      "**/*.(t|j)s",
+      "!**/*.entity.ts",
+      "!**/*.dto.ts",
+      "!**/*.module.ts",
+      "!**/*.interface.ts",
+      "!**/*.enum.ts",
+      "!migrations/**",
+      "!scripts/**",
+      "!seeds/**",
+      "!main.ts",
+      "!data-source.ts"
     ],
     "coverageDirectory": "../coverage",
+    "coverageThreshold": {
+      "global": {
+        "statements": 55,
+        "branches": 45,
+        "functions": 52,
+        "lines": 57
+      }
+    },
     "testEnvironment": "node"
   }
 }

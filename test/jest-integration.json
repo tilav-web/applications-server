@@ -1,0 +1,26 @@
+{
+  "moduleFileExtensions": ["js", "json", "ts"],
+  "rootDir": ".",
+  "testEnvironment": "node",
+  "testRegex": ".int-spec.ts$",
+  "testTimeout": 60000,
+  "transform": {
+    "^.+\\.(t|j)s$": [
+      "ts-jest",
+      {
+        "tsconfig": {
+          "allowJs": true,
+          "module": "commonjs",
+          "moduleResolution": "node",
+          "resolvePackageJsonExports": false
+        }
+      }
+    ]
+  },
+  "moduleNameMapper": {
+    "typeorm-compat(\\.js)?$": "<rootDir>/mocks/typeorm-compat.ts"
+  },
+  "transformIgnorePatterns": [
+    "node_modules/(?!(@nestjs/(config|jwt|typeorm)|typeorm)/)"
+  ]
+}

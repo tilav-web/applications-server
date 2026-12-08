@@ -20,6 +20,6 @@
     "typeorm-compat(\\.js)?$": "<rootDir>/mocks/typeorm-compat.ts"
   },
   "transformIgnorePatterns": [
-    "node_modules/(?!(@nestjs/(config|jwt|typeorm)|typeorm)/)"
+    "node_modules/(?!(@nestjs/(config|jwt|passport|throttler|typeorm)|typeorm)/)"
   ]
 }

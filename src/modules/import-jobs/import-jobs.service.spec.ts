@@ -1,10 +1,10 @@
-import { ForbiddenException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException } from '@nestjs/common';
 
 import { Role } from '../../common/enums/role.enum';
 import { ImportJobsService } from './import-jobs.service';
 
 describe('ImportJobsService', () => {
-  it('enqueues an Excel import job, tracks live progress, and sends completion notification', async () => {
+  it('enqueues an Excel import job, tracks live progress deterministically, and sends completion notification', async () => {
     const redisStore = new Map<string, unknown>();
     const redisService = {
       get: jest.fn((k: string) => Promise.resolve(redisStore.get(k) ?? null)),
@@ -14,10 +14,15 @@ describe('ImportJobsService', () => {
       }),
     };
 
+    let resolveNotified!: () => void;
+    const notifiedPromise = new Promise<void>((resolve) => {
+      resolveNotified = resolve;
+    });
     const notified: Array<Record<string, unknown>> = [];
     const notificationsService = {
       notifyUser: jest.fn((user: unknown, payload: Record<string, unknown>) => {
         notified.push({ user, payload });
+        resolveNotified();
         return Promise.resolve({});
       }),
     };
@@ -52,10 +57,8 @@ describe('ImportJobsService', () => {
       findOne: jest.fn(() => Promise.resolve({ id: 'u-1', auth_id: 'auth-1' })),
     };
 
-    const configService = { get: jest.fn(() => '') };
-
     const service = new ImportJobsService(
-      configService as never,
+      { get: jest.fn(() => '') } as never,
       redisService as never,
       notificationsService as never,
       criminalCasesImportService as never,
@@ -73,8 +76,9 @@ describe('ImportJobsService', () => {
 
     expect(job.status).toBe('QUEUED');
 
-    // Wait for local fallback FIFO queue to complete
-    await new Promise((r) => setTimeout(r, 80));
+    // Deterministic wait — no flaky setTimeout!
+    await notifiedPromise;
+    await (service as unknown as { fallbackChain: Promise<void> }).fallbackChain;
 
     const completed = await service.getJobById(job.jobId, {
       sub: 'auth-1',
@@ -87,7 +91,87 @@ describe('ImportJobsService', () => {
     expect((notified[0].payload as { title: string }).title).toContain('Excel import yakunlandi');
   });
 
-  it('rejects unauthenticated getJobById and prefers fresh Redis state over stale memory cache', async () => {
+  it('transitions failed import jobs to FAILED and sends error notification deterministically', async () => {
+    const redisStore = new Map<string, string>();
+    const redisService = {
+      get: jest.fn((k: string) => Promise.resolve(redisStore.get(k) ?? null)),
+      set: jest.fn((k: string, v: string) => {
+        redisStore.set(k, v);
+        return Promise.resolve();
+      }),
+    };
+
+    let resolveNotified!: () => void;
+    const notifiedPromise = new Promise<void>((resolve) => {
+      resolveNotified = resolve;
+    });
+    const notificationsService = {
+      notifyUser: jest.fn(() => {
+        resolveNotified();
+        return Promise.resolve({});
+      }),
+    };
+
+    const service = new ImportJobsService(
+      { get: jest.fn(() => '') } as never,
+      redisService as never,
+      notificationsService as never,
+      { importExcel: jest.fn().mockRejectedValue(new Error('Buzilgan Excel sarlavhasi')) } as never,
+      {} as never,
+      {} as never,
+      { findOne: jest.fn(() => Promise.resolve({ id: 'u-1', auth_id: 'auth-1' })) } as never,
+    );
+
+    const job = await service.enqueueImport({
+      entityType: 'CRIMINAL_CASES',
+      buffer: Buffer.from([0x50, 0x4b, 0x03, 0x04]),
+      fileName: 'broken.xlsx',
+      currentUser: { sub: 'auth-1', role: Role.ADMIN } as never,
+    });
+
+    await notifiedPromise;
+    await (service as unknown as { fallbackChain: Promise<void> }).fallbackChain;
+
+    const failed = await service.getJobById(job.jobId, {
+      sub: 'auth-1',
+      role: Role.ADMIN,
+    } as never);
+    expect(failed.status).toBe('FAILED');
+    expect(failed.errorMessage).toContain('Buzilgan Excel sarlavhasi');
+    expect(notificationsService.notifyUser).toHaveBeenCalledTimes(1);
+  });
+
+  it('blocks read-only BOSS role and invalid entityType on enqueueImport', async () => {
+    const service = new ImportJobsService(
+      { get: jest.fn(() => '') } as never,
+      { get: jest.fn(), set: jest.fn() } as never,
+      { notifyUser: jest.fn() } as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      { findOne: jest.fn() } as never,
+    );
+
+    await expect(
+      service.enqueueImport({
+        entityType: 'APPLICATIONS',
+        buffer: Buffer.from('x'),
+        fileName: 'a.xlsx',
+        currentUser: { sub: 'boss-1', role: Role.BOSS } as never,
+      }),
+    ).rejects.toThrow(ForbiddenException);
+
+    await expect(
+      service.enqueueImport({
+        entityType: 'INVALID_ENTITY' as never,
+        buffer: Buffer.from('x'),
+        fileName: 'a.xlsx',
+        currentUser: { sub: 'admin-1', role: Role.ADMIN } as never,
+      }),
+    ).rejects.toThrow(BadRequestException);
+  });
+
+  it('enforces cross-user IDOR on getJobById while allowing owner & SUPER_ADMIN and reading fresh Redis state', async () => {
     const redisStore = new Map<string, string>();
     const redisService = {
       get: jest.fn((k: string) => Promise.resolve(redisStore.get(k) ?? null)),
@@ -108,7 +192,6 @@ describe('ImportJobsService', () => {
 
     await expect(service.getJobById('job-1', undefined)).rejects.toThrow(ForbiddenException);
 
-    // Seed Redis with updated state from another worker pod
     redisStore.set(
       'uvd:import_job:job-multi',
       JSON.stringify({
@@ -137,11 +220,24 @@ describe('ImportJobsService', () => {
       }),
     );
 
-    const state = await service.getJobById('job-multi', {
+    // Different non-admin user -> ForbiddenException (IDOR protection)
+    await expect(
+      service.getJobById('job-multi', { sub: 'auth-other', role: Role.STAFF } as never),
+    ).rejects.toThrow(ForbiddenException);
+
+    // Owner -> allowed
+    const ownerView = await service.getJobById('job-multi', {
       sub: 'auth-1',
       role: Role.STAFF,
     } as never);
-    expect(state.status).toBe('COMPLETED');
-    expect(state.createdCount).toBe(5);
+    expect(ownerView.status).toBe('COMPLETED');
+    expect(ownerView.createdCount).toBe(5);
+
+    // SUPER_ADMIN -> allowed
+    const adminView = await service.getJobById('job-multi', {
+      sub: 'auth-super',
+      role: Role.SUPER_ADMIN,
+    } as never);
+    expect(adminView.jobId).toBe('job-multi');
   });
 });

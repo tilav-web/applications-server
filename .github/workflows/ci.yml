@@ -38,8 +38,8 @@ jobs:
       - name: Build (NestJS)
         run: npm run build
 
-      - name: Unit tests (Jest)
-        run: npm test -- --ci
+      - name: Unit tests + Coverage Gate (Jest)
+        run: npm run test:cov -- --ci --coverageReporters=text-summary
 
       - name: E2E tests (Jest + Supertest)
         run: npm run test:e2e -- --ci
@@ -47,6 +47,57 @@ jobs:
       - name: Production dependency audit (high/critical)
         run: npm audit --omit=dev --audit-level=high
         continue-on-error: true
+
+  integration-tests:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16.8-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ci_pg_test_password
+          POSTGRES_DB: uvd_app_test
+        ports:
+          - 15434:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres -d uvd_app_test"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+      redis:
+        image: redis:7.4-alpine
+        ports:
+          - 16379:6379
+        options: >-
+          --entrypoint="redis-server --requirepass ci_redis_test_password"
+          --health-cmd="redis-cli -a ci_redis_test_password ping"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22.14
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22.14'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Real PostgreSQL 16.8 + Redis 7.4 Integration Tests
+        env:
+          TEST_DB_HOST: 127.0.0.1
+          TEST_DB_PORT: '15434'
+          TEST_DB_USERNAME: postgres
+          TEST_DB_PASSWORD: ci_pg_test_password
+          TEST_DB_NAME: uvd_app_test
+          TEST_REDIS_HOST: 127.0.0.1
+          TEST_REDIS_PORT: '16379'
+          TEST_REDIS_PASSWORD: ci_redis_test_password
+        run: npm run test:integration -- --ci
 
   secret-scan:
     runs-on: ubuntu-latest

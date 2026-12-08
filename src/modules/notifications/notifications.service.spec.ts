@@ -179,17 +179,49 @@ describe('NotificationsService', () => {
       };
       applicationRepo.createQueryBuilder.mockReturnValue(appQb);
 
-      const findUsersSpy = jest
-        .spyOn(service, 'findUsersByRoles')
-        .mockResolvedValueOnce([boss]) // HIGH_VALUE_ALERT
-        .mockResolvedValueOnce([officerA, officerB]) // NEW_APPLICATION for d-A
-        .mockResolvedValueOnce([boss]) // CROSS_CASE boss/admins
-        .mockResolvedValueOnce([officerA, officerB]); // CROSS_CASE batched officers for ['d-A', 'd-B']
+      const recordedUserQbs: Array<{
+        whereCalls: unknown[][];
+        andWhereCalls: unknown[][];
+      }> = [];
+      const userResponses = [
+        [boss], // HIGH_VALUE_ALERT
+        [officerA, officerB], // NEW_APPLICATION for d-A
+        [boss], // CROSS_CASE boss/admins
+        [officerA, officerB], // CROSS_CASE batched officers for ['d-A', 'd-B']
+      ];
+      userRepo.createQueryBuilder.mockImplementation(() => {
+        const rec = { whereCalls: [] as unknown[][], andWhereCalls: [] as unknown[][] };
+        recordedUserQbs.push(rec);
+        const batch = userResponses.shift() ?? [];
+        const qbObj: Record<string, jest.Mock> = {
+          innerJoinAndSelect: jest.fn().mockReturnThis(),
+          leftJoinAndSelect: jest.fn().mockReturnThis(),
+          innerJoin: jest.fn().mockReturnThis(),
+          where: jest.fn((...args: unknown[]) => {
+            rec.whereCalls.push(args);
+            return qbObj;
+          }),
+          andWhere: jest.fn((...args: unknown[]) => {
+            rec.andWhereCalls.push(args);
+            return qbObj;
+          }),
+          getMany: jest.fn().mockResolvedValue(batch),
+        };
+        return qbObj;
+      });
 
       await service.onApplicationCreated('app-1', 'a-off-a');
 
-      // Batched district lookup: 1 call with ['d-A', 'd-B'] instead of 2 sequential queries!
-      expect(findUsersSpy).toHaveBeenCalledWith([Role.DISTRICT_OFFICER], ['d-A', 'd-B']);
+      // Real findUsersByRoles executed: batched district lookup uses IN (:...districtIds) with ['d-A', 'd-B']
+      expect(recordedUserQbs).toHaveLength(4);
+      expect(recordedUserQbs[3].whereCalls[0]).toEqual([
+        'auth.role IN (:...roles)',
+        { roles: [Role.DISTRICT_OFFICER] },
+      ]);
+      expect(recordedUserQbs[3].andWhereCalls[0]).toEqual([
+        'districts.id IN (:...districtIds)',
+        { districtIds: ['d-A', 'd-B'] },
+      ]);
 
       const savedNotifs = (notifRepo.save.mock.calls as Array<[Notification]>).map((c) => c[0]);
       // 1 HIGH_VALUE (boss) + 1 NEW_APPLICATION (officerB only; officerA skipped) + 3 CROSS_CASE (boss, officerA, officerB)
@@ -234,10 +266,22 @@ describe('NotificationsService', () => {
         damages: [],
       });
 
-      jest.spyOn(service, 'findUsersByCrimeMethod').mockResolvedValueOnce([assignedOfficer]);
-      jest
-        .spyOn(service, 'findUsersByRoles')
-        .mockResolvedValueOnce([assignedOfficer, otherMethodOfficer, plainDistrictOfficer]);
+      const methodAndRoleResponses = [
+        [assignedOfficer], // findUsersByCrimeMethod('cm-apk')
+        [assignedOfficer, otherMethodOfficer, plainDistrictOfficer], // findUsersByRoles([DISTRICT_OFFICER], 'd-A')
+      ];
+      userRepo.createQueryBuilder.mockImplementation(() => {
+        const batch = methodAndRoleResponses.shift() ?? [];
+        const qbObj = {
+          innerJoinAndSelect: jest.fn().mockReturnThis(),
+          leftJoinAndSelect: jest.fn().mockReturnThis(),
+          innerJoin: jest.fn().mockReturnThis(),
+          where: jest.fn().mockReturnThis(),
+          andWhere: jest.fn().mockReturnThis(),
+          getMany: jest.fn().mockResolvedValue(batch),
+        };
+        return qbObj;
+      });
 
       await service.onApplicationCreated('app-apk', 'a-creator');
 
@@ -279,11 +323,25 @@ describe('NotificationsService', () => {
       const superAdmin = makeUser({ id: 'u-sa' });
 
       userRepo.findOne.mockResolvedValue(creator);
-      jest.spyOn(service, 'findUsersByRoles').mockImplementation((roles: Role[]) => {
-        if (roles.includes(Role.DISTRICT_OFFICER)) return Promise.resolve([officer]);
-        if (roles.includes(Role.SUPER_ADMIN)) return Promise.resolve([boss, superAdmin]);
-        if (roles.includes(Role.BOSS)) return Promise.resolve([boss]);
-        return Promise.resolve([]);
+      userRepo.createQueryBuilder.mockImplementation(() => {
+        let queriedRoles: Role[] = [];
+        const qbObj: Record<string, jest.Mock> = {
+          innerJoinAndSelect: jest.fn().mockReturnThis(),
+          leftJoinAndSelect: jest.fn().mockReturnThis(),
+          innerJoin: jest.fn().mockReturnThis(),
+          where: jest.fn((_sql: string, params?: { roles?: Role[] }) => {
+            if (params?.roles) queriedRoles = params.roles;
+            return qbObj;
+          }),
+          andWhere: jest.fn().mockReturnThis(),
+          getMany: jest.fn(() => {
+            if (queriedRoles.includes(Role.DISTRICT_OFFICER)) return Promise.resolve([officer]);
+            if (queriedRoles.includes(Role.SUPER_ADMIN)) return Promise.resolve([boss, superAdmin]);
+            if (queriedRoles.includes(Role.BOSS)) return Promise.resolve([boss]);
+            return Promise.resolve([]);
+          }),
+        };
+        return qbObj;
       });
 
       const app = {
