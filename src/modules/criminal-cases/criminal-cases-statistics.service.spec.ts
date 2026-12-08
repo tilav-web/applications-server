@@ -343,6 +343,8 @@ describe('CriminalCasesStatisticsService', () => {
         count: 1,
         totalLoss: 5_000_000,
         percent: 50,
+        crimeBreakdown: { fraud: 0, theft: 0, other: 1 },
+        crimeLoss: { fraud: 0, theft: 0, other: 5_000_000 },
       },
     ]);
   });

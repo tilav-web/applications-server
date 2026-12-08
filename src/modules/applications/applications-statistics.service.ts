@@ -7,6 +7,11 @@ import { In, Repository } from 'typeorm';
 import { ApplicationRepeatType } from '../../common/enums/appeal-classification.enum';
 import { ApplicationStatus } from '../../common/enums/application-status.enum';
 import type { JwtAccessPayload } from '../../common/types/jwt-payload.interface';
+import {
+  classifyCrimeCategory,
+  createEmptyCrimeBreakdown,
+  type CrimeCategoryBreakdown,
+} from '../../common/utils/crime-category.util';
 import { getAllowedDistrictIds } from '../../common/utils/district-scope.util';
 import { sanitizeExcelValue } from '../../common/utils/excel-style.util';
 import { formatAmountFilterLabel } from '../../common/utils/report-filter.util';
@@ -516,6 +521,8 @@ export class ApplicationsStatisticsService {
         population: number | null;
         count: number;
         totalLoss: number;
+        crimeBreakdown: CrimeCategoryBreakdown;
+        crimeLoss: CrimeCategoryBreakdown;
       }
     >();
     const neighborhoodMap = new Map<
@@ -529,6 +536,8 @@ export class ApplicationsStatisticsService {
         longitude: number | null;
         count: number;
         totalLoss: number;
+        crimeBreakdown: CrimeCategoryBreakdown;
+        crimeLoss: CrimeCategoryBreakdown;
       }
     >();
     const crimeMap = new Map<
@@ -601,6 +610,8 @@ export class ApplicationsStatisticsService {
         }
       }
 
+      const crimeCategory = classifyCrimeCategory(app.crime?.article, app.crime?.title);
+
       if (app.district) {
         const d = districtMap.get(app.district.id) || {
           id: app.district.id,
@@ -611,9 +622,13 @@ export class ApplicationsStatisticsService {
           population: app.district.population ?? null,
           count: 0,
           totalLoss: 0,
+          crimeBreakdown: createEmptyCrimeBreakdown(),
+          crimeLoss: createEmptyCrimeBreakdown(),
         };
         d.count++;
         d.totalLoss += amount;
+        d.crimeBreakdown[crimeCategory] += 1;
+        d.crimeLoss[crimeCategory] += amount;
         districtMap.set(app.district.id, d);
       }
 
@@ -628,9 +643,13 @@ export class ApplicationsStatisticsService {
           longitude: app.citizen.neighborhood.longitude ?? null,
           count: 0,
           totalLoss: 0,
+          crimeBreakdown: createEmptyCrimeBreakdown(),
+          crimeLoss: createEmptyCrimeBreakdown(),
         };
         n.count++;
         n.totalLoss += amount;
+        n.crimeBreakdown[crimeCategory] += 1;
+        n.crimeLoss[crimeCategory] += amount;
         neighborhoodMap.set(nKey, n);
       }
 
@@ -883,6 +902,8 @@ export class ApplicationsStatisticsService {
           population: d.population ?? null,
           count: 0,
           totalLoss: 0,
+          crimeBreakdown: createEmptyCrimeBreakdown(),
+          crimeLoss: createEmptyCrimeBreakdown(),
         });
       }
     }

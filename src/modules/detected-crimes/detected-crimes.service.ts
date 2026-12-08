@@ -18,6 +18,11 @@ import { Role } from '../../common/enums/role.enum';
 import type { PaginatedResult } from '../../common/interfaces/pagination.interface';
 import type { JwtAccessPayload } from '../../common/types/jwt-payload.interface';
 import {
+  classifyCrimeCategory,
+  createEmptyCrimeBreakdown,
+  type CrimeCategoryBreakdown,
+} from '../../common/utils/crime-category.util';
+import {
   assertDistrictAccess,
   getAllowedDistrictIds,
   isDistrictScopedRole,
@@ -1246,6 +1251,7 @@ export class DetectedCrimesService {
     const qb = this.repo
       .createQueryBuilder('dc')
       .leftJoin('dc.district', 'district')
+      .leftJoin('dc.crime', 'crime')
       .leftJoin('dc.neighborhood', 'crime_neighborhood')
       .leftJoin('dc.suspects', 'suspects')
       .leftJoin('suspects.citizen', 'citizen')
@@ -1258,6 +1264,9 @@ export class DetectedCrimesService {
         'dc.estimated_damage',
         'district.id',
         'district.name',
+        'crime.id',
+        'crime.article',
+        'crime.title',
         'crime_neighborhood.id',
         'crime_neighborhood.name',
         'crime_neighborhood.district_id',
@@ -1345,6 +1354,8 @@ export class DetectedCrimesService {
         population: number | null;
         count: number;
         totalLoss: number;
+        crimeBreakdown: CrimeCategoryBreakdown;
+        crimeLoss: CrimeCategoryBreakdown;
       }
     >();
     for (const d of scopedDistricts) {
@@ -1357,6 +1368,8 @@ export class DetectedCrimesService {
         population: d.population ?? null,
         count: 0,
         totalLoss: 0,
+        crimeBreakdown: createEmptyCrimeBreakdown(),
+        crimeLoss: createEmptyCrimeBreakdown(),
       });
     }
 
@@ -1371,6 +1384,8 @@ export class DetectedCrimesService {
         longitude: number | null;
         count: number;
         totalLoss: number;
+        crimeBreakdown: CrimeCategoryBreakdown;
+        crimeLoss: CrimeCategoryBreakdown;
       }
     >();
 
@@ -1378,11 +1393,14 @@ export class DetectedCrimesService {
     for (const dc of items) {
       const dmg = Number(dc.estimated_damage) || 0;
       totalDamage += dmg;
+      const crimeCategory = classifyCrimeCategory(dc.crime?.article, dc.crime?.title);
 
       if (dc.district_id && districtMap.has(dc.district_id)) {
         const entry = districtMap.get(dc.district_id)!;
         entry.count += 1;
         entry.totalLoss += dmg;
+        entry.crimeBreakdown[crimeCategory] += 1;
+        entry.crimeLoss[crimeCategory] += dmg;
       }
 
       // 1-ustuvorlik: Jinoyatning o'z mahallasi (neighborhood_id)
@@ -1397,9 +1415,13 @@ export class DetectedCrimesService {
           longitude: n.longitude ?? null,
           count: 0,
           totalLoss: 0,
+          crimeBreakdown: createEmptyCrimeBreakdown(),
+          crimeLoss: createEmptyCrimeBreakdown(),
         };
         existing.count += 1;
         existing.totalLoss += dmg;
+        existing.crimeBreakdown[crimeCategory] += 1;
+        existing.crimeLoss[crimeCategory] += dmg;
         neighborhoodMap.set(n.id, existing);
       } else {
         // 2-ustuvorlik (zaxira): Gumonlanuvchilarning yashash mahallasi
@@ -1417,9 +1439,13 @@ export class DetectedCrimesService {
             longitude: n.longitude ?? null,
             count: 0,
             totalLoss: 0,
+            crimeBreakdown: createEmptyCrimeBreakdown(),
+            crimeLoss: createEmptyCrimeBreakdown(),
           };
           existing.count += 1;
           existing.totalLoss += dmg;
+          existing.crimeBreakdown[crimeCategory] += 1;
+          existing.crimeLoss[crimeCategory] += dmg;
           neighborhoodMap.set(n.id, existing);
         }
       }

@@ -5,6 +5,11 @@ import type { Response } from 'express';
 import { Repository } from 'typeorm';
 
 import type { JwtAccessPayload } from '../../common/types/jwt-payload.interface';
+import {
+  classifyCrimeCategory,
+  createEmptyCrimeBreakdown,
+  type CrimeCategoryBreakdown,
+} from '../../common/utils/crime-category.util';
 import { getAllowedDistrictIds } from '../../common/utils/district-scope.util';
 import { sanitizeExcelValue } from '../../common/utils/excel-style.util';
 import { formatAmountFilterLabel } from '../../common/utils/report-filter.util';
@@ -86,6 +91,8 @@ export interface CriminalCaseMapStatsResponse {
     count: number;
     totalLoss: number;
     percent: number;
+    crimeBreakdown: CrimeCategoryBreakdown;
+    crimeLoss: CrimeCategoryBreakdown;
   }>;
   byNeighborhood: Array<{
     id: string;
@@ -97,6 +104,8 @@ export interface CriminalCaseMapStatsResponse {
     count: number;
     totalLoss: number;
     percent: number;
+    crimeBreakdown: CrimeCategoryBreakdown;
+    crimeLoss: CrimeCategoryBreakdown;
   }>;
 }
 
@@ -873,6 +882,7 @@ export class CriminalCasesStatisticsService {
       .leftJoin('cc.district', 'district')
       .leftJoin('cc.cyber_district', 'cyber_district')
       .leftJoin('cc.neighborhood', 'neighborhood')
+      .leftJoin('cc.crime', 'crime')
       .select('cc.id', 'id')
       .addSelect('cc.district_id', 'district_id')
       .addSelect('district.name', 'district_name')
@@ -885,6 +895,9 @@ export class CriminalCasesStatisticsService {
       .addSelect('neighborhood.longitude', 'neighborhood_longitude')
       .addSelect('cc.damage_amount', 'damage_amount')
       .addSelect('cc.damage_currency', 'damage_currency')
+      .addSelect('cc.article', 'case_article')
+      .addSelect('crime.article', 'crime_article')
+      .addSelect('crime.title', 'crime_title')
       .where('cc.is_deleted = false');
 
     if (period !== 'all') {
@@ -919,6 +932,9 @@ export class CriminalCasesStatisticsService {
         neighborhood_longitude: number | string | null;
         damage_amount: string | null;
         damage_currency: string | null;
+        case_article: string | null;
+        crime_article: string | null;
+        crime_title: string | null;
       }>(),
       this.districtRepo.find({
         relations: { region: true },
@@ -945,6 +961,8 @@ export class CriminalCasesStatisticsService {
         population: number | null;
         count: number;
         totalLoss: number;
+        crimeBreakdown: CrimeCategoryBreakdown;
+        crimeLoss: CrimeCategoryBreakdown;
       }
     >();
     for (const d of scopedDistricts) {
@@ -957,6 +975,8 @@ export class CriminalCasesStatisticsService {
         population: d.population ?? null,
         count: 0,
         totalLoss: 0,
+        crimeBreakdown: createEmptyCrimeBreakdown(),
+        crimeLoss: createEmptyCrimeBreakdown(),
       });
     }
 
@@ -971,6 +991,8 @@ export class CriminalCasesStatisticsService {
         longitude: number | null;
         count: number;
         totalLoss: number;
+        crimeBreakdown: CrimeCategoryBreakdown;
+        crimeLoss: CrimeCategoryBreakdown;
       }
     >();
 
@@ -978,6 +1000,7 @@ export class CriminalCasesStatisticsService {
     for (const c of cases) {
       const loss = getUzsLoss(c.damage_amount, c.damage_currency);
       totalDamage += loss;
+      const crimeCategory = classifyCrimeCategory(c.crime_article || c.case_article, c.crime_title);
 
       const resolvedDistrictId =
         (c.district_id && districtMap.has(c.district_id) ? c.district_id : null) ||
@@ -987,6 +1010,8 @@ export class CriminalCasesStatisticsService {
         const entry = districtMap.get(resolvedDistrictId)!;
         entry.count += 1;
         entry.totalLoss += loss;
+        entry.crimeBreakdown[crimeCategory] += 1;
+        entry.crimeLoss[crimeCategory] += loss;
       }
 
       if (c.neighborhood_id && c.neighborhood_name) {
@@ -1014,9 +1039,13 @@ export class CriminalCasesStatisticsService {
               : null,
           count: 0,
           totalLoss: 0,
+          crimeBreakdown: createEmptyCrimeBreakdown(),
+          crimeLoss: createEmptyCrimeBreakdown(),
         };
         existing.count += 1;
         existing.totalLoss += loss;
+        existing.crimeBreakdown[crimeCategory] += 1;
+        existing.crimeLoss[crimeCategory] += loss;
         neighborhoodMap.set(c.neighborhood_id, existing);
       }
     }
