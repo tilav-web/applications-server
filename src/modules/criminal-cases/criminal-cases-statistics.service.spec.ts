@@ -246,4 +246,107 @@ describe('CriminalCasesStatisticsService', () => {
     expect(platformSolvedReport.summary.totalLoss).toBe(40_000_000);
     expect(platformSolvedReport.rows.find((r) => r.districtId === 'd-koson')?.totalCount).toBe(1);
   });
+
+  it('aggregates map stats by district (including cyber_district fallback) and neighborhood', async () => {
+    const rawCases = [
+      {
+        id: 'cc-1',
+        district_id: 'd-qarshi',
+        district_name: 'Qarshi sh.',
+        cyber_district_id: null,
+        cyber_district_name: null,
+        neighborhood_id: 'm-1',
+        neighborhood_name: 'Mustaqillik MFY',
+        neighborhood_district_id: 'd-qarshi',
+        neighborhood_latitude: '38.861',
+        neighborhood_longitude: '65.792',
+        neighborhood_population: '4200',
+        damage_amount: '5000000',
+        damage_currency: 'UZS',
+      },
+      {
+        id: 'cc-2',
+        district_id: null,
+        district_name: null,
+        cyber_district_id: 'd-koson',
+        cyber_district_name: 'Koson t.',
+        neighborhood_id: null,
+        neighborhood_name: null,
+        neighborhood_district_id: null,
+        neighborhood_latitude: null,
+        neighborhood_longitude: null,
+        neighborhood_population: null,
+        damage_amount: '2500000',
+        damage_currency: 'UZS',
+      },
+    ];
+
+    const ccQb = {
+      leftJoin: jest.fn().mockReturnThis(),
+      select: jest.fn().mockReturnThis(),
+      addSelect: jest.fn().mockReturnThis(),
+      where: jest.fn().mockReturnThis(),
+      andWhere: jest.fn().mockReturnThis(),
+      getRawMany: jest.fn().mockResolvedValue(rawCases),
+    };
+
+    const service = new CriminalCasesStatisticsService(
+      { createQueryBuilder: jest.fn(() => ccQb) } as never,
+      {
+        find: jest.fn().mockResolvedValue([
+          {
+            id: 'd-qarshi',
+            name: 'Qarshi sh.',
+            region_id: 'reg-1',
+            latitude: 38.86,
+            longitude: 65.79,
+            population: 280000,
+            region: { code: 'QASHQADARYO' },
+          },
+          {
+            id: 'd-koson',
+            name: 'Koson t.',
+            region_id: 'reg-1',
+            latitude: 39.03,
+            longitude: 65.58,
+            population: 310000,
+            region: { code: 'QASHQADARYO' },
+          },
+        ]),
+      } as never,
+      { findOne: jest.fn().mockResolvedValue(null) } as never,
+    );
+
+    const mapStats = await service.getMapStats({ period: 'month' }, {
+      sub: 'admin-1',
+      role: Role.ADMIN,
+    } as never);
+
+    expect(mapStats.total).toBe(2);
+    expect(mapStats.totalDamage).toBe(7_500_000);
+    expect(mapStats.byDistrict.find((d) => d.id === 'd-qarshi')).toMatchObject({
+      count: 1,
+      totalLoss: 5_000_000,
+      percent: 50,
+    });
+    expect(mapStats.byDistrict.find((d) => d.id === 'd-koson')).toMatchObject({
+      count: 1,
+      totalLoss: 2_500_000,
+      percent: 50,
+    });
+    expect(mapStats.byNeighborhood).toEqual([
+      {
+        id: 'm-1',
+        name: 'Mustaqillik MFY',
+        district_id: 'd-qarshi',
+        district_name: 'Qarshi sh.',
+        latitude: 38.861,
+        longitude: 65.792,
+        population: 4200,
+        count: 1,
+        totalLoss: 5_000_000,
+        percent: 50,
+      },
+    ]);
+  });
 });

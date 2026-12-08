@@ -182,6 +182,16 @@ export class CriminalCasesController {
     return this.service.getStats({ period, startDate, endDate, district_id }, currentUser);
   }
 
+  @Get('map-stats')
+  getMapStats(
+    @Query('period') period?: string,
+    @Query('startDate') startDate?: string,
+    @Query('endDate') endDate?: string,
+    @CurrentUser() currentUser?: JwtAccessPayload,
+  ) {
+    return this.statisticsService.getMapStats({ period, startDate, endDate }, currentUser);
+  }
+
   @Get('district-report')
   getDistrictReport(
     @Query('period') period?: string,

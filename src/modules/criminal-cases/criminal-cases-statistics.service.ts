@@ -73,6 +73,34 @@ export interface CriminalCasesDistrictReportFilters {
   linkState?: 'linked' | 'unlinked';
 }
 
+export interface CriminalCaseMapStatsResponse {
+  total: number;
+  totalDamage: number;
+  byDistrict: Array<{
+    id: string;
+    name: string;
+    region_id: string | null;
+    latitude: number | null;
+    longitude: number | null;
+    population: number | null;
+    count: number;
+    totalLoss: number;
+    percent: number;
+  }>;
+  byNeighborhood: Array<{
+    id: string;
+    name: string;
+    district_id: string;
+    district_name: string | null;
+    latitude: number | null;
+    longitude: number | null;
+    population: number | null;
+    count: number;
+    totalLoss: number;
+    percent: number;
+  }>;
+}
+
 export interface CriminalCaseDistrictReportResponse {
   period: string;
   startDate: string;
@@ -831,5 +859,196 @@ export class CriminalCasesStatisticsService {
     params.res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
     await wb.xlsx.write(params.res);
     params.res.end();
+  }
+
+  async getMapStats(
+    params: { period?: string; startDate?: string; endDate?: string },
+    currentUser?: JwtAccessPayload,
+  ): Promise<CriminalCaseMapStatsResponse> {
+    const period = params.period || 'month';
+    const { start, end } = this.resolveDateRange(period, params.startDate, params.endDate);
+    const assignedDistrictIds = await getAllowedDistrictIds(this.userRepo, currentUser);
+
+    const ccQb = this.criminalCaseRepo
+      .createQueryBuilder('cc')
+      .leftJoin('cc.district', 'district')
+      .leftJoin('cc.cyber_district', 'cyber_district')
+      .leftJoin('cc.neighborhood', 'neighborhood')
+      .select('cc.id', 'id')
+      .addSelect('cc.district_id', 'district_id')
+      .addSelect('district.name', 'district_name')
+      .addSelect('cc.cyber_district_id', 'cyber_district_id')
+      .addSelect('cyber_district.name', 'cyber_district_name')
+      .addSelect('cc.neighborhood_id', 'neighborhood_id')
+      .addSelect('neighborhood.name', 'neighborhood_name')
+      .addSelect('neighborhood.district_id', 'neighborhood_district_id')
+      .addSelect('neighborhood.latitude', 'neighborhood_latitude')
+      .addSelect('neighborhood.longitude', 'neighborhood_longitude')
+      .addSelect('neighborhood.population', 'neighborhood_population')
+      .addSelect('cc.damage_amount', 'damage_amount')
+      .addSelect('cc.damage_currency', 'damage_currency')
+      .where('cc.is_deleted = false');
+
+    if (period !== 'all') {
+      ccQb.andWhere(
+        'COALESCE(cc.initiated_at, cc.registered_at, cc.created_at) BETWEEN :start AND :end',
+        { start, end },
+      );
+    }
+
+    if (assignedDistrictIds !== null) {
+      if (assignedDistrictIds.length > 0) {
+        ccQb.andWhere(
+          '(cc.district_id IN (:...userDistricts) OR cc.cyber_district_id IN (:...userDistricts))',
+          { userDistricts: assignedDistrictIds },
+        );
+      } else {
+        ccQb.andWhere('1 = 0');
+      }
+    }
+
+    const [cases, allDistrictsRaw] = await Promise.all([
+      ccQb.getRawMany<{
+        id: string;
+        district_id: string | null;
+        district_name: string | null;
+        cyber_district_id: string | null;
+        cyber_district_name: string | null;
+        neighborhood_id: string | null;
+        neighborhood_name: string | null;
+        neighborhood_district_id: string | null;
+        neighborhood_latitude: number | string | null;
+        neighborhood_longitude: number | string | null;
+        neighborhood_population: number | string | null;
+        damage_amount: string | null;
+        damage_currency: string | null;
+      }>(),
+      this.districtRepo.find({
+        relations: { region: true },
+        order: { name: 'ASC' },
+      }),
+    ]);
+
+    const allDistricts = allDistrictsRaw.filter(
+      (d) => !d.region || d.region.code === 'QASHQADARYO',
+    );
+    const scopedDistricts =
+      assignedDistrictIds !== null
+        ? allDistricts.filter((d) => assignedDistrictIds.includes(d.id))
+        : allDistricts;
+
+    const districtMap = new Map<
+      string,
+      {
+        id: string;
+        name: string;
+        region_id: string | null;
+        latitude: number | null;
+        longitude: number | null;
+        population: number | null;
+        count: number;
+        totalLoss: number;
+      }
+    >();
+    for (const d of scopedDistricts) {
+      districtMap.set(d.id, {
+        id: d.id,
+        name: d.name || '',
+        region_id: d.region_id ?? null,
+        latitude: d.latitude ?? null,
+        longitude: d.longitude ?? null,
+        population: d.population ?? null,
+        count: 0,
+        totalLoss: 0,
+      });
+    }
+
+    const neighborhoodMap = new Map<
+      string,
+      {
+        id: string;
+        name: string;
+        district_id: string;
+        district_name: string | null;
+        latitude: number | null;
+        longitude: number | null;
+        population: number | null;
+        count: number;
+        totalLoss: number;
+      }
+    >();
+
+    let totalDamage = 0;
+    for (const c of cases) {
+      const loss = getUzsLoss(c.damage_amount, c.damage_currency);
+      totalDamage += loss;
+
+      const resolvedDistrictId =
+        (c.district_id && districtMap.has(c.district_id) ? c.district_id : null) ||
+        (c.cyber_district_id && districtMap.has(c.cyber_district_id) ? c.cyber_district_id : null);
+
+      if (resolvedDistrictId) {
+        const entry = districtMap.get(resolvedDistrictId)!;
+        entry.count += 1;
+        entry.totalLoss += loss;
+      }
+
+      if (c.neighborhood_id && c.neighborhood_name) {
+        const existing = neighborhoodMap.get(c.neighborhood_id) || {
+          id: c.neighborhood_id,
+          name: c.neighborhood_name,
+          district_id:
+            c.neighborhood_district_id ||
+            resolvedDistrictId ||
+            c.district_id ||
+            c.cyber_district_id ||
+            '',
+          district_name:
+            (resolvedDistrictId ? districtMap.get(resolvedDistrictId)?.name : null) ||
+            c.district_name ||
+            c.cyber_district_name ||
+            null,
+          latitude:
+            c.neighborhood_latitude !== null && c.neighborhood_latitude !== undefined
+              ? Number(c.neighborhood_latitude)
+              : null,
+          longitude:
+            c.neighborhood_longitude !== null && c.neighborhood_longitude !== undefined
+              ? Number(c.neighborhood_longitude)
+              : null,
+          population:
+            c.neighborhood_population !== null && c.neighborhood_population !== undefined
+              ? Number(c.neighborhood_population)
+              : null,
+          count: 0,
+          totalLoss: 0,
+        };
+        existing.count += 1;
+        existing.totalLoss += loss;
+        neighborhoodMap.set(c.neighborhood_id, existing);
+      }
+    }
+
+    const total = cases.length;
+    const byDistrict = Array.from(districtMap.values())
+      .sort((a, b) => b.count - a.count)
+      .map((d) => ({
+        ...d,
+        percent: total > 0 ? Math.round((d.count / total) * 100) : 0,
+      }));
+
+    const byNeighborhood = Array.from(neighborhoodMap.values())
+      .sort((a, b) => b.count - a.count)
+      .map((n) => ({
+        ...n,
+        percent: total > 0 ? Math.round((n.count / total) * 100) : 0,
+      }));
+
+    return {
+      total,
+      totalDamage,
+      byDistrict,
+      byNeighborhood,
+    };
   }
 }
