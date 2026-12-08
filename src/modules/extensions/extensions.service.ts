@@ -163,9 +163,9 @@ const DEFAULT_VOICE_MODELS: ReadonlyArray<PublicExtensionModelAsset> = [
     kind: 'llm',
     filename: 'e-cyber-qwen3-4b-q4_k_m.gguf',
     langs: ['uz', 'ru', 'en'],
-    size_bytes: 2_500_000_000,
+    size_bytes: 2_497_280_768,
     download_url: '/downloads/models/e-cyber-qwen3-4b-q4_k_m.gguf',
-    sha256: null,
+    sha256: 'b2ca27645b851540e023e31e76269965a0df628f05acb37b6bfd5eac2d861f86',
     required: false,
   },
   {
