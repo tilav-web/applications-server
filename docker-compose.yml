@@ -159,11 +159,12 @@ services:
       - uvd_app_network
 
   # ---------------------------------------------------------------------------
-  # MinIO S3 Object Storage (non-root)
+  # MinIO S3 Object Storage (Chainguard minimal image, pinned by digest)
   # ---------------------------------------------------------------------------
   minio:
-    image: minio/minio:RELEASE.2025-02-28T09-55-16Z
+    image: cgr.dev/chainguard/minio@sha256:2136d593beacf4461187035eca949fe49abd589d5079735025c711ca58fee0c8
     container_name: uvd_app_minio
+    user: '0:0'
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
@@ -171,6 +172,7 @@ services:
     cpus: 1.5
     pids_limit: 256
     logging: *default-logging
+    entrypoint: minio
     command: server /data --console-address ":9001"
     ports:
       - '127.0.0.1:${MINIO_EXTERNAL_PORT:-9200}:9000' # MinIO S3 API (faqat localhost)
@@ -181,7 +183,7 @@ services:
     volumes:
       - minio_data:/data
     healthcheck:
-      test: ['CMD', 'curl', '-sf', 'http://127.0.0.1:9000/minio/health/live']
+      test: ['CMD', 'mc', 'ready', 'local']
       interval: 10s
       timeout: 5s
       retries: 5
