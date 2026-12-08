@@ -194,7 +194,7 @@ services:
   # ONLYOFFICE Document Server (loopback only — proxied via Nginx/Backend)
   # ---------------------------------------------------------------------------
   onlyoffice:
-    image: onlyoffice/documentserver:8.3
+    image: onlyoffice/documentserver@sha256:ca17889f10b11141cc6441836aebdd2835cf3e1b49681b2fd6e155c94b7850b3
     container_name: uvd_app_onlyoffice
     restart: unless-stopped
     # Note: ONLYOFFICE entrypoint switches UIDs internally (supervisor/ds), so no-new-privileges is omitted.
