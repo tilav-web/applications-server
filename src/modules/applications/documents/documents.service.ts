@@ -15,6 +15,7 @@ import {
   isDistrictScopedRole,
 } from '../../../common/utils/district-scope.util';
 import { escapeLikePattern } from '../../../common/utils/normalization.util';
+import { parseUuidFilterList } from '../../../common/utils/report-filter.util';
 import { DetectedCrime } from '../../detected-crimes/entities/detected-crime.entity';
 import { MinioService } from '../../minio/minio.service';
 import { User } from '../../users/user.entity';
@@ -1265,7 +1266,14 @@ export class DocumentsService {
         qb.andWhere('app.district_id = :district_id', { district_id: filters.district_id.trim() });
       }
       if (typeof filters.crime_id === 'string' && filters.crime_id.trim()) {
-        qb.andWhere('app.crime_id = :crime_id', { crime_id: filters.crime_id.trim() });
+        const crimeIds = parseUuidFilterList(filters.crime_id);
+        if (crimeIds.length === 1) {
+          qb.andWhere('app.crime_id = :crime_id', { crime_id: crimeIds[0] });
+        } else if (crimeIds.length > 1) {
+          qb.andWhere('app.crime_id IN (:...crime_ids)', { crime_ids: crimeIds });
+        } else {
+          qb.andWhere('app.crime_id = :crime_id', { crime_id: filters.crime_id.trim() });
+        }
       }
       if (typeof filters.crime_method_id === 'string' && filters.crime_method_id.trim()) {
         qb.andWhere('app.crime_method_id = :crime_method_id', {

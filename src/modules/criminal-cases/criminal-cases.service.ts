@@ -21,7 +21,10 @@ import {
   sqlDualScriptLike,
 } from '../../common/utils/dual-script-search.util';
 import { escapeLikePattern, normalizeApostrophes } from '../../common/utils/normalization.util';
-import { parseOptionalReportNumber } from '../../common/utils/report-filter.util';
+import {
+  parseOptionalReportNumber,
+  parseUuidFilterList,
+} from '../../common/utils/report-filter.util';
 import { cyrillicToLatinNormalized } from '../../common/utils/uzbek-latin.util';
 import { Application } from '../applications/application.entity';
 import { ApplicationStatusHistory } from '../applications/application-status-history.entity';
@@ -255,9 +258,14 @@ export class CriminalCasesService {
       });
     }
 
-    const crimeId = assertOptionalUuid(query.crime_id, 'crime_id');
-    if (crimeId) {
-      qb.andWhere('cc.crime_id = :crimeId', { crimeId });
+    const crimeIds = parseUuidFilterList(query.crime_id, {
+      strict: true,
+      fieldName: 'crime_id',
+    });
+    if (crimeIds.length === 1) {
+      qb.andWhere('cc.crime_id = :crimeId', { crimeId: crimeIds[0] });
+    } else if (crimeIds.length > 1) {
+      qb.andWhere('cc.crime_id IN (:...crimeIds)', { crimeIds });
     }
 
     const crimeMethodId = assertOptionalUuid(query.crime_method_id, 'crime_method_id');

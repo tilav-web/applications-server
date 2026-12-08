@@ -19,6 +19,7 @@ import {
   escapeLikePattern,
   normalizeApostrophes,
 } from '../../../../common/utils/normalization.util';
+import { parseUuidFilterList } from '../../../../common/utils/report-filter.util';
 import { cyrillicToLatinNormalized } from '../../../../common/utils/uzbek-latin.util';
 import { Crime } from '../crime.entity';
 import { CrimeMethod } from './crime-method.entity';
@@ -490,12 +491,21 @@ export class CrimeMethodsService implements OnApplicationBootstrap {
     }
 
     if (crimeId && crimeId.trim()) {
-      // Ushbu jinoyat turiga bog'langan usullar YOKI hech bir jinoyat turiga bog'lanmagan (umumiy) usullar
-      qb.andWhere(
-        `(EXISTS (SELECT 1 FROM crime_method_crimes cmc WHERE cmc.crime_method_id = cm.id AND cmc.crime_id = :crimeId)
-          OR NOT EXISTS (SELECT 1 FROM crime_method_crimes cmc2 WHERE cmc2.crime_method_id = cm.id))`,
-        { crimeId: crimeId.trim() },
-      );
+      const crimeIds = parseUuidFilterList(crimeId);
+      // Ushbu jinoyat tur(lar)iga bog'langan usullar YOKI umumiy usullar
+      if (crimeIds.length > 1) {
+        qb.andWhere(
+          `(EXISTS (SELECT 1 FROM crime_method_crimes cmc WHERE cmc.crime_method_id = cm.id AND cmc.crime_id IN (:...crimeIds))
+            OR NOT EXISTS (SELECT 1 FROM crime_method_crimes cmc2 WHERE cmc2.crime_method_id = cm.id))`,
+          { crimeIds },
+        );
+      } else {
+        qb.andWhere(
+          `(EXISTS (SELECT 1 FROM crime_method_crimes cmc WHERE cmc.crime_method_id = cm.id AND cmc.crime_id = :crimeId)
+            OR NOT EXISTS (SELECT 1 FROM crime_method_crimes cmc2 WHERE cmc2.crime_method_id = cm.id))`,
+          { crimeId: crimeIds[0] || crimeId.trim() },
+        );
+      }
     }
 
     qb.skip((page - 1) * limit).take(limit);
@@ -527,12 +537,21 @@ export class CrimeMethodsService implements OnApplicationBootstrap {
       .addOrderBy('field.sort_order', 'ASC');
 
     if (crimeId && crimeId.trim()) {
-      // Tanlangan jinoyat turiga biriktirilgan usullar + hech bir turga bog'lanmagan umumiy usullar
-      qb.andWhere(
-        `(EXISTS (SELECT 1 FROM crime_method_crimes cmc WHERE cmc.crime_method_id = cm.id AND cmc.crime_id = :crimeId)
-          OR NOT EXISTS (SELECT 1 FROM crime_method_crimes cmc2 WHERE cmc2.crime_method_id = cm.id))`,
-        { crimeId: crimeId.trim() },
-      );
+      const crimeIds = parseUuidFilterList(crimeId);
+      // Tanlangan jinoyat tur(lar)iga biriktirilgan usullar + umumiy usullar
+      if (crimeIds.length > 1) {
+        qb.andWhere(
+          `(EXISTS (SELECT 1 FROM crime_method_crimes cmc WHERE cmc.crime_method_id = cm.id AND cmc.crime_id IN (:...crimeIds))
+            OR NOT EXISTS (SELECT 1 FROM crime_method_crimes cmc2 WHERE cmc2.crime_method_id = cm.id))`,
+          { crimeIds },
+        );
+      } else {
+        qb.andWhere(
+          `(EXISTS (SELECT 1 FROM crime_method_crimes cmc WHERE cmc.crime_method_id = cm.id AND cmc.crime_id = :crimeId)
+            OR NOT EXISTS (SELECT 1 FROM crime_method_crimes cmc2 WHERE cmc2.crime_method_id = cm.id))`,
+          { crimeId: crimeIds[0] || crimeId.trim() },
+        );
+      }
     }
 
     const items = await qb.getMany();

@@ -1,3 +1,38 @@
+import { BadRequestException } from '@nestjs/common';
+
+const FILTER_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * Bitta yoki vergul bilan ajratilgan UUID ro'yxatini tahlil qiladi (masalan: "uuid1,uuid2").
+ */
+export function parseUuidFilterList(
+  value?: string | null,
+  options?: { strict?: boolean; fieldName?: string },
+): string[] {
+  if (!value || typeof value !== 'string') return [];
+  const rawParts = value
+    .split(',')
+    .map((part) => part.trim())
+    .filter(Boolean);
+  if (rawParts.length === 0) return [];
+
+  const unique: string[] = [];
+  const seen = new Set<string>();
+  for (const id of rawParts) {
+    if (!FILTER_UUID_RE.test(id)) {
+      if (options?.strict) {
+        throw new BadRequestException(`Noto'g'ri UUID formati: ${options.fieldName || 'id'}`);
+      }
+      continue;
+    }
+    if (!seen.has(id)) {
+      seen.add(id);
+      unique.push(id);
+    }
+  }
+  return unique;
+}
+
 export function parseOptionalReportNumber(value?: string | number | null): number | undefined {
   if (value === undefined || value === null) return undefined;
   const normalized = String(value).replace(/\s+/g, '').trim();

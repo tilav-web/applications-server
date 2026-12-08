@@ -24,6 +24,7 @@ import {
   sqlDualScriptLike,
 } from '../../common/utils/dual-script-search.util';
 import { escapeLikePattern } from '../../common/utils/normalization.util';
+import { parseUuidFilterList } from '../../common/utils/report-filter.util';
 import { IntelligenceSyncService } from '../intelligence/intelligence-sync.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { SlaQueueService } from '../notifications/sla-queue.service';
@@ -768,7 +769,14 @@ export class ApplicationsService {
     }
 
     if (crime_id && crime_id.trim()) {
-      qb.andWhere('app.crime_id = :crime_id', { crime_id: crime_id.trim() });
+      const crimeIds = parseUuidFilterList(crime_id);
+      if (crimeIds.length === 1) {
+        qb.andWhere('app.crime_id = :crime_id', { crime_id: crimeIds[0] });
+      } else if (crimeIds.length > 1) {
+        qb.andWhere('app.crime_id IN (:...crime_ids)', { crime_ids: crimeIds });
+      } else {
+        qb.andWhere('app.crime_id = :crime_id', { crime_id: crime_id.trim() });
+      }
     }
 
     if (crime_method_id && crime_method_id.trim()) {
