@@ -207,6 +207,7 @@ interface CachedAssetDigest {
 export class ExtensionsService implements OnModuleInit {
   private readonly logger = new Logger(ExtensionsService.name);
   private readonly assetDigestCache = new Map<string, CachedAssetDigest>();
+  private readonly inFlightDigests = new Map<string, Promise<string>>();
 
   constructor(
     @InjectRepository(Extension)
@@ -603,13 +604,35 @@ export class ExtensionsService implements OnModuleInit {
           return { size: cached.size, sha256: cached.sha256, signature_ed25519: signature };
         }
 
-        const sha256 = await new Promise<string>((resolve, reject) => {
-          const hash = createHash('sha256');
-          const stream = createReadStream(fullPath);
-          stream.on('data', (chunk) => hash.update(chunk));
-          stream.on('end', () => resolve(hash.digest('hex')));
-          stream.on('error', reject);
-        });
+        // 1. Katta GGUF/ZIP fayllarni HTTP so'rovda qayta xeshlamaslik uchun .sha256 sidecar faylni tekshiramiz
+        let sha256: string | null = null;
+        try {
+          const rawSidecar = (await readFile(`${fullPath}.sha256`, 'utf8')).trim();
+          const firstToken = rawSidecar.split(/\s+/)[0] ?? '';
+          if (/^[a-fA-F0-9]{64}$/.test(firstToken)) {
+            sha256 = firstToken.toLowerCase();
+          }
+        } catch {
+          // Optional sidecar .sha256 not present — fall back to deduplicated streaming hash
+        }
+
+        if (!sha256) {
+          const dedupKey = `${fullPath}:${info.mtimeMs}:${info.size}`;
+          let pending = this.inFlightDigests.get(dedupKey);
+          if (!pending) {
+            pending = new Promise<string>((resolve, reject) => {
+              const hash = createHash('sha256');
+              const stream = createReadStream(fullPath);
+              stream.on('data', (chunk) => hash.update(chunk));
+              stream.on('end', () => resolve(hash.digest('hex')));
+              stream.on('error', reject);
+            }).finally(() => {
+              this.inFlightDigests.delete(dedupKey);
+            });
+            this.inFlightDigests.set(dedupKey, pending);
+          }
+          sha256 = await pending;
+        }
 
         this.assetDigestCache.set(fullPath, {
           mtimeMs: info.mtimeMs,

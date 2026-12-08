@@ -5,6 +5,7 @@ import { ApplicationsModule } from '../applications/applications.module';
 import { AuthModule } from '../auth/auth.module';
 import { CriminalCasesModule } from '../criminal-cases/criminal-cases.module';
 import { DetectedCrimesModule } from '../detected-crimes/detected-crimes.module';
+import { MinioModule } from '../minio/minio.module';
 import { NotificationsModule } from '../notifications/notifications.module';
 import { RedisModule } from '../redis/redis.module';
 import { User } from '../users/user.entity';
@@ -15,6 +16,7 @@ import { ImportJobsService } from './import-jobs.service';
   imports: [
     TypeOrmModule.forFeature([User]),
     AuthModule,
+    MinioModule,
     RedisModule,
     NotificationsModule,
     ApplicationsModule,

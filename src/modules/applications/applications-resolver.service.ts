@@ -7,6 +7,10 @@ import {
 import { InjectRepository } from '@nestjs/typeorm';
 import { type EntityManager, ILike, Repository } from 'typeorm';
 
+import {
+  insertOrRecoverUnique,
+  runWithUniqueSavepoint,
+} from '../../common/database/pg-savepoint.util';
 import { TransferCustomFieldType } from '../../common/enums/transfer-custom-field-type.enum';
 import { TransferDestinationType } from '../../common/enums/transfer-destination-type.enum';
 import { normalizeForDualScriptSearch } from '../../common/utils/dual-script-search.util';
@@ -115,18 +119,12 @@ export class ApplicationsResolverService {
       });
     let m = await findExisting();
     if (!m) {
-      try {
-        m = await neighborhoodRepo.save(
-          neighborhoodRepo.create({ name: clean, district_id: districtId }),
-        );
-      } catch (err) {
-        if (isPgUniqueViolation(err)) {
-          m = await findExisting();
-          if (!m) throw err;
-        } else {
-          throw err;
-        }
-      }
+      m = await insertOrRecoverUnique(
+        neighborhoodRepo,
+        () =>
+          neighborhoodRepo.save(neighborhoodRepo.create({ name: clean, district_id: districtId })),
+        findExisting,
+      );
     }
     return m.id;
   }
@@ -147,16 +145,11 @@ export class ApplicationsResolverService {
       });
     let b = await findExisting();
     if (!b) {
-      try {
-        b = await bankRepo.save(bankRepo.create({ name: clean, mfo: mfo?.trim() || null }));
-      } catch (err) {
-        if (isPgUniqueViolation(err)) {
-          b = await findExisting();
-          if (!b) throw err;
-        } else {
-          throw err;
-        }
-      }
+      b = await insertOrRecoverUnique(
+        bankRepo,
+        () => bankRepo.save(bankRepo.create({ name: clean, mfo: mfo?.trim() || null })),
+        findExisting,
+      );
     }
     return b.id;
   }
@@ -184,18 +177,12 @@ export class ApplicationsResolverService {
       });
     let prov = await findExisting();
     if (!prov) {
-      try {
-        prov = await paymentProviderRepo.save(
-          paymentProviderRepo.create({ name: clean, code: code || null }),
-        );
-      } catch (err) {
-        if (isPgUniqueViolation(err)) {
-          prov = await findExisting();
-          if (!prov) throw err;
-        } else {
-          throw err;
-        }
-      }
+      prov = await insertOrRecoverUnique(
+        paymentProviderRepo,
+        () =>
+          paymentProviderRepo.save(paymentProviderRepo.create({ name: clean, code: code || null })),
+        findExisting,
+      );
     }
     return prov.id;
   }
@@ -227,26 +214,22 @@ export class ApplicationsResolverService {
       });
     let cr = await findExisting();
     if (!cr) {
-      try {
-        cr = await crimeRepo.save(
-          crimeRepo.create({
-            article: cleanArt,
-            title: rawTitle?.trim()
-              ? formatTitleCase(normalizeApostrophes(cyrillicToLatinNormalized(rawTitle)).trim())
-              : cleanArt,
-            category: category || null,
-            description: description || null,
-            scope: 'APPLICATION',
-          }),
-        );
-      } catch (err) {
-        if (isPgUniqueViolation(err)) {
-          cr = await findExisting();
-          if (!cr) throw err;
-        } else {
-          throw err;
-        }
-      }
+      cr = await insertOrRecoverUnique(
+        crimeRepo,
+        () =>
+          crimeRepo.save(
+            crimeRepo.create({
+              article: cleanArt,
+              title: rawTitle?.trim()
+                ? formatTitleCase(normalizeApostrophes(cyrillicToLatinNormalized(rawTitle)).trim())
+                : cleanArt,
+              category: category || null,
+              description: description || null,
+              scope: 'APPLICATION',
+            }),
+          ),
+        findExisting,
+      );
     }
     return cr.id;
   }
@@ -335,18 +318,18 @@ export class ApplicationsResolverService {
     };
     return Boolean(
       str('full_name') ||
-        str('passport') ||
-        str('pinfl') ||
-        str('phone_number') ||
-        str('birth_date') ||
-        str('gender') ||
-        str('address') ||
-        str('district_id') ||
-        str('neighborhood_id') ||
-        str('occupation_category_id') ||
-        str('occupation_id') ||
-        str('workplace_id') ||
-        str('work_position'),
+      str('passport') ||
+      str('pinfl') ||
+      str('phone_number') ||
+      str('birth_date') ||
+      str('gender') ||
+      str('address') ||
+      str('district_id') ||
+      str('neighborhood_id') ||
+      str('occupation_category_id') ||
+      str('occupation_id') ||
+      str('workplace_id') ||
+      str('work_position'),
     );
   }
 
@@ -355,7 +338,8 @@ export class ApplicationsResolverService {
     citizenId?: string | null,
     owner?: Record<string, unknown> | null,
   ): Promise<string | null> {
-    const cleanCitizenId = typeof citizenId === 'string' && citizenId.trim() ? citizenId.trim() : null;
+    const cleanCitizenId =
+      typeof citizenId === 'string' && citizenId.trim() ? citizenId.trim() : null;
     const hasOwnerData = this.hasInlineOwnerValues(owner);
 
     if (!cleanCitizenId && !hasOwnerData) return null;
@@ -508,11 +492,13 @@ export class ApplicationsResolverService {
 
     const created = citizenRepo.create({});
     applyPartialFields(created, owner, true);
-    try {
-      const saved = await citizenRepo.save(created);
-      return saved.id;
-    } catch (err) {
-      if (isPgUniqueViolation(err)) {
+    return runWithUniqueSavepoint(
+      manager,
+      async () => {
+        const saved = await citizenRepo.save(created);
+        return saved.id;
+      },
+      async () => {
         const raced =
           (cleanPinfl ? await citizenRepo.findOne({ where: { pinfl: cleanPinfl } }) : null) ||
           (cleanPassport
@@ -522,9 +508,8 @@ export class ApplicationsResolverService {
         throw new ConflictException(
           'Ushbu pasport yoki JShShIR (PINFL) bazada boshqa fuqaroga tegishli',
         );
-      }
-      throw err;
-    }
+      },
+    );
   }
 
   private async attachCardPhoneAndOwner(
@@ -548,15 +533,11 @@ export class ApplicationsResolverService {
     // 1. Yagona phones master jadvalidan topish yoki 1 marta yaratish (AGENTS.md 1.A)
     let phone = await phoneRepo.findOne({ where: { phone_number: cleanPhone } });
     if (!phone) {
-      try {
-        phone = await phoneRepo.save(phoneRepo.create({ phone_number: cleanPhone }));
-      } catch (err) {
-        if (isPgUniqueViolation(err)) {
-          phone = await phoneRepo.findOne({ where: { phone_number: cleanPhone } });
-        } else {
-          throw err;
-        }
-      }
+      phone = await runWithUniqueSavepoint(
+        manager,
+        () => phoneRepo.save(phoneRepo.create({ phone_number: cleanPhone })),
+        () => phoneRepo.findOne({ where: { phone_number: cleanPhone } }),
+      );
     }
     if (!phone) return;
 
@@ -624,18 +605,20 @@ export class ApplicationsResolverService {
         await cardPhoneRepo.save(existingForPhone);
       }
     } else {
-      try {
-        await cardPhoneRepo.save(
-          cardPhoneRepo.create({
-            card_id: cardId,
-            phone_id: phone.id,
-            is_active: true,
-            link_type: resolvedLinkType,
-          }),
-        );
-      } catch (err) {
-        if (!isPgUniqueViolation(err)) throw err;
-      }
+      await runWithUniqueSavepoint(
+        manager,
+        async () => {
+          await cardPhoneRepo.save(
+            cardPhoneRepo.create({
+              card_id: cardId,
+              phone_id: phone.id,
+              is_active: true,
+              link_type: resolvedLinkType,
+            }),
+          );
+        },
+        () => Promise.resolve(),
+      );
     }
   }
 
@@ -739,23 +722,19 @@ export class ApplicationsResolverService {
       if (cleanedNumber && cleanedNumber.length >= 8) {
         let existing = await cardRepo.findOne({ where: { card_number: cleanedNumber } });
         if (!existing) {
-          try {
-            existing = await cardRepo.save(
-              cardRepo.create({
-                card_number: cleanedNumber,
-                expire_date: params.cardExpire || null,
-                full_name: formattedName,
-                bank_id: resolvedBankId,
-              }),
-            );
-          } catch (err) {
-            if (isPgUniqueViolation(err)) {
-              existing = await cardRepo.findOne({ where: { card_number: cleanedNumber } });
-              if (!existing) throw err;
-            } else {
-              throw err;
-            }
-          }
+          existing = await insertOrRecoverUnique(
+            manager,
+            () =>
+              cardRepo.save(
+                cardRepo.create({
+                  card_number: cleanedNumber,
+                  expire_date: params.cardExpire || null,
+                  full_name: formattedName,
+                  bank_id: resolvedBankId,
+                }),
+              ),
+            () => cardRepo.findOne({ where: { card_number: cleanedNumber } }),
+          );
         } else {
           let dirty = false;
           if (formattedName && !existing.full_name) {
@@ -973,34 +952,31 @@ export class ApplicationsResolverService {
             where: { type: identType, normalized_value: normalized },
           });
           if (!ident) {
-            try {
-              ident = await identRepo.save(
-                identRepo.create({
-                  type: identType,
-                  type_label:
-                    destPlatform ||
-                    getIdentifierTypeLabel(
-                      identType,
-                      destinationType === TransferDestinationType.CRYPTO
-                        ? 'Kripto-hamyon / Birja'
-                        : destinationType === TransferDestinationType.BANK_ACCOUNT
-                          ? 'Bank hisob raqami'
-                          : 'Onlayn tizim / Profil',
-                    ),
-                  raw_value: destValue,
-                  normalized_value: normalized,
-                }),
-              );
-            } catch (err) {
-              if (isPgUniqueViolation(err)) {
-                ident = await identRepo.findOne({
+            ident = await insertOrRecoverUnique(
+              manager,
+              () =>
+                identRepo.save(
+                  identRepo.create({
+                    type: identType,
+                    type_label:
+                      destPlatform ||
+                      getIdentifierTypeLabel(
+                        identType,
+                        destinationType === TransferDestinationType.CRYPTO
+                          ? 'Kripto-hamyon / Birja'
+                          : destinationType === TransferDestinationType.BANK_ACCOUNT
+                            ? 'Bank hisob raqami'
+                            : 'Onlayn tizim / Profil',
+                      ),
+                    raw_value: destValue,
+                    normalized_value: normalized,
+                  }),
+                ),
+              () =>
+                identRepo.findOne({
                   where: { type: identType, normalized_value: normalized },
-                });
-                if (!ident) throw err;
-              } else {
-                throw err;
-              }
-            }
+                }),
+            );
           }
           receiverIdentifierId = ident.id;
         }
@@ -1381,11 +1357,13 @@ export class ApplicationsResolverService {
               district_id: citDistrictId,
               neighborhood_id: citNeighborhoodId,
             });
-            try {
-              const savedCitizen = await citizenRepo.save(createdCitizen);
-              citizenId = savedCitizen.id;
-            } catch (err) {
-              if (isPgUniqueViolation(err)) {
+            citizenId = await runWithUniqueSavepoint(
+              manager,
+              async () => {
+                const savedCitizen = await citizenRepo.save(createdCitizen);
+                return savedCitizen.id;
+              },
+              async () => {
                 const raced =
                   (pass ? await citizenRepo.findOne({ where: { passport: pass } }) : null) ||
                   (pinfl ? await citizenRepo.findOne({ where: { pinfl } }) : null);
@@ -1394,23 +1372,20 @@ export class ApplicationsResolverService {
                   (!pass || !raced.passport || raced.passport === pass) &&
                   (!pinfl || !raced.pinfl || raced.pinfl === pinfl)
                 ) {
-                  citizenId = raced.id;
-                } else {
-                  throw new ConflictException(
-                    'Fuqaro identifikatori (pasport yoki JSHSHIR) boshqa profilga biriktirilgan',
-                  );
+                  return raced.id;
                 }
-              } else {
-                throw err;
-              }
-            }
+                throw new ConflictException(
+                  'Fuqaro identifikatori (pasport yoki JSHSHIR) boshqa profilga biriktirilgan',
+                );
+              },
+            );
           }
         }
       }
 
       // 2. Yangi yoki mavjud Karta (inline_card)
       if (f.inline_card) {
-        const cdData = f.inline_card as Record<string, unknown>;
+        const cdData = f.inline_card;
         const rawCardNum = typeof cdData.card_number === 'string' ? cdData.card_number : undefined;
         const cleaned = normalizeCardNumber(rawCardNum);
         if (cleaned && cleaned.length < 8) {
@@ -1432,24 +1407,20 @@ export class ApplicationsResolverService {
         if (!cardId && cleaned) {
           let existingCard = await cardRepo.findOne({ where: { card_number: cleaned } });
           if (!existingCard) {
-            try {
-              existingCard = await cardRepo.save(
-                cardRepo.create({
-                  card_number: cleaned,
-                  expire_date: rawExpire,
-                  full_name: cardFullName,
-                  bank_id: bankId,
-                  citizen_id: citizenId || rawCardCitizenId || null,
-                }),
-              );
-            } catch (err) {
-              if (isPgUniqueViolation(err)) {
-                existingCard = await cardRepo.findOne({ where: { card_number: cleaned } });
-                if (!existingCard) throw err;
-              } else {
-                throw err;
-              }
-            }
+            existingCard = await insertOrRecoverUnique(
+              manager,
+              () =>
+                cardRepo.save(
+                  cardRepo.create({
+                    card_number: cleaned,
+                    expire_date: rawExpire,
+                    full_name: cardFullName,
+                    bank_id: bankId,
+                    citizen_id: citizenId || rawCardCitizenId || null,
+                  }),
+                ),
+              () => cardRepo.findOne({ where: { card_number: cleaned } }),
+            );
           } else {
             let dirty = false;
             if (cardFullName && !existingCard.full_name) {
@@ -1893,11 +1864,13 @@ export class ApplicationsResolverService {
             occupation_category_id: data.occupation_category_id || null,
             occupation_id: data.occupation_id || null,
           });
-          try {
-            const saved = await citizenRepo.save(newCitizen);
-            citizenId = saved.id;
-          } catch (err) {
-            if (isPgUniqueViolation(err)) {
+          citizenId = await runWithUniqueSavepoint(
+            manager,
+            async () => {
+              const saved = await citizenRepo.save(newCitizen);
+              return saved.id;
+            },
+            async () => {
               const raced =
                 (cleanPassport
                   ? await citizenRepo.findOne({ where: { passport: cleanPassport } })
@@ -1908,16 +1881,13 @@ export class ApplicationsResolverService {
                 (!cleanPassport || !raced.passport || raced.passport === cleanPassport) &&
                 (!cleanPinfl || !raced.pinfl || raced.pinfl === cleanPinfl)
               ) {
-                citizenId = raced.id;
-              } else {
-                throw new ConflictException(
-                  'Fuqaro identifikatori (pasport yoki JSHSHIR) boshqa profilga biriktirilgan',
-                );
+                return raced.id;
               }
-            } else {
-              throw err;
-            }
-          }
+              throw new ConflictException(
+                'Fuqaro identifikatori (pasport yoki JSHSHIR) boshqa profilga biriktirilgan',
+              );
+            },
+          );
         }
       }
     }
@@ -1939,7 +1909,7 @@ export class ApplicationsResolverService {
 
     // 4. Plastik karta (Asosiy / Jabrlanuvchi kartasi)
     if (dto.card_data && Object.keys(dto.card_data).length > 0) {
-      const data = dto.card_data as Record<string, unknown>;
+      const data = dto.card_data;
       const rawCardNum = typeof data.card_number === 'string' ? data.card_number : undefined;
       const cleaned = normalizeCardNumber(rawCardNum);
       if (cleaned && cleaned.length < 8) {
@@ -1961,31 +1931,27 @@ export class ApplicationsResolverService {
       const rawCardCitizenId = typeof data.citizen_id === 'string' ? data.citizen_id : null;
       const hasExplicitCardOwner = Boolean(
         data.detach_owner ||
-          (typeof data.owner_citizen_id === 'string' && data.owner_citizen_id.trim()) ||
-          this.hasInlineOwnerValues(this.asRecord(data.owner)),
+        (typeof data.owner_citizen_id === 'string' && data.owner_citizen_id.trim()) ||
+        this.hasInlineOwnerValues(this.asRecord(data.owner)),
       );
 
       if (!cardId && cleaned) {
         let existingCard = await cardRepo.findOne({ where: { card_number: cleaned } });
         if (!existingCard) {
-          try {
-            existingCard = await cardRepo.save(
-              cardRepo.create({
-                card_number: cleaned,
-                expire_date: rawExpire,
-                full_name: cardFullName,
-                bank_id: bankId,
-                citizen_id: hasExplicitCardOwner ? null : citizenId || rawCardCitizenId || null,
-              }),
-            );
-          } catch (err) {
-            if (isPgUniqueViolation(err)) {
-              existingCard = await cardRepo.findOne({ where: { card_number: cleaned } });
-              if (!existingCard) throw err;
-            } else {
-              throw err;
-            }
-          }
+          existingCard = await insertOrRecoverUnique(
+            manager,
+            () =>
+              cardRepo.save(
+                cardRepo.create({
+                  card_number: cleaned,
+                  expire_date: rawExpire,
+                  full_name: cardFullName,
+                  bank_id: bankId,
+                  citizen_id: hasExplicitCardOwner ? null : citizenId || rawCardCitizenId || null,
+                }),
+              ),
+            () => cardRepo.findOne({ where: { card_number: cleaned } }),
+          );
         } else {
           let dirty = false;
           if (cardFullName && !existingCard.full_name) {
@@ -2030,8 +1996,7 @@ export class ApplicationsResolverService {
 
       if (cardId) {
         await this.applyExplicitCardOwnerAndPhone(manager, cardRepo, cardId, {
-          ownerCitizenId:
-            typeof data.owner_citizen_id === 'string' ? data.owner_citizen_id : null,
+          ownerCitizenId: typeof data.owner_citizen_id === 'string' ? data.owner_citizen_id : null,
           owner: this.asRecord(data.owner),
           detachOwner: Boolean(data.detach_owner),
           phoneNumber: typeof data.phone_number === 'string' ? data.phone_number : null,

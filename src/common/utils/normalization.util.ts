@@ -86,7 +86,7 @@ export function normalizeUzPhone(value?: string | null): string | null {
   if (cleaned.length === 9) {
     cleaned = `998${cleaned}`;
   }
-  return cleaned;
+  return cleaned.slice(0, 20);
 }
 
 /**

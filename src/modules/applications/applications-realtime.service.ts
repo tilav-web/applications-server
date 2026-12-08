@@ -31,12 +31,48 @@ interface RealtimeClient {
  * Bir hodim ariza qatori rangini o'zgartirganda, barcha online hodimlarga
  * bir zumda yuboriladi (tuman xodimlariga faqat o'z tumani doirasida).
  */
+const MAX_SSE_CONNECTIONS_PER_USER = 5;
+const MAX_SSE_CONNECTIONS_GLOBAL = 1000;
+
 @Injectable()
 export class ApplicationsRealtimeService implements OnModuleDestroy {
   private readonly clients = new Map<string, RealtimeClient>();
   private clientSeq = 0;
 
+  private evictClientConnection(id: string): void {
+    const client = this.clients.get(id);
+    if (!client) return;
+    clearInterval(client.heartbeatTimer);
+    this.clients.delete(id);
+    try {
+      if (!client.res.writableEnded) {
+        client.res.end();
+      }
+    } catch {
+      // ignore already closed socket
+    }
+  }
+
   registerClient(res: Response, authId: string, allowedDistrictIds: string[] | null): () => void {
+    // Har bir foydalanuvchi uchun SSE ulanishlar sonini cheklash (eng eskisini yopamiz)
+    const userClientIds: string[] = [];
+    for (const [existingId, existingClient] of this.clients.entries()) {
+      if (existingClient.authId === authId) {
+        userClientIds.push(existingId);
+      }
+    }
+    while (userClientIds.length >= MAX_SSE_CONNECTIONS_PER_USER) {
+      const oldestId = userClientIds.shift();
+      if (oldestId) this.evictClientConnection(oldestId);
+    }
+
+    // Global SSE ulanish chegarasi (DoS himoyasi)
+    while (this.clients.size >= MAX_SSE_CONNECTIONS_GLOBAL) {
+      const oldestGlobalId = Array.from(this.clients.keys())[0];
+      if (!oldestGlobalId) break;
+      this.evictClientConnection(oldestGlobalId);
+    }
+
     const id = `rt_${++this.clientSeq}_${Date.now()}`;
 
     res.status(200);

@@ -5,10 +5,7 @@ import { CurrentUser } from '../../../common/decorators/current-user.decorator';
 import { JwtAuthGuard } from '../../../common/guards/jwt-auth.guard';
 import type { JwtAccessPayload } from '../../../common/types/jwt-payload.interface';
 import { ApplicationsReportsService } from './applications-reports.service';
-import {
-  OperationalMatrixQueryDto,
-  RegistryReportQueryDto,
-} from './dto/report-query.dto';
+import { OperationalMatrixQueryDto, RegistryReportQueryDto } from './dto/report-query.dto';
 
 @Controller('applications/reports')
 @UseGuards(JwtAuthGuard)

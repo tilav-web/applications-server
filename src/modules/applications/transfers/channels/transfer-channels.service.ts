@@ -4,6 +4,7 @@ import { ILike, Repository } from 'typeorm';
 
 import { TransferDestinationType } from '../../../../common/enums/transfer-destination-type.enum';
 import type { PaginatedResult } from '../../../../common/interfaces/pagination.interface';
+import { escapeLikePattern } from '../../../../common/utils/normalization.util';
 import type { CreateTransferChannelDto } from './dto/create-transfer-channel.dto';
 import { TransferChannel } from './transfer-channel.entity';
 
@@ -112,11 +113,14 @@ export class TransferChannelsService implements OnModuleInit {
   }
 
   async findAll(page = 1, limit = 100, search?: string): Promise<PaginatedResult<TransferChannel>> {
-    const take = limit;
-    const skip = (page - 1) * limit;
+    const safePage = Math.max(1, Math.floor(Number(page) || 1));
+    const safeLimit = Math.max(1, Math.min(200, Math.floor(Number(limit) || 100)));
+    const take = safeLimit;
+    const skip = (safePage - 1) * safeLimit;
 
-    const where = search?.trim()
-      ? [{ name: ILike(`%${search.trim()}%`) }, { code: ILike(`%${search.trim()}%`) }]
+    const escaped = search?.trim() ? escapeLikePattern(search.trim()) : '';
+    const where = escaped
+      ? [{ name: ILike(`%${escaped}%`) }, { code: ILike(`%${escaped}%`) }]
       : undefined;
 
     const [items, total] = await this.channelRepo.findAndCount({
@@ -126,16 +130,16 @@ export class TransferChannelsService implements OnModuleInit {
       skip,
     });
 
-    const totalPages = Math.ceil(total / limit) || 1;
+    const totalPages = Math.ceil(total / safeLimit) || 1;
     return {
       items,
       meta: {
         total,
-        page,
-        limit,
+        page: safePage,
+        limit: safeLimit,
         totalPages,
-        hasNextPage: page < totalPages,
-        hasPreviousPage: page > 1,
+        hasNextPage: safePage < totalPages,
+        hasPreviousPage: safePage > 1,
       },
     };
   }

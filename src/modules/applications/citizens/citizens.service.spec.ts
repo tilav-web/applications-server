@@ -350,7 +350,7 @@ describe('CitizensService', () => {
       expect(res.meta.totalPages).toBe(1);
     });
 
-    it('filters out deleted and cross-district applications in findAll for DISTRICT_OFFICER', async () => {
+    it('scopes batched applications_count to active assigned-district applications in findAll for DISTRICT_OFFICER without hydrating nested arrays', async () => {
       userRepo.findOne.mockResolvedValue({ assigned_districts: [{ id: 'dist-1' }] });
       const qb = createMockQb({
         getManyAndCount: jest.fn().mockResolvedValue([[{ id: 'cit-1' }], 1]),
@@ -360,17 +360,31 @@ describe('CitizensService', () => {
         {
           id: 'cit-1',
           district_id: 'dist-1',
-          applications: [
-            { id: 'app-ok', district_id: 'dist-1', is_deleted: false },
-            { id: 'app-del', district_id: 'dist-1', is_deleted: true },
-            { id: 'app-other', district_id: 'dist-2', is_deleted: false },
-          ],
         },
       ]);
+      const managerQuery = jest
+        .fn()
+        .mockResolvedValueOnce([{ citizen_id: 'cit-1', cnt: '2' }])
+        .mockResolvedValueOnce([{ citizen_id: 'cit-1', cnt: '1' }])
+        .mockResolvedValueOnce([{ citizen_id: 'cit-1', cnt: '1' }]);
+      (citizenRepo as unknown as { manager?: { query: jest.Mock } }).manager = {
+        query: managerQuery,
+      };
 
       const res = await service.findAll(1, 10, undefined, undefined, OFFICER_USER);
 
-      expect(res.items[0].applications.map((a) => a.id)).toEqual(['app-ok']);
+      const enriched = res.items[0] as Citizen & {
+        cards_count?: number;
+        phones_count?: number;
+        applications_count?: number;
+      };
+      expect(enriched.cards_count).toBe(2);
+      expect(enriched.phones_count).toBe(1);
+      expect(enriched.applications_count).toBe(1);
+      expect(managerQuery).toHaveBeenCalledWith(expect.stringContaining('is_deleted = false'), [
+        ['cit-1'],
+        ['dist-1'],
+      ]);
     });
   });
 

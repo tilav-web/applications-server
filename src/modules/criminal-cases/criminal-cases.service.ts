@@ -143,25 +143,30 @@ function resolveDateWindow(query?: { period?: string; startDate?: string; endDat
     };
   }
 
+  const endOfDay = new Date(now);
+  endOfDay.setHours(23, 59, 59, 999);
+
   if (period === 'today') {
     const start = new Date(now);
     start.setHours(0, 0, 0, 0);
-    return { from: start, to: now };
+    return { from: start, to: endOfDay };
   }
 
   if (period === 'week') {
-    const start = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
-    return { from: start, to: now };
+    const start = new Date(now);
+    start.setDate(start.getDate() - 7);
+    start.setHours(0, 0, 0, 0);
+    return { from: start, to: endOfDay };
   }
 
   if (period === 'month') {
     const start = new Date(now.getFullYear(), now.getMonth(), 1);
-    return { from: start, to: now };
+    return { from: start, to: endOfDay };
   }
 
   if (period === 'year') {
     const start = new Date(now.getFullYear(), 0, 1);
-    return { from: start, to: now };
+    return { from: start, to: endOfDay };
   }
 
   return { from: null, to: null };

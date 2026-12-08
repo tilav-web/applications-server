@@ -360,47 +360,72 @@ export class UsersService {
       auth.hashed_refresh_token = null;
     }
 
+    const persistUpdate = async (
+      txAuthRepo: Repository<Auth>,
+      txUserRepo: Repository<User>,
+      txDistrictRepo: Repository<District>,
+      txCrimeMethodRepo: Repository<CrimeMethod>,
+    ) => {
+      await txAuthRepo.save(auth);
+
+      let user = auth.user;
+      if (!user) {
+        user = txUserRepo.create({
+          auth_id: auth.id,
+        });
+      }
+
+      if (dto.first_name !== undefined) user.first_name = dto.first_name;
+      if (dto.last_name !== undefined) user.last_name = dto.last_name;
+      if (dto.phone_number !== undefined) user.phone_number = dto.phone_number;
+
+      if (dto.assigned_district_ids !== undefined) {
+        if (dto.assigned_district_ids.length > 0) {
+          user.assigned_districts = await txDistrictRepo.findBy({
+            id: In(dto.assigned_district_ids),
+          });
+        } else {
+          user.assigned_districts = [];
+        }
+      }
+
+      if (dto.assigned_crime_method_ids !== undefined) {
+        if (dto.assigned_crime_method_ids.length > 0) {
+          user.assigned_crime_methods = await txCrimeMethodRepo.findBy({
+            id: In(dto.assigned_crime_method_ids),
+          });
+        } else {
+          user.assigned_crime_methods = [];
+        }
+      }
+
+      await txUserRepo.save(user);
+    };
+
     try {
-      await this.authRepository.save(auth);
+      if (typeof this.dataSource?.transaction === 'function') {
+        await this.dataSource.transaction(async (manager) => {
+          await persistUpdate(
+            manager.getRepository(Auth),
+            manager.getRepository(User),
+            manager.getRepository(District),
+            manager.getRepository(CrimeMethod),
+          );
+        });
+      } else {
+        await persistUpdate(
+          this.authRepository,
+          this.userRepository,
+          this.districtRepository,
+          this.crimeMethodRepository,
+        );
+      }
     } catch (err) {
       if (isPgUniqueViolation(err)) {
         throw new BadRequestException('Ushbu login band');
       }
       throw err;
     }
-
-    let user = auth.user;
-    if (!user) {
-      user = this.userRepository.create({
-        auth_id: auth.id,
-      });
-    }
-
-    if (dto.first_name !== undefined) user.first_name = dto.first_name;
-    if (dto.last_name !== undefined) user.last_name = dto.last_name;
-    if (dto.phone_number !== undefined) user.phone_number = dto.phone_number;
-
-    if (dto.assigned_district_ids !== undefined) {
-      if (dto.assigned_district_ids.length > 0) {
-        user.assigned_districts = await this.districtRepository.findBy({
-          id: In(dto.assigned_district_ids),
-        });
-      } else {
-        user.assigned_districts = [];
-      }
-    }
-
-    if (dto.assigned_crime_method_ids !== undefined) {
-      if (dto.assigned_crime_method_ids.length > 0) {
-        user.assigned_crime_methods = await this.crimeMethodRepository.findBy({
-          id: In(dto.assigned_crime_method_ids),
-        });
-      } else {
-        user.assigned_crime_methods = [];
-      }
-    }
-
-    await this.userRepository.save(user);
 
     if (shouldRevokeSessions) {
       await this.authService.revokeUserTokens(auth.id);

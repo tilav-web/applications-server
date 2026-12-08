@@ -55,7 +55,7 @@ async function bootstrap() {
       }
 
       logger.warn(`CORS bloklandi: ruxsat etilmagan origin -> ${origin}`);
-      callback(new Error('CORS: Ushbu manzildan kirish taqiqlangan'), false);
+      callback(null, false);
     },
     credentials: true,
     exposedHeaders: ['x-new-access-token'],

@@ -5,6 +5,7 @@ import { In, IsNull, Repository } from 'typeorm';
 import { TransferDestinationType } from '../../common/enums/transfer-destination-type.enum';
 import type { JwtAccessPayload } from '../../common/types/jwt-payload.interface';
 import { getAllowedDistrictIds } from '../../common/utils/district-scope.util';
+import { escapeLikePattern } from '../../common/utils/normalization.util';
 import { Application } from '../applications/application.entity';
 import { Bank } from '../applications/transfers/banks/bank.entity';
 import { Card } from '../applications/transfers/cards/card.entity';
@@ -248,7 +249,7 @@ export class FinancialFlowService {
     const searchDigits = filter.searchCard ? filter.searchCard.replace(/\D/g, '') : '';
     let searchScopedCardIds: string[] | null = null;
     if (filter.searchCard?.trim()) {
-      const qRaw = `%${filter.searchCard.trim()}%`;
+      const qRaw = `%${escapeLikePattern(filter.searchCard.trim())}%`;
       const cardMatchQb = this.cardRepo
         .createQueryBuilder('c')
         .leftJoin('c.bank', 'b')
@@ -259,7 +260,9 @@ export class FinancialFlowService {
         )
         .take(200);
       if (searchDigits.length >= 4) {
-        cardMatchQb.orWhere('c.card_number ILIKE :qDigits', { qDigits: `%${searchDigits}%` });
+        cardMatchQb.orWhere('c.card_number ILIKE :qDigits', {
+          qDigits: `%${escapeLikePattern(searchDigits)}%`,
+        });
       }
       const matchedCards = await cardMatchQb.getMany();
       searchScopedCardIds = matchedCards.map((c) => c.id);

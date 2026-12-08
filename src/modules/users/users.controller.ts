@@ -4,6 +4,7 @@ import {
   Delete,
   Get,
   Param,
+  ParseUUIDPipe,
   Patch,
   Post,
   Query,
@@ -63,7 +64,7 @@ export class UsersController {
   }
 
   @Get(':id')
-  findOne(@Param('id') id: string, @CurrentUser() currentUser: JwtAccessPayload) {
+  findOne(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() currentUser: JwtAccessPayload) {
     return this.usersService.findOne(id, currentUser);
   }
 
@@ -74,7 +75,7 @@ export class UsersController {
 
   @Patch(':id')
   update(
-    @Param('id') id: string,
+    @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: UpdateUserDto,
     @CurrentUser() currentUser: JwtAccessPayload,
   ) {
@@ -82,7 +83,7 @@ export class UsersController {
   }
 
   @Delete(':id')
-  remove(@Param('id') id: string, @CurrentUser() currentUser: JwtAccessPayload) {
+  remove(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() currentUser: JwtAccessPayload) {
     return this.usersService.remove(id, currentUser);
   }
 }

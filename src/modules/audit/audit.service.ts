@@ -11,7 +11,10 @@ import ExcelJS from 'exceljs';
 import type { Response } from 'express';
 import { isIP } from 'net';
 import { LessThan, Repository } from 'typeorm';
-import { gzipSync } from 'zlib';
+import { promisify } from 'util';
+import { gzip } from 'zlib';
+
+const gzipAsync = promisify(gzip);
 
 import type { JwtAccessPayload } from '../../common/types/jwt-payload.interface';
 import {
@@ -108,9 +111,19 @@ export class AuditService implements OnModuleInit, OnModuleDestroy {
     // Har 24 soatda muddati o'tgan audit loglarni avtomatik arxivlash va tozalash
     const oneDayMs = 24 * 60 * 60 * 1000;
     this.retentionTimer = setInterval(() => {
-      void this.runRetentionCleanup();
+      void this.runScheduledRetentionCleanup();
     }, oneDayMs);
     this.retentionTimer.unref?.();
+  }
+
+  private async runScheduledRetentionCleanup(): Promise<void> {
+    if (typeof this.redisService.setNx === 'function') {
+      const acquired = await this.redisService.setNx('audit:retention_cleanup_lock', '1', 3600);
+      if (!acquired) {
+        return;
+      }
+    }
+    await this.runRetentionCleanup();
   }
 
   onModuleDestroy(): void {
@@ -157,7 +170,9 @@ export class AuditService implements OnModuleInit, OnModuleDestroy {
 
     try {
       const minuteKey = `traffic:rpm:${getMinuteKey(new Date())}`;
-      const normalizedEndpoint = `${method} ${normalizeEndpointPath(path)}`;
+      // 404 skanerlar Redis ZSET xotirasini to'ldirmasligi uchun unrouted 404 larni yagona bucketga yig'amiz
+      const normalizedEndpoint =
+        statusCode === 404 ? `${method} /__404__` : `${method} ${normalizeEndpointPath(path)}`;
       const cleanIp = ip.replace(/^::ffff:/, '') || 'unknown';
 
       const pipeline = client.pipeline();
@@ -180,14 +195,17 @@ export class AuditService implements OnModuleInit, OnModuleDestroy {
       pipeline.expire('traffic:status', 86400);
 
       pipeline.zincrby('traffic:ip:hits', 1, cleanIp);
+      pipeline.zremrangebyrank('traffic:ip:hits', 0, -2001);
       pipeline.expire('traffic:ip:hits', 86400);
 
       if (statusCode >= 400) {
         pipeline.zincrby('traffic:ip:errors', 1, cleanIp);
+        pipeline.zremrangebyrank('traffic:ip:errors', 0, -2001);
         pipeline.expire('traffic:ip:errors', 86400);
       }
 
       pipeline.zincrby('traffic:endpoints', 1, normalizedEndpoint);
+      pipeline.zremrangebyrank('traffic:endpoints', 0, -2001);
       pipeline.expire('traffic:endpoints', 86400);
 
       await pipeline.exec();
@@ -508,7 +526,7 @@ export class AuditService implements OnModuleInit, OnModuleDestroy {
     if (audit_archive_to_minio) {
       try {
         const jsonBuf = Buffer.from(JSON.stringify(oldLogs), 'utf8');
-        const gzBuf = gzipSync(jsonBuf);
+        const gzBuf = await gzipAsync(jsonBuf);
         const dateTag = new Date().toISOString().slice(0, 10);
         const fileName = `audit_archive_${dateTag}_${Date.now()}.json.gz`;
         const key = `audit-archives/${fileName}`;
@@ -523,7 +541,10 @@ export class AuditService implements OnModuleInit, OnModuleDestroy {
     }
 
     const ids = oldLogs.map((l) => l.id);
-    await this.auditRepo.delete(ids);
+    const DELETE_CHUNK = 500;
+    for (let i = 0; i < ids.length; i += DELETE_CHUNK) {
+      await this.auditRepo.delete(ids.slice(i, i + DELETE_CHUNK));
+    }
 
     await this.log({
       user_id: actor?.sub ?? null,

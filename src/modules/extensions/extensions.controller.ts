@@ -1,4 +1,5 @@
 import { Body, Controller, Get, Param, Patch, Post, UseGuards } from '@nestjs/common';
+import { Throttle } from '@nestjs/throttler';
 
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { Roles } from '../../common/decorators/roles.decorator';
@@ -21,6 +22,7 @@ export class ExtensionsController {
    * Public read-only release metadata for desktop bridge auto-update checks (no user data/secrets).
    */
   @Get('public/:code/release')
+  @Throttle({ default: { limit: 20, ttl: 60000 } })
   getPublicRelease(@Param('code') code: string) {
     return this.extensionsService.getPublicRelease(code);
   }

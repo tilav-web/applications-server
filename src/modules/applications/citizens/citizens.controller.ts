@@ -4,6 +4,7 @@ import {
   Delete,
   Get,
   Param,
+  ParseUUIDPipe,
   Patch,
   Post,
   Query,
@@ -126,14 +127,14 @@ export class CitizensController {
   }
 
   @Get(':id')
-  findOne(@Param('id') id: string, @CurrentUser() currentUser?: JwtAccessPayload) {
+  findOne(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() currentUser?: JwtAccessPayload) {
     return this.citizensService.findOne(id, currentUser);
   }
 
   @Patch(':id')
   @Roles(...WRITE_ROLES)
   update(
-    @Param('id') id: string,
+    @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: UpdateCitizenDto,
     @CurrentUser() currentUser?: JwtAccessPayload,
   ) {
@@ -142,7 +143,7 @@ export class CitizensController {
 
   @Delete(':id')
   @Roles(Role.SUPER_ADMIN, Role.ADMIN)
-  remove(@Param('id') id: string) {
+  remove(@Param('id', ParseUUIDPipe) id: string) {
     return this.citizensService.remove(id);
   }
 }

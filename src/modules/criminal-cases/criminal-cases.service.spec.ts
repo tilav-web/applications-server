@@ -252,7 +252,13 @@ describe('CriminalCasesService', () => {
   it('supports filter-based bulkUpdateSolved with excluded_ids', async () => {
     const { service, criminalCaseRepo } = buildService();
     const andWhereCalls: Array<[string, Record<string, unknown> | undefined]> = [];
-    const filterQb = {
+    const filterQb: {
+      leftJoin: jest.Mock;
+      select: jest.Mock;
+      where: jest.Mock;
+      andWhere: jest.Mock;
+      getRawMany: jest.Mock;
+    } = {
       leftJoin: jest.fn().mockReturnThis(),
       select: jest.fn().mockReturnThis(),
       where: jest.fn().mockReturnThis(),

@@ -11,6 +11,7 @@ import {
   NotFoundException,
   OnModuleDestroy,
   OnModuleInit,
+  Optional,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -23,6 +24,7 @@ import type { JwtAccessPayload } from '../../common/types/jwt-payload.interface'
 import { ApplicationsImportService } from '../applications/import/applications-import.service';
 import { CriminalCasesImportService } from '../criminal-cases/criminal-cases-import.service';
 import { DetectedCrimesImportService } from '../detected-crimes/detected-crimes-import.service';
+import { MinioService } from '../minio/minio.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { RedisService } from '../redis/redis.service';
 import { User } from '../users/user.entity';
@@ -37,7 +39,8 @@ const MAX_JOBS_PER_USER = 15;
 interface ExcelImportQueuePayload {
   jobId: string;
   entityType: ImportJobEntityType;
-  filePath: string;
+  filePath?: string;
+  minioKey?: string;
   fileName: string;
   skipErrors: boolean;
   currentUser?: JwtAccessPayload;
@@ -93,7 +96,17 @@ export class ImportJobsService implements OnModuleInit, OnModuleDestroy {
     private readonly detectedCrimesImportService: DetectedCrimesImportService,
     @InjectRepository(User)
     private readonly userRepo: Repository<User>,
+    @Optional()
+    private readonly minioService?: MinioService,
   ) {}
+
+  private async streamToBuffer(stream: AsyncIterable<Uint8Array | Buffer>): Promise<Buffer> {
+    const chunks: Buffer[] = [];
+    for await (const chunk of stream) {
+      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    }
+    return Buffer.concat(chunks);
+  }
 
   async onModuleInit(): Promise<void> {
     await fs.mkdir(this.tempDir, { recursive: true }).catch(() => undefined);
@@ -209,9 +222,32 @@ export class ImportJobsService implements OnModuleInit, OnModuleDestroy {
     }
 
     const jobId = crypto.randomUUID();
-    await fs.mkdir(this.tempDir, { recursive: true });
-    const filePath = path.join(this.tempDir, `${jobId}.xlsx`);
-    await fs.writeFile(filePath, params.buffer);
+    let filePath: string | undefined;
+    let minioKey: string | undefined;
+
+    // Multi-instance xavfsizligi: birinchi navbatda MinIO ga vaqtinchalik saqlaymiz, aks holda os.tmpdir()
+    if (this.minioService && typeof this.minioService.uploadBuffer === 'function') {
+      try {
+        const key = `imports-tmp/${jobId}.xlsx`;
+        await this.minioService.uploadBuffer(
+          params.buffer,
+          key,
+          'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+          params.fileName || `${jobId}.xlsx`,
+        );
+        minioKey = key;
+      } catch (err) {
+        this.logger.warn(
+          `Import faylini MinIO ga yuklab bo'lmadi, lokal tmpdir ishlatiladi: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
+
+    if (!minioKey) {
+      await fs.mkdir(this.tempDir, { recursive: true });
+      filePath = path.join(this.tempDir, `${jobId}.xlsx`);
+      await fs.writeFile(filePath, params.buffer);
+    }
 
     const user = await this.userRepo.findOne({ where: { auth_id: params.currentUser.sub } });
     const meta = ENTITY_META[params.entityType];
@@ -249,6 +285,7 @@ export class ImportJobsService implements OnModuleInit, OnModuleDestroy {
       jobId,
       entityType: params.entityType,
       filePath,
+      minioKey,
       fileName: initialState.fileName,
       skipErrors: params.skipErrors !== false,
       currentUser: params.currentUser,
@@ -258,7 +295,12 @@ export class ImportJobsService implements OnModuleInit, OnModuleDestroy {
       try {
         await this.queue.add(params.entityType, payload, { jobId });
       } catch (err) {
-        await fs.unlink(filePath).catch(() => undefined);
+        if (minioKey && this.minioService) {
+          await this.minioService.deleteFile(minioKey).catch(() => undefined);
+        }
+        if (filePath) {
+          await fs.unlink(filePath).catch(() => undefined);
+        }
         initialState.status = 'FAILED';
         initialState.phaseLabel = 'Navbatga qo‘yishda xatolik yuz berdi';
         initialState.errorMessage =
@@ -330,7 +372,12 @@ export class ImportJobsService implements OnModuleInit, OnModuleDestroy {
     const startMs = Date.now();
     const state = (await this.loadState(jobId)) || null;
     if (!state) {
-      await fs.unlink(filePath).catch(() => undefined);
+      if (payload.minioKey && this.minioService) {
+        await this.minioService.deleteFile(payload.minioKey).catch(() => undefined);
+      }
+      if (filePath) {
+        await fs.unlink(filePath).catch(() => undefined);
+      }
       return;
     }
 
@@ -373,7 +420,15 @@ export class ImportJobsService implements OnModuleInit, OnModuleDestroy {
       state.percent = 3;
       await this.saveState(state, true);
 
-      const buffer = await fs.readFile(filePath);
+      let buffer: Buffer;
+      if (payload.minioKey && this.minioService) {
+        const stream = await this.minioService.getFileStream(payload.minioKey);
+        buffer = await this.streamToBuffer(stream as AsyncIterable<Uint8Array | Buffer>);
+      } else if (filePath) {
+        buffer = await fs.readFile(filePath);
+      } else {
+        throw new Error('Import fayli topilmadi');
+      }
 
       if (entityType === 'CRIMINAL_CASES') {
         const res = await this.criminalCasesImportService.importExcel(
@@ -468,7 +523,12 @@ export class ImportJobsService implements OnModuleInit, OnModuleDestroy {
 
       await this.sendCompletionNotification(state);
     } finally {
-      await fs.unlink(filePath).catch(() => undefined);
+      if (payload.minioKey && this.minioService) {
+        await this.minioService.deleteFile(payload.minioKey).catch(() => undefined);
+      }
+      if (filePath) {
+        await fs.unlink(filePath).catch(() => undefined);
+      }
     }
   }
 

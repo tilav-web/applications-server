@@ -332,6 +332,7 @@ export class CitizensService {
     const ids = matched.map((c) => c.id);
     let items: Citizen[] = [];
     if (ids.length > 0) {
+      // AGENTS.md §2E.1: 4-tomonlama OneToMany Cartesian join va katta nested massivlarsiz (cards[]/applications[]) yengil ro'yxat
       items = await this.citizenRepo.find({
         where: { id: In(ids) },
         select: {
@@ -351,36 +352,8 @@ export class CitizensService {
           work_position: true,
           created_at: true,
           updated_at: true,
-          cards: {
-            id: true,
-            card_number: true,
-            full_name: true,
-            bank_id: true,
-          },
-          phones: {
-            id: true,
-            phone_number: true,
-          },
-          digital_identifiers: {
-            id: true,
-            type: true,
-            type_label: true,
-            raw_value: true,
-          },
-          applications: {
-            id: true,
-            application_number: true,
-            status: true,
-            date: true,
-            district_id: true,
-            is_deleted: true,
-          },
         },
         relations: {
-          cards: true,
-          phones: true,
-          digital_identifiers: true,
-          applications: true,
           workplace: true,
           district: true,
           neighborhood: true,
@@ -390,13 +363,48 @@ export class CitizensService {
       });
       const orderMap = new Map(ids.map((id, idx) => [id, idx]));
       items.sort((a, b) => (orderMap.get(a.id) ?? 0) - (orderMap.get(b.id) ?? 0));
+
+      const cardsCountMap = new Map<string, number>();
+      const phonesCountMap = new Map<string, number>();
+      const appsCountMap = new Map<string, number>();
+
+      if (typeof this.citizenRepo.manager?.query === 'function') {
+        const [cardRows, phoneRows, appRows] = await Promise.all([
+          this.citizenRepo.manager.query<Array<{ citizen_id: string; cnt: string }>>(
+            `SELECT citizen_id, COUNT(*)::text AS cnt FROM cards WHERE citizen_id = ANY($1::uuid[]) GROUP BY citizen_id`,
+            [ids],
+          ),
+          this.citizenRepo.manager.query<Array<{ citizen_id: string; cnt: string }>>(
+            `SELECT citizen_id, COUNT(*)::text AS cnt FROM phones WHERE citizen_id = ANY($1::uuid[]) GROUP BY citizen_id`,
+            [ids],
+          ),
+          allowedDistrictIds === null
+            ? this.citizenRepo.manager.query<Array<{ citizen_id: string; cnt: string }>>(
+                `SELECT citizen_id, COUNT(*)::text AS cnt FROM applications WHERE is_deleted = false AND citizen_id = ANY($1::uuid[]) GROUP BY citizen_id`,
+                [ids],
+              )
+            : allowedDistrictIds.length > 0
+              ? this.citizenRepo.manager.query<Array<{ citizen_id: string; cnt: string }>>(
+                  `SELECT citizen_id, COUNT(*)::text AS cnt FROM applications WHERE is_deleted = false AND citizen_id = ANY($1::uuid[]) AND district_id = ANY($2::uuid[]) GROUP BY citizen_id`,
+                  [ids, allowedDistrictIds],
+                )
+              : Promise.resolve([]),
+        ]);
+
+        for (const r of cardRows || []) cardsCountMap.set(r.citizen_id, Number(r.cnt) || 0);
+        for (const r of phoneRows || []) phonesCountMap.set(r.citizen_id, Number(r.cnt) || 0);
+        for (const r of appRows || []) appsCountMap.set(r.citizen_id, Number(r.cnt) || 0);
+      }
+
       for (const item of items) {
-        item.applications = (item.applications || []).filter(
-          (a) =>
-            !a.is_deleted &&
-            (allowedDistrictIds === null ||
-              (Boolean(a.district_id) && allowedDistrictIds.includes(a.district_id!))),
-        );
+        const enriched = item as Citizen & {
+          cards_count?: number;
+          phones_count?: number;
+          applications_count?: number;
+        };
+        enriched.cards_count = cardsCountMap.get(item.id) ?? 0;
+        enriched.phones_count = phonesCountMap.get(item.id) ?? 0;
+        enriched.applications_count = appsCountMap.get(item.id) ?? 0;
       }
     }
 

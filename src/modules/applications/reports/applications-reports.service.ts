@@ -23,10 +23,7 @@ import { Crime } from '../crimes/crime.entity';
 import { District } from '../districts/district.entity';
 import { OccupationCategory } from '../occupations/occupation-category.entity';
 import { Transfer } from '../transfers/transfer.entity';
-import {
-  OperationalMatrixQueryDto,
-  RegistryReportQueryDto,
-} from './dto/report-query.dto';
+import { OperationalMatrixQueryDto, RegistryReportQueryDto } from './dto/report-query.dto';
 
 export const QASHQADARYO_ORDERED_DISTRICTS = [
   'Qarshi sh.',
@@ -977,11 +974,7 @@ export class ApplicationsReportsService {
         }
 
         // Statuslar va natijalar (application_status.category + rejection_reason asosida)
-        const decisionText = (
-          app.decision_note ||
-          app.officer_notes ||
-          ''
-        ).toLowerCase();
+        const decisionText = (app.decision_note || app.officer_notes || '').toLowerCase();
         const rejectionText = (
           app.rejection_reason?.name ||
           app.decision_note ||
