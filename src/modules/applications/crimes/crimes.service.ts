@@ -16,7 +16,34 @@ import { Crime, type CrimeScope } from './crime.entity';
 import type { CreateCrimeDto } from './dto/create-crime.dto';
 import type { UpdateCrimeDto } from './dto/update-crime.dto';
 
-const DEFAULT_CRIMES = ['Firibgarlik', "O'g'rilik", 'Boshqa'];
+const FIRIBGARLIK_INFO =
+  "JK 168-modda — Firibgarlik: aldash yoki ishonchni suiiste'mol qilish yo'li bilan o'zganing mulkini yoki mulkka bo'lgan huquqini qo'lga kiritish.\n" +
+  "Kibermakonda belgilari: jabrlanuvchi aldanib yoki ishonib mablag'ni o'z ixtiyori bilan o'tkazib beradi (soxta onlayn savdo/OLX, investitsiya va kripto va'dalari, Telegram orqali qarz/yordam so'rash, soxta yutuq/kompensatsiya, bank yoki operator nomidan aldab pul o'tkazdirish).";
+
+const OGRILIK_INFO =
+  "JK 169-modda — O'g'rilik: o'zganing mulkini yashirin ravishda talon-toroj qilish.\n" +
+  "Kibermakonda belgilari: jabrlanuvchining roziligisiz va xabarisiz hisobidan/kartasidan mablag' yashirincha yechib olinadi (zararli APK/virus o'rnatish, fishing sayt orqali karta ma'lumotlari va SMS-kodni qo'lga kiritish, mobil ilova yoki akkauntni buzib kirib yashirincha pul o'tkazish).";
+
+const DEFAULT_CRIMES: Array<{ name: string; description: string | null }> = [
+  { name: 'Firibgarlik', description: FIRIBGARLIK_INFO },
+  { name: "O'g'rilik", description: OGRILIK_INFO },
+  { name: 'Boshqa', description: null },
+];
+
+const DEFAULT_CRIME_DESCRIPTIONS: Array<{
+  variants: string[];
+  scope: CrimeScope;
+  description: string;
+}> = [
+  { variants: ['Firibgarlik'], scope: 'APPLICATION', description: FIRIBGARLIK_INFO },
+  {
+    variants: ["O'g'rilik", 'O‘g‘rilik', 'O`g`rilik', "O'g'irlik", 'O‘g‘irlik'],
+    scope: 'APPLICATION',
+    description: OGRILIK_INFO,
+  },
+  { variants: ['168-modda'], scope: 'CRIMINAL_CODE', description: FIRIBGARLIK_INFO },
+  { variants: ['169-modda'], scope: 'CRIMINAL_CODE', description: OGRILIK_INFO },
+];
 
 @Injectable()
 export class CrimesService implements OnModuleInit {
@@ -27,25 +54,38 @@ export class CrimesService implements OnModuleInit {
 
   async onModuleInit() {
     const count = await this.crimeRepo.count({ where: { scope: 'APPLICATION' } });
-    if (count > 0) return;
+    if (count === 0) {
+      for (let i = 0; i < DEFAULT_CRIMES.length; i++) {
+        const { name, description } = DEFAULT_CRIMES[i];
+        const existing = await this.crimeRepo.findOne({
+          where: [
+            { article: ILike(name), scope: 'APPLICATION' },
+            { title: ILike(name), scope: 'APPLICATION' },
+          ],
+        });
+        if (!existing) {
+          await this.crimeRepo.save(
+            this.crimeRepo.create({
+              article: name,
+              title: name,
+              description,
+              sort_order: i + 1,
+              scope: 'APPLICATION',
+            }),
+          );
+        }
+      }
+      return;
+    }
 
-    for (let i = 0; i < DEFAULT_CRIMES.length; i++) {
-      const name = DEFAULT_CRIMES[i];
+    // Mavjud bazada description bo'sh bo'lgan Firibgarlik / O'g'rilik (va 168 / 169-modda) ga default info qo'yish
+    for (const entry of DEFAULT_CRIME_DESCRIPTIONS) {
       const existing = await this.crimeRepo.findOne({
-        where: [
-          { article: ILike(name), scope: 'APPLICATION' },
-          { title: ILike(name), scope: 'APPLICATION' },
-        ],
+        where: entry.variants.map((v) => ({ article: ILike(v), scope: entry.scope })),
       });
-      if (!existing) {
-        await this.crimeRepo.save(
-          this.crimeRepo.create({
-            article: name,
-            title: name,
-            sort_order: i + 1,
-            scope: 'APPLICATION',
-          }),
-        );
+      if (existing && !existing.description?.trim()) {
+        existing.description = entry.description;
+        await this.crimeRepo.save(existing);
       }
     }
   }
@@ -72,6 +112,7 @@ export class CrimesService implements OnModuleInit {
         : article,
       sort_order:
         dto.sort_order !== undefined && dto.sort_order !== null ? Number(dto.sort_order) : 0,
+      description: dto.description !== undefined ? dto.description?.trim() || null : null,
       scope,
     });
     try {
@@ -154,6 +195,9 @@ export class CrimesService implements OnModuleInit {
   async update(id: string, dto: UpdateCrimeDto): Promise<Crime> {
     const crime = await this.findOne(id);
     const updatedData: Partial<Crime> = { ...dto };
+    if (dto.description !== undefined) {
+      updatedData.description = dto.description?.trim() || null;
+    }
     const nextScope: CrimeScope = dto.scope || crime.scope || 'APPLICATION';
     if (dto.article !== undefined) {
       const nextArticle = dto.article
