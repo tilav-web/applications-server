@@ -593,4 +593,34 @@ describe('DetectedCrimesService', () => {
       expect(end).toHaveBeenCalled();
     });
   });
+
+  describe('OPERATOR district isolation (Bo‘lim 1)', () => {
+    const OPERATOR_USER = { sub: 'auth-op', username: 'operator1', role: Role.OPERATOR };
+
+    it('blocks OPERATOR from creating, viewing, or moving detected crimes across districts', async () => {
+      userRepo.findOne.mockResolvedValue({
+        id: 'u-op',
+        assigned_districts: [{ id: 'dist-1' }],
+      });
+
+      await expect(
+        service.create(
+          { title: 'Test', district_id: 'dist-2', detected_at: '2026-12-01' },
+          OPERATOR_USER,
+        ),
+      ).rejects.toThrow(ForbiddenException);
+
+      repo.findOne.mockResolvedValueOnce({ id: 'dc-2', district_id: 'dist-2', is_deleted: false });
+      await expect(service.findOne('dc-2', OPERATOR_USER)).rejects.toThrow(ForbiddenException);
+
+      repo.findOne.mockResolvedValueOnce({
+        id: 'dc-1',
+        district_id: 'dist-1',
+        is_deleted: false,
+      });
+      await expect(
+        service.update('dc-1', { district_id: 'dist-2' }, OPERATOR_USER),
+      ).rejects.toThrow(ForbiddenException);
+    });
+  });
 });

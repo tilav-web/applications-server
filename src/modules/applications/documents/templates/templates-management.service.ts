@@ -289,7 +289,9 @@ export class TemplatesManagementService implements OnApplicationBootstrap {
 
     const validation = this.docxEngine.validateTemplate(file.buffer);
     if (!validation.valid) {
-      this.logger.warn(`Yuklangan shablonda ogohlantirishlar: ${validation.errors.join('; ')}`);
+      throw new BadRequestException(
+        `Yuklangan .docx shabloni yaroqsiz: ${validation.errors.join('; ') || 'tuzilma xatosi'}`,
+      );
     }
 
     const cleanFileName = `tpl_${Date.now()}_${file.originalname.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
@@ -314,6 +316,11 @@ export class TemplatesManagementService implements OnApplicationBootstrap {
         throw new BadRequestException('Kirill shabloni ham .docx formatida bo‘lishi shart');
       }
       const kVal = this.docxEngine.validateTemplate(krillFile.buffer);
+      if (!kVal.valid) {
+        throw new BadRequestException(
+          `Yuklangan kirill .docx shabloni yaroqsiz: ${kVal.errors.join('; ') || 'tuzilma xatosi'}`,
+        );
+      }
       krillTags = kVal.tags;
       krillFileName = `tpl_krill_${Date.now()}_${krillFile.originalname.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
       const kUploaded = await this.minioService.uploadBuffer(
@@ -372,6 +379,11 @@ export class TemplatesManagementService implements OnApplicationBootstrap {
 
     const tpl = await this.getTemplateById(id);
     const validation = this.docxEngine.validateTemplate(file.buffer);
+    if (!validation.valid) {
+      throw new BadRequestException(
+        `Yuklangan .docx shabloni yaroqsiz: ${validation.errors.join('; ') || 'tuzilma xatosi'}`,
+      );
+    }
     const cleanFileName = `tpl_${variant}_${Date.now()}_${file.originalname.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
     const fileKey = `templates/${cleanFileName}`;
 
@@ -627,7 +639,7 @@ export class TemplatesManagementService implements OnApplicationBootstrap {
         const isKrill = variant === 'krill' && Boolean(tpl.file_key_krill);
         const expectedKey = isKrill ? tpl.doc_key_krill : tpl.doc_key;
 
-        if (expectedKey && callbackKey && callbackKey !== expectedKey) {
+        if (expectedKey && callbackKey !== expectedKey) {
           this.logger.warn(`ONLYOFFICE template callback key mos kelmadi (Template ID: ${id})`);
           return { error: 1 };
         }

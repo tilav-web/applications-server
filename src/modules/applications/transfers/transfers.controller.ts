@@ -4,6 +4,7 @@ import {
   Delete,
   Get,
   Param,
+  ParseUUIDPipe,
   Patch,
   Post,
   Query,
@@ -110,14 +111,14 @@ export class TransfersController {
   }
 
   @Get(':id')
-  findOne(@Param('id') id: string, @CurrentUser() currentUser?: JwtAccessPayload) {
+  findOne(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() currentUser?: JwtAccessPayload) {
     return this.transfersService.findOne(id, currentUser);
   }
 
   @Patch(':id')
   @Roles(...WRITE_ROLES)
   update(
-    @Param('id') id: string,
+    @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: UpdateTransferDto,
     @CurrentUser() currentUser?: JwtAccessPayload,
   ) {
@@ -126,7 +127,7 @@ export class TransfersController {
 
   @Delete(':id')
   @Roles(Role.SUPER_ADMIN, Role.ADMIN)
-  remove(@Param('id') id: string) {
+  remove(@Param('id', ParseUUIDPipe) id: string) {
     return this.transfersService.remove(id);
   }
 }

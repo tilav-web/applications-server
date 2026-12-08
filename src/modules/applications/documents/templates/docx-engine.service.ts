@@ -161,6 +161,23 @@ export class DocxEngineService {
     if (fileNames.length > MAX_DOCX_ENTRIES) {
       throw new Error('Shablon fayli ruxsat etilgan ichki elementlar sonidan oshib ketdi');
     }
+    let declaredTotalSize = 0;
+    for (const name of fileNames) {
+      const entry = zip.files[name] as unknown as {
+        dir?: boolean;
+        _data?: { uncompressedSize?: number };
+      };
+      if (!entry || entry.dir) continue;
+      const declaredSize = Number(entry._data?.uncompressedSize ?? 0);
+      if (!Number.isFinite(declaredSize) || declaredSize < 0) {
+        throw new Error('Shablon fayli ichki hajm sarlavhasi yaroqsiz');
+      }
+      declaredTotalSize += declaredSize;
+      if (declaredTotalSize > MAX_DOCX_UNCOMPRESSED_BYTES) {
+        throw new Error('Shablon fayli ochilgandagi hajmi ruxsat etilgan limitdan oshib ketdi');
+      }
+    }
+
     let totalSize = 0;
     for (const name of fileNames) {
       const entry = zip.files[name];

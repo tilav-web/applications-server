@@ -11,10 +11,14 @@ import type { Response } from 'express';
 import { In, Repository } from 'typeorm';
 
 import { assertNoDependencies } from '../../../../common/database/dependency-guard.util';
+import { runWithUniqueSavepoint } from '../../../../common/database/pg-savepoint.util';
 import { Role } from '../../../../common/enums/role.enum';
 import type { PaginatedResult } from '../../../../common/interfaces/pagination.interface';
 import type { JwtAccessPayload } from '../../../../common/types/jwt-payload.interface';
-import { getAllowedDistrictIds } from '../../../../common/utils/district-scope.util';
+import {
+  assertDistrictAccess,
+  getAllowedDistrictIds,
+} from '../../../../common/utils/district-scope.util';
 import {
   buildDualScriptLikeParam,
   sqlDualScriptLike,
@@ -97,11 +101,34 @@ export class CardsService {
   private async resolveOrUpsertCitizen(
     citizenId?: string | null,
     owner?: InlineCitizenInputDto,
+    allowedDistrictIds?: string[] | null,
   ): Promise<string | null> {
     const cleanCitizenId = citizenId?.trim() || null;
     const hasOwnerData = this.hasInlineCitizenValues(owner);
 
-    if (!this.citizenRepo) {
+    if (
+      allowedDistrictIds !== null &&
+      allowedDistrictIds !== undefined &&
+      owner?.district_id?.trim()
+    ) {
+      assertDistrictAccess(
+        allowedDistrictIds,
+        owner.district_id.trim(),
+        'Siz fuqaroni boshqa tumanga biriktira olmaysiz',
+      );
+    }
+
+    const assertCitizenWritable = (citizen: Citizen) => {
+      if (allowedDistrictIds === null || allowedDistrictIds === undefined) return;
+      if (citizen.district_id && !allowedDistrictIds.includes(citizen.district_id)) {
+        throw new ForbiddenException(
+          "Siz boshqa tumandagi fuqaro ma'lumotlarini o'zgartira olmaysiz",
+        );
+      }
+    };
+
+    const citizenRepo = this.citizenRepo;
+    if (!citizenRepo) {
       return cleanCitizenId;
     }
 
@@ -159,6 +186,7 @@ export class CardsService {
       if (!existing) {
         throw new NotFoundException(`Fuqaro (ID: ${cleanCitizenId}) topilmadi`);
       }
+      assertCitizenWritable(existing);
       applyPartialFields(existing, owner, false);
       try {
         await this.citizenRepo.save(existing);
@@ -178,6 +206,8 @@ export class CardsService {
 
     const cleanPinfl = normalizePinfl(owner.pinfl);
     const cleanPassport = normalizePassport(owner.passport);
+    const cleanPhone = normalizeUzPhone(owner.phone_number);
+    const cleanFullName = owner.full_name?.trim() ? formatUzbekName(owner.full_name.trim()) : null;
     let matched: Citizen | null = null;
     if (cleanPinfl) {
       matched = await this.citizenRepo.findOne({ where: { pinfl: cleanPinfl } });
@@ -185,17 +215,59 @@ export class CardsService {
     if (!matched && cleanPassport) {
       matched = await this.citizenRepo.findOne({ where: { passport: cleanPassport } });
     }
+    if (
+      !matched &&
+      cleanPhone &&
+      cleanPhone.length >= 7 &&
+      typeof this.citizenRepo.find === 'function'
+    ) {
+      const candidates = await this.citizenRepo.find({ where: { phone_number: cleanPhone } });
+      if (candidates.length > 0) {
+        const compatible = candidates.filter((c) => {
+          if (cleanPassport && c.passport && c.passport !== cleanPassport) return false;
+          if (cleanPinfl && c.pinfl && c.pinfl !== cleanPinfl) return false;
+          return true;
+        });
+        if (cleanFullName) {
+          const targetName = cleanFullName.toLowerCase();
+          matched =
+            compatible.find((c) => (c.full_name || '').trim().toLowerCase() === targetName) ?? null;
+        } else if (compatible.length === 1) {
+          matched = compatible[0];
+        }
+      }
+    }
 
     if (matched) {
+      assertCitizenWritable(matched);
       applyPartialFields(matched, owner, false);
       const saved = await this.citizenRepo.save(matched);
       return saved.id;
     }
 
-    const created = this.citizenRepo.create({});
+    const created = citizenRepo.create({});
     applyPartialFields(created, owner, true);
-    const saved = await this.citizenRepo.save(created);
-    return saved.id;
+    return runWithUniqueSavepoint(
+      citizenRepo,
+      async () => {
+        const saved = await citizenRepo.save(created);
+        return saved.id;
+      },
+      async () => {
+        const raced =
+          (cleanPinfl ? await citizenRepo.findOne({ where: { pinfl: cleanPinfl } }) : null) ||
+          (cleanPassport
+            ? await citizenRepo.findOne({ where: { passport: cleanPassport } })
+            : null);
+        if (raced) {
+          assertCitizenWritable(raced);
+          return raced.id;
+        }
+        throw new ConflictException(
+          'Ushbu pasport yoki JShShIR (PINFL) bazada boshqa fuqaroga tegishli',
+        );
+      },
+    );
   }
 
   private async isCardFlaggedAsFraudOrReceiver(cardId: string): Promise<boolean> {
@@ -460,6 +532,19 @@ export class CardsService {
 
   async findOne(id: string, currentUser?: JwtAccessPayload): Promise<Card> {
     const allowedDistrictIds = await getAllowedDistrictIds(this.userRepo, currentUser);
+    if (allowedDistrictIds !== null) {
+      const checkQb = this.cardRepo
+        .createQueryBuilder('card')
+        .leftJoin('card.citizen', 'citizen')
+        .where('card.id = :id', { id });
+      this.applyDistrictScope(checkQb, allowedDistrictIds);
+      const accessible = await checkQb.select('card.id').getOne();
+      if (!accessible) {
+        throw new ForbiddenException(
+          "Siz faqat o'zingizga biriktirilgan tuman(lar) plastik kartalarini ko'rishingiz mumkin",
+        );
+      }
+    }
 
     const card = await this.cardRepo.findOne({
       where: { id },
@@ -527,9 +612,30 @@ export class CardsService {
     }
 
     // Karta egasini inline yaratish yoki mavjud fuqaroni qisman boyitish (majburiy maydon yo'q)
+    const allowedDistrictIds = await getAllowedDistrictIds(this.userRepo, currentUser);
+    if (
+      allowedDistrictIds !== null &&
+      !detach_citizen &&
+      cardFields.citizen_id &&
+      cardFields.citizen_id !== card.citizen_id &&
+      this.citizenRepo
+    ) {
+      const targetCitizen = await this.citizenRepo.findOne({
+        where: { id: cardFields.citizen_id },
+        select: { id: true, district_id: true },
+      });
+      if (targetCitizen?.district_id && !allowedDistrictIds.includes(targetCitizen.district_id)) {
+        throw new ForbiddenException('Siz kartani boshqa tumandagi fuqaroga biriktira olmaysiz');
+      }
+    }
+
     let resolvedCitizenId = targetCitizenId;
     if (!detach_citizen && owner) {
-      resolvedCitizenId = await this.resolveOrUpsertCitizen(targetCitizenId, owner);
+      resolvedCitizenId = await this.resolveOrUpsertCitizen(
+        targetCitizenId,
+        owner,
+        allowedDistrictIds,
+      );
     }
 
     const updatedData: Partial<Card> = { ...cardFields };
@@ -630,9 +736,14 @@ export class CardsService {
         await this.phoneRepo.save(phone);
       }
     } else if (dto.owner_citizen_id !== undefined || dto.owner) {
+      const allowedDistrictIds = await getAllowedDistrictIds(this.userRepo, currentUser);
       const targetPhoneOwnerId =
         dto.owner_citizen_id !== undefined ? dto.owner_citizen_id : phone.citizen_id;
-      const resolvedPhoneOwnerId = await this.resolveOrUpsertCitizen(targetPhoneOwnerId, dto.owner);
+      const resolvedPhoneOwnerId = await this.resolveOrUpsertCitizen(
+        targetPhoneOwnerId,
+        dto.owner,
+        allowedDistrictIds,
+      );
       if (resolvedPhoneOwnerId !== phone.citizen_id) {
         phone.citizen_id = resolvedPhoneOwnerId;
         delete (phone as unknown as Record<string, unknown>).citizen;
@@ -692,6 +803,8 @@ export class CardsService {
       throw new BadRequestException('Telefon bog‘lash moduli ulanmagan');
     }
 
+    await this.findOne(cardId, currentUser);
+
     const link = await this.cardPhoneRepo.findOne({
       where: { id: cardPhoneId, card_id: cardId },
       relations: { phone: true },
@@ -707,11 +820,13 @@ export class CardsService {
         delete (link.phone as unknown as Record<string, unknown>).citizen;
         await this.phoneRepo.save(link.phone);
       } else if (dto.owner_citizen_id !== undefined || dto.owner) {
+        const allowedDistrictIds = await getAllowedDistrictIds(this.userRepo, currentUser);
         const targetPhoneOwnerId =
           dto.owner_citizen_id !== undefined ? dto.owner_citizen_id : link.phone.citizen_id;
         const resolvedPhoneOwnerId = await this.resolveOrUpsertCitizen(
           targetPhoneOwnerId,
           dto.owner,
+          allowedDistrictIds,
         );
         if (resolvedPhoneOwnerId !== link.phone.citizen_id) {
           link.phone.citizen_id = resolvedPhoneOwnerId;
@@ -758,6 +873,8 @@ export class CardsService {
     if (!this.cardPhoneRepo) {
       throw new BadRequestException('Telefon bog‘lash moduli ulanmagan');
     }
+
+    await this.findOne(cardId, currentUser);
 
     const link = await this.cardPhoneRepo.findOne({
       where: { id: cardPhoneId, card_id: cardId },

@@ -275,6 +275,27 @@ export class DocumentsService {
     return this.documentsRepository.save(appDoc);
   }
 
+  private assertValidWordDocumentBuffer(file: Express.Multer.File, ext: string): string {
+    if (ext !== 'docx' && ext !== 'doc') {
+      throw new BadRequestException(
+        'Faqat .docx yoki .doc formatidagi Word hujjatlari ruxsat etiladi',
+      );
+    }
+    const buf = file.buffer;
+    if (!buf || buf.length < 4) {
+      throw new BadRequestException('Yuklangan hujjat fayli bo‘sh yoki yaroqsiz');
+    }
+    if (ext === 'docx' && !(buf[0] === 0x50 && buf[1] === 0x4b)) {
+      throw new BadRequestException('.docx fayl tuzilmasi (ZIP/PK imzosi) yaroqsiz');
+    }
+    if (ext === 'doc' && buf.subarray(0, 4).toString('hex') !== 'd0cf11e0') {
+      throw new BadRequestException('.doc fayl tuzilmasi (OLE2 imzosi) yaroqsiz');
+    }
+    return ext === 'doc'
+      ? 'application/msword'
+      : 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+  }
+
   /**
    * Kompyuterdan mavjud Word (.docx / .doc) faylini yuklash va arizaga biriktirish
    */
@@ -300,7 +321,8 @@ export class DocumentsService {
     }
 
     const appNumber = application.application_number || 'AR-YANGI';
-    const ext = file.originalname.split('.').pop()?.toLowerCase() || 'docx';
+    const ext = file.originalname.split('.').pop()?.toLowerCase() || '';
+    const safeMime = this.assertValidWordDocumentBuffer(file, ext);
     const originalNameWithoutExt =
       file.originalname.substring(0, file.originalname.lastIndexOf('.')) || file.originalname;
 
@@ -315,7 +337,7 @@ export class DocumentsService {
     const uploaded = await this.minioService.uploadBuffer(
       file.buffer,
       fileKey,
-      file.mimetype || 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      safeMime,
       cleanFileName,
     );
 
@@ -344,7 +366,7 @@ export class DocumentsService {
     applicationId: string,
     user?: DocumentActor | null,
   ): Promise<ApplicationDocument[]> {
-    if (user?.role === Role.DISTRICT_OFFICER) {
+    if (isDistrictScopedRole(user?.role)) {
       const app = await this.applicationsRepository.findOne({
         where: { id: applicationId, is_deleted: false },
         select: { id: true, district_id: true },
@@ -442,7 +464,8 @@ export class DocumentsService {
     }
 
     const code = crime.case_number || 'AJ-YANGI';
-    const ext = file.originalname.split('.').pop()?.toLowerCase() || 'docx';
+    const ext = file.originalname.split('.').pop()?.toLowerCase() || '';
+    const safeMime = this.assertValidWordDocumentBuffer(file, ext);
     const originalNameWithoutExt =
       file.originalname.substring(0, file.originalname.lastIndexOf('.')) || file.originalname;
 
@@ -456,7 +479,7 @@ export class DocumentsService {
     const uploaded = await this.minioService.uploadBuffer(
       file.buffer,
       fileKey,
-      file.mimetype || 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      safeMime,
       cleanFileName,
     );
 
@@ -485,7 +508,7 @@ export class DocumentsService {
     detectedCrimeId: string,
     user?: DocumentActor | null,
   ): Promise<ApplicationDocument[]> {
-    if (user?.role === Role.DISTRICT_OFFICER) {
+    if (isDistrictScopedRole(user?.role)) {
       const crime = await this.detectedCrimeRepo.findOne({
         where: { id: detectedCrimeId, is_deleted: false },
         select: { id: true, district_id: true },
@@ -658,7 +681,7 @@ export class DocumentsService {
 
       try {
         const doc = await this.getDocumentById(id);
-        if (doc.doc_key && callbackKey && callbackKey !== doc.doc_key) {
+        if (doc.doc_key && callbackKey !== doc.doc_key) {
           this.logger.warn(`ONLYOFFICE callback key mos kelmadi (Doc ID: ${id})`);
           return { error: 1 };
         }

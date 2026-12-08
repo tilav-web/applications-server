@@ -20,6 +20,7 @@ import type { JwtAccessPayload } from '../../common/types/jwt-payload.interface'
 import {
   assertDistrictAccess,
   getAllowedDistrictIds,
+  isDistrictScopedRole,
 } from '../../common/utils/district-scope.util';
 import {
   buildDualScriptLikeParam,
@@ -431,7 +432,7 @@ export class DetectedCrimesService {
     if (!title) throw new BadRequestException('Aniqlangan jinoyat sarlavhasi kiritilishi shart');
 
     const user = await this.getUserWithDistricts(currentUser);
-    if (currentUser?.role === Role.DISTRICT_OFFICER) {
+    if (isDistrictScopedRole(currentUser?.role)) {
       const assigned = user?.assigned_districts?.map((d) => d.id) || [];
       assertDistrictAccess(
         assigned,
@@ -657,6 +658,13 @@ export class DetectedCrimesService {
     qb.orderBy('dc.detected_at', 'DESC').addOrderBy('dc.created_at', 'DESC').skip(skip).take(limit);
 
     const [items, total] = await qb.getManyAndCount();
+    // AGENTS.md §2E.1: ro'yxat javobidan chuqur JSON va katta izoh maydonlarini chiqarib tashlash
+    for (const item of items) {
+      delete (item as Partial<DetectedCrime>).suspect_tree;
+      delete (item as Partial<DetectedCrime>).officer_notes;
+      delete (item as Partial<DetectedCrime>).measures;
+      delete (item as Partial<DetectedCrime>).stat_flags;
+    }
     const totalPages = Math.ceil(total / limit) || 1;
 
     return {
@@ -694,7 +702,7 @@ export class DetectedCrimesService {
     });
     if (!item) throw new NotFoundException(`Aniqlangan jinoyat (ID: ${id}) topilmadi`);
 
-    if (currentUser?.role === Role.DISTRICT_OFFICER) {
+    if (isDistrictScopedRole(currentUser?.role)) {
       const user = await this.getUserWithDistricts(currentUser);
       const assigned = user?.assigned_districts?.map((d) => d.id) || [];
       assertDistrictAccess(
@@ -716,7 +724,7 @@ export class DetectedCrimesService {
       throw new ForbiddenException("Rahbar (Boss) hisobi faqat ko'rish rejimida ishlaydi");
     }
 
-    if (currentUser?.role === Role.DISTRICT_OFFICER && dto.district_id !== undefined) {
+    if (isDistrictScopedRole(currentUser?.role) && dto.district_id !== undefined) {
       const allowed = await getAllowedDistrictIds(this.userRepo, currentUser);
       assertDistrictAccess(
         allowed,
@@ -1237,16 +1245,39 @@ export class DetectedCrimesService {
   ) {
     const qb = this.repo
       .createQueryBuilder('dc')
-      .leftJoinAndSelect('dc.district', 'district')
-      .leftJoinAndSelect('dc.neighborhood', 'crime_neighborhood')
-      .leftJoinAndSelect('dc.suspects', 'suspects')
-      .leftJoinAndSelect('suspects.citizen', 'citizen')
-      .leftJoinAndSelect('citizen.neighborhood', 'neighborhood')
-      .leftJoinAndSelect('citizen.district', 'citizen_district')
+      .leftJoin('dc.district', 'district')
+      .leftJoin('dc.neighborhood', 'crime_neighborhood')
+      .leftJoin('dc.suspects', 'suspects')
+      .leftJoin('suspects.citizen', 'citizen')
+      .leftJoin('citizen.neighborhood', 'neighborhood')
+      .leftJoin('citizen.district', 'citizen_district')
+      .select([
+        'dc.id',
+        'dc.district_id',
+        'dc.neighborhood_id',
+        'dc.estimated_damage',
+        'district.id',
+        'district.name',
+        'crime_neighborhood.id',
+        'crime_neighborhood.name',
+        'crime_neighborhood.district_id',
+        'crime_neighborhood.latitude',
+        'crime_neighborhood.longitude',
+        'suspects.id',
+        'citizen.id',
+        'citizen.district_id',
+        'neighborhood.id',
+        'neighborhood.name',
+        'neighborhood.district_id',
+        'neighborhood.latitude',
+        'neighborhood.longitude',
+        'citizen_district.id',
+        'citizen_district.name',
+      ])
       .where('dc.is_deleted = false');
 
     let assignedDistrictIds: string[] | null = null;
-    if (currentUser?.role === Role.DISTRICT_OFFICER) {
+    if (isDistrictScopedRole(currentUser?.role)) {
       const user = await this.getUserWithDistricts(currentUser);
       assignedDistrictIds = user?.assigned_districts?.map((d) => d.id) || [];
       if (assignedDistrictIds.length > 0) {

@@ -4,6 +4,7 @@ import {
   ForbiddenException,
   Get,
   NotFoundException,
+  Optional,
   Post,
   Query,
   Req,
@@ -14,14 +15,26 @@ import {
   UseInterceptors,
 } from '@nestjs/common';
 import { FileInterceptor, FilesInterceptor } from '@nestjs/platform-express';
+import { InjectRepository } from '@nestjs/typeorm';
+import { isUUID } from 'class-validator';
 import type { Request, Response } from 'express';
 import { extname } from 'path';
+import type { Repository } from 'typeorm';
 
 import { Roles } from '../../common/decorators/roles.decorator';
 import { Role } from '../../common/enums/role.enum';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../../common/guards/roles.guard';
-import { MinioService } from './minio.service';
+import type { JwtAccessPayload } from '../../common/types/jwt-payload.interface';
+import {
+  assertDistrictAccess,
+  getAllowedDistrictIds,
+  isDistrictScopedRole,
+} from '../../common/utils/district-scope.util';
+import { escapeLikePattern } from '../../common/utils/normalization.util';
+import { User } from '../users/user.entity';
+import { MinioService, type UploadedFileResponse } from './minio.service';
+import { UploadedFile as UploadedFileEntity } from './uploaded-file.entity';
 
 const FILE_UPLOAD_ROLES = [
   Role.SUPER_ADMIN,
@@ -107,6 +120,7 @@ function assertAllowedUploadFolder(rawFolder: string): string {
 }
 
 const MAX_UPLOAD_SIZE_BYTES = 25 * 1024 * 1024; // 25 MB
+const MAX_TOTAL_MULTI_UPLOAD_BYTES = 100 * 1024 * 1024; // 100 MB (per-request RAM cap)
 
 const ALLOWED_EXTENSIONS = new Set([
   '.png',
@@ -129,14 +143,16 @@ const ALLOWED_EXTENSIONS = new Set([
   '.wav',
 ]);
 
-// Brauzerda xavfsiz (XSS keltirib chiqarmaydigan) inline ko'rsatish mumkin bo'lgan MIME turlar
-const SAFE_INLINE_CONTENT_TYPES = new Set([
-  'image/png',
-  'image/jpeg',
-  'image/webp',
-  'image/gif',
-  'application/pdf',
-]);
+// Brauzerda xavfsiz (XSS keltirib chiqarmaydigan) inline ko'rsatish mumkin bo'lgan kengaytma -> MIME xaritasi
+// Mijoz yuborgan Content-Type ga ishonilmaydi — faqat tasdiqlangan kengaytma bo'yicha aniqlanadi
+const SAFE_INLINE_MIME_BY_EXT: Record<string, string> = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.pdf': 'application/pdf',
+};
 
 const uploadMulterOptions = {
   limits: {
@@ -173,7 +189,165 @@ function sanitizeDownloadFilename(name: string): string {
 @Controller('files')
 @UseGuards(JwtAuthGuard, RolesGuard)
 export class MinioController {
-  constructor(private readonly minioService: MinioService) {}
+  constructor(
+    private readonly minioService: MinioService,
+    @Optional()
+    @InjectRepository(UploadedFileEntity)
+    private readonly uploadedFileRepo?: Repository<UploadedFileEntity>,
+    @Optional()
+    @InjectRepository(User)
+    private readonly userRepo?: Repository<User>,
+  ) {}
+
+  private getCurrentUser(req?: Request): JwtAccessPayload | undefined {
+    return (req as { user?: JwtAccessPayload } | undefined)?.user;
+  }
+
+  private async resolveUploadMetadata(req: Request): Promise<{
+    userId: string | null;
+    authId: string | null;
+    districtId: string | null;
+  }> {
+    const currentUser = this.getCurrentUser(req);
+    const rawDistrictId =
+      typeof req.query?.district_id === 'string' && isUUID(req.query.district_id.trim())
+        ? req.query.district_id.trim()
+        : null;
+
+    if (!currentUser) {
+      return { userId: null, authId: null, districtId: rawDistrictId };
+    }
+
+    let user: User | null = null;
+    if (this.userRepo) {
+      user = await this.userRepo.findOne({
+        where: { auth_id: currentUser.sub },
+        relations: { assigned_districts: true },
+      });
+    }
+
+    let districtId = rawDistrictId;
+    if (isDistrictScopedRole(currentUser.role)) {
+      const assignedDistrictIds = user?.assigned_districts?.map((d) => d.id) ?? [];
+      if (districtId) {
+        assertDistrictAccess(
+          assignedDistrictIds,
+          districtId,
+          "Siz faqat o'zingizga biriktirilgan tuman(lar) uchun fayl yuklay olasiz",
+        );
+      } else {
+        districtId = assignedDistrictIds[0] ?? null;
+      }
+    }
+
+    return {
+      userId: user?.id ?? null,
+      authId: currentUser.sub ?? null,
+      districtId,
+    };
+  }
+
+  private async recordUploadedFiles(
+    items: UploadedFileResponse[],
+    folder: string,
+    meta: { userId: string | null; authId: string | null; districtId: string | null },
+  ): Promise<void> {
+    if (!this.uploadedFileRepo || items.length === 0) return;
+    const entities = items.map((item) =>
+      this.uploadedFileRepo!.create({
+        file_key: item.key,
+        folder,
+        original_name: item.original_name || null,
+        mime_type: item.mimetype || null,
+        size_bytes: Number.isFinite(item.size) ? String(item.size) : null,
+        uploaded_by_user_id: meta.userId,
+        uploaded_by_auth_id: meta.authId,
+        district_id: meta.districtId,
+      }),
+    );
+    await this.uploadedFileRepo.save(entities);
+  }
+
+  private async isFileReferencedInAllowedDistricts(
+    safeKey: string,
+    allowedDistrictIds: string[],
+  ): Promise<boolean> {
+    if (!this.uploadedFileRepo?.manager?.query || allowedDistrictIds.length === 0) {
+      return false;
+    }
+    const rawPattern = `%${escapeLikePattern(safeKey)}%`;
+    const encodedPattern = `%${escapeLikePattern(encodeURIComponent(safeKey))}%`;
+    const rows: Array<{ allowed: boolean }> = await this.uploadedFileRepo.manager.query(
+      `SELECT (
+        EXISTS (
+          SELECT 1 FROM application_custom_fields acf
+          INNER JOIN applications a ON a.id = acf.application_id
+          WHERE a.is_deleted = false
+            AND a.district_id = ANY($1::uuid[])
+            AND (CAST(acf.value AS text) ILIKE $2 OR CAST(acf.value AS text) ILIKE $3)
+        )
+        OR EXISTS (
+          SELECT 1 FROM transfer_custom_fields tcf
+          INNER JOIN transfers t ON t.id = tcf.transfer_id
+          INNER JOIN applications a ON (a.id = t.application_id OR a.transfer_id = t.id)
+          WHERE a.is_deleted = false
+            AND a.district_id = ANY($1::uuid[])
+            AND (CAST(tcf.value AS text) ILIKE $2 OR CAST(tcf.value AS text) ILIKE $3)
+        )
+        OR EXISTS (
+          SELECT 1 FROM applications a
+          WHERE a.is_deleted = false
+            AND a.district_id = ANY($1::uuid[])
+            AND (CAST(a.suspect_tree AS text) ILIKE $2 OR CAST(a.suspect_tree AS text) ILIKE $3)
+        )
+        OR EXISTS (
+          SELECT 1 FROM detected_crimes dc
+          WHERE dc.is_deleted = false
+            AND dc.district_id = ANY($1::uuid[])
+            AND (CAST(dc.suspect_tree AS text) ILIKE $2 OR CAST(dc.suspect_tree AS text) ILIKE $3)
+        )
+      ) AS allowed`,
+      [allowedDistrictIds, rawPattern, encodedPattern],
+    );
+    return Boolean(rows?.[0]?.allowed);
+  }
+
+  private async assertFileAccess(safeKey: string, req?: Request): Promise<void> {
+    const currentUser = this.getCurrentUser(req);
+    if (!currentUser || !isDistrictScopedRole(currentUser.role)) {
+      return;
+    }
+
+    if (!this.userRepo || !this.uploadedFileRepo) {
+      throw new ForbiddenException(
+        "Siz faqat o'zingizga biriktirilgan tuman(lar) fayllarini ko'rishingiz mumkin",
+      );
+    }
+
+    const allowedDistrictIds = (await getAllowedDistrictIds(this.userRepo, currentUser)) ?? [];
+    const record = await this.uploadedFileRepo.findOne({ where: { file_key: safeKey } });
+
+    if (record) {
+      if (record.uploaded_by_auth_id && record.uploaded_by_auth_id === currentUser.sub) {
+        return;
+      }
+      if (record.district_id && allowedDistrictIds.includes(record.district_id)) {
+        return;
+      }
+    }
+
+    const referencedInAllowed = await this.isFileReferencedInAllowedDistricts(
+      safeKey,
+      allowedDistrictIds,
+    );
+    if (referencedInAllowed) {
+      return;
+    }
+
+    throw new ForbiddenException(
+      "Siz faqat o'zingizga biriktirilgan tuman(lar) fayllarini ko'rishingiz mumkin",
+    );
+  }
 
   @Post('upload')
   @Roles(...FILE_UPLOAD_ROLES)
@@ -184,7 +358,9 @@ export class MinioController {
     }
     assertValidMagicBytes(file);
     const folder = assertAllowedUploadFolder((req.query.folder as string) || 'attachments');
+    const uploadMeta = await this.resolveUploadMetadata(req);
     const uploaded = await this.minioService.uploadFile(file, folder);
+    await this.recordUploadedFiles([uploaded], folder, uploadMeta);
 
     const proxyUrl = `/files/view?key=${encodeURIComponent(uploaded.key)}`;
 
@@ -201,11 +377,19 @@ export class MinioController {
     if (!files || files.length === 0) {
       throw new BadRequestException('Fayllar yuborilmadi');
     }
+    const totalBytes = files.reduce((sum, f) => sum + (f.size || f.buffer?.length || 0), 0);
+    if (totalBytes > MAX_TOTAL_MULTI_UPLOAD_BYTES) {
+      throw new BadRequestException(
+        'Yuklanayotgan fayllarning umumiy hajmi 100 MB dan oshmasligi kerak',
+      );
+    }
     for (const f of files) {
       assertValidMagicBytes(f);
     }
     const folder = assertAllowedUploadFolder((req.query.folder as string) || 'attachments');
+    const uploadMeta = await this.resolveUploadMetadata(req);
     const uploadedList = await this.minioService.uploadMultipleFiles(files, folder);
+    await this.recordUploadedFiles(uploadedList, folder, uploadMeta);
 
     return uploadedList.map((item) => ({
       ...item,
@@ -214,24 +398,22 @@ export class MinioController {
   }
 
   @Get('view')
-  async viewFile(@Query('key') key: string, @Res() res: Response) {
+  async viewFile(@Query('key') key: string, @Res() res: Response, @Req() req?: Request) {
     const safeKey = assertSafeObjectKey(key);
+    await this.assertFileAccess(safeKey, req);
     try {
       const stat = await this.minioService.getStat(safeKey);
       const stream = await this.minioService.getFileStream(safeKey);
 
-      const meta = stat.metaData as Record<string, unknown> | undefined;
-      const rawContentType =
-        typeof meta?.['content-type'] === 'string'
-          ? meta['content-type'].split(';')[0].trim().toLowerCase()
-          : '';
+      const ext = extname(safeKey).toLowerCase();
+      const safeInlineMime = SAFE_INLINE_MIME_BY_EXT[ext];
 
       res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
       res.setHeader('Cache-Control', 'private, max-age=3600');
 
-      if (SAFE_INLINE_CONTENT_TYPES.has(rawContentType)) {
-        res.setHeader('Content-Type', rawContentType);
+      if (safeInlineMime) {
+        res.setHeader('Content-Type', safeInlineMime);
       } else {
         // XSS oldini olish uchun HTML/SVG va boshqa xavfli turlarni inline ochmaymiz
         const fallbackName = sanitizeDownloadFilename(safeKey.split('/').pop() || 'file');
@@ -255,8 +437,9 @@ export class MinioController {
   }
 
   @Get('download')
-  async downloadFile(@Query('key') key: string, @Res() res: Response) {
+  async downloadFile(@Query('key') key: string, @Res() res: Response, @Req() req?: Request) {
     const safeKey = assertSafeObjectKey(key);
+    await this.assertFileAccess(safeKey, req);
     try {
       const stat = await this.minioService.getStat(safeKey);
       const stream = await this.minioService.getFileStream(safeKey);

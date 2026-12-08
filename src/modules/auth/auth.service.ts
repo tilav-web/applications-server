@@ -24,6 +24,9 @@ import { Auth } from './auth.entity';
 import { LoginDto } from './dto/login.dto';
 import { UpdateProfileDto } from './dto/update-profile.dto';
 
+// Noma'lum login holatida timing farqini kamaytirish uchun statik dummy bcrypt hash
+const DUMMY_BCRYPT_HASH = '$2b$10$CwTycUXWue0Thq9StjUM0uJ8d7E2e2b5H8J3L4M5N6P7Q8R9S0T1U';
+
 @Injectable()
 export class AuthService implements OnApplicationBootstrap {
   private readonly logger = new Logger(AuthService.name);
@@ -34,6 +37,11 @@ export class AuthService implements OnApplicationBootstrap {
   private readonly recentRefreshes = new Map<
     string,
     { accessToken: string; refreshToken: string; auth: Auth; expiresAt: number }
+  >();
+  /** Redis vaqtincha uzilganda ham bekor qilingan tokenlar fail-open bo'lmasligi uchun lokal kesh */
+  private readonly localRevokedBefore = new Map<
+    string,
+    { revokedBeforeMs: number; expiresAt: number }
   >();
 
   constructor(
@@ -257,19 +265,45 @@ export class AuthService implements OnApplicationBootstrap {
 
   async revokeUserTokens(authId: string): Promise<void> {
     const nowMs = Date.now();
+    const ttlSeconds = Math.max(this.accessExpiresIn, this.agentTokenExpiresIn) + 60;
     this.clearRecentRefreshesForUser(authId);
-    await this.redisService.set(
-      this.getRevokedBeforeKey(authId),
-      String(nowMs),
-      Math.max(this.accessExpiresIn, this.agentTokenExpiresIn) + 60,
-    );
+
+    // Lokal xotirada ham saqlaymiz (Redis vaqtincha uzilsa fail-open oldini olish uchun)
+    this.localRevokedBefore.set(authId, {
+      revokedBeforeMs: nowMs,
+      expiresAt: nowMs + ttlSeconds * 1000,
+    });
+    if (this.localRevokedBefore.size > 5000) {
+      for (const [k, v] of this.localRevokedBefore.entries()) {
+        if (v.expiresAt <= nowMs) this.localRevokedBefore.delete(k);
+      }
+    }
+
+    await this.redisService.set(this.getRevokedBeforeKey(authId), String(nowMs), ttlSeconds);
     await this.invalidateProfileCache(authId);
   }
 
   async isTokenRevoked(authId: string, issuedAtMs?: number, iatSec?: number): Promise<boolean> {
     const rawRevoked = await this.redisService.get(this.getRevokedBeforeKey(authId));
-    if (!rawRevoked) return false;
-    const revokedBeforeMs = Number(rawRevoked);
+    const redisRevokedMs = rawRevoked ? Number(rawRevoked) : NaN;
+
+    const localEntry = this.localRevokedBefore.get(authId);
+    let localRevokedMs = NaN;
+    if (localEntry) {
+      if (localEntry.expiresAt > Date.now()) {
+        localRevokedMs = localEntry.revokedBeforeMs;
+      } else {
+        this.localRevokedBefore.delete(authId);
+      }
+    }
+
+    const revokedBeforeMs =
+      Number.isFinite(redisRevokedMs) && Number.isFinite(localRevokedMs)
+        ? Math.max(redisRevokedMs, localRevokedMs)
+        : Number.isFinite(redisRevokedMs)
+          ? redisRevokedMs
+          : localRevokedMs;
+
     if (!Number.isFinite(revokedBeforeMs)) return false;
     const tokenIssuedMs =
       typeof issuedAtMs === 'number' && Number.isFinite(issuedAtMs)
@@ -287,6 +321,7 @@ export class AuthService implements OnApplicationBootstrap {
     });
 
     if (!auth) {
+      await bcrypt.compare(dto.password, DUMMY_BCRYPT_HASH).catch(() => false);
       throw new UnauthorizedException("Login yoki parol noto'g'ri");
     }
 
@@ -422,6 +457,9 @@ export class AuthService implements OnApplicationBootstrap {
   async verifyActiveAccessRequest(req: Request): Promise<JwtAccessPayload | null> {
     const reqUser = (req as { user?: JwtAccessPayload }).user;
     if (reqUser?.sub) {
+      if (reqUser.scope === 'agent:read') {
+        return null;
+      }
       const revoked = await this.isTokenRevoked(reqUser.sub, reqUser.issued_at_ms, reqUser.iat);
       return revoked ? null : reqUser;
     }
@@ -438,7 +476,7 @@ export class AuthService implements OnApplicationBootstrap {
         const payload = await this.jwtService.verifyAsync<JwtAccessPayload>(accessToken, {
           secret: this.accessSecret,
         });
-        if (payload?.sub) {
+        if (payload?.sub && payload.scope !== 'agent:read') {
           const revoked = await this.isTokenRevoked(payload.sub, payload.issued_at_ms, payload.iat);
           if (!revoked) {
             return payload;
@@ -486,7 +524,7 @@ export class AuthService implements OnApplicationBootstrap {
    */
   async resolveAuthIdFromRequest(req: Request): Promise<string | null> {
     const reqUser = (req as { user?: Partial<JwtAccessPayload> }).user;
-    if (reqUser?.sub) {
+    if (reqUser?.sub && reqUser.scope !== 'agent:read') {
       return reqUser.sub;
     }
 
@@ -503,7 +541,7 @@ export class AuthService implements OnApplicationBootstrap {
           secret: this.accessSecret,
           ignoreExpiration: true,
         });
-        if (payload?.sub) return payload.sub;
+        if (payload?.sub && payload.scope !== 'agent:read') return payload.sub;
       } catch {
         // ignore invalid access token
       }
@@ -747,19 +785,19 @@ export class AuthService implements OnApplicationBootstrap {
       throw new NotFoundException('Foydalanuvchi topilmadi');
     }
 
-    // 1. Agar username o'zgartirilayotgan bo'lsa
-    if (dto.username && dto.username !== auth.username) {
+    // 1. Validatsiya va parolni xeshlashni tranzaksiyadan OLDIN bajaramiz
+    const nextUsername = dto.username && dto.username !== auth.username ? dto.username : null;
+    if (nextUsername) {
       const existing = await this.authRepository.findOne({
-        where: { username: dto.username },
+        where: { username: nextUsername },
       });
       if (existing && existing.id !== authId) {
         throw new ConflictException('Ushbu username allaqachon band qilingan');
       }
-      await this.authRepository.update(auth.id, { username: dto.username });
     }
 
-    // 2. Agar yangi parol berilgan bo'lsa — hozirgi parol majburiy tekshiriladi va barcha sessiyalar bekor qilinadi
     const newPassword = dto.new_password || dto.password;
+    let hashedPassword: string | null = null;
     if (newPassword) {
       if (!dto.current_password) {
         throw new BadRequestException("Parolni o'zgartirish uchun hozirgi parolni kiriting");
@@ -768,37 +806,60 @@ export class AuthService implements OnApplicationBootstrap {
       if (!isCurrentValid) {
         throw new BadRequestException("Hozirgi parol noto'g'ri kiritildi");
       }
-      const hashedPassword = await bcrypt.hash(newPassword, 10);
-      await this.authRepository.update(auth.id, {
-        password: hashedPassword,
-        hashed_refresh_token: null,
-      });
-      await this.revokeUserTokens(auth.id);
+      hashedPassword = await bcrypt.hash(newPassword, 10);
     }
 
-    // 3. Profil ma'lumotlarini yangilash (ism, familiya, telefon)
-    if (
-      dto.first_name !== undefined ||
-      dto.last_name !== undefined ||
-      dto.phone_number !== undefined
-    ) {
-      if (auth.user) {
-        await this.userRepository.update(auth.user.id, {
-          ...(dto.first_name !== undefined && { first_name: dto.first_name }),
-          ...(dto.last_name !== undefined && { last_name: dto.last_name }),
-          ...(dto.phone_number !== undefined && {
-            phone_number: dto.phone_number,
-          }),
-        });
-      } else {
-        const newUser = this.userRepository.create({
-          auth_id: auth.id,
-          first_name: dto.first_name ?? null,
-          last_name: dto.last_name ?? null,
-          phone_number: dto.phone_number ?? null,
-        });
-        await this.userRepository.save(newUser);
+    const hasProfileFields =
+      dto.first_name !== undefined || dto.last_name !== undefined || dto.phone_number !== undefined;
+
+    const persistProfile = async (txAuthRepo: Repository<Auth>, txUserRepo: Repository<User>) => {
+      const authPatch: {
+        username?: string;
+        password?: string;
+        hashed_refresh_token?: string | null;
+      } = {};
+      if (nextUsername) {
+        authPatch.username = nextUsername;
       }
+      if (hashedPassword) {
+        authPatch.password = hashedPassword;
+        authPatch.hashed_refresh_token = null;
+      }
+      if (Object.keys(authPatch).length > 0) {
+        await txAuthRepo.update(auth.id, authPatch);
+      }
+
+      if (hasProfileFields) {
+        if (auth.user) {
+          await txUserRepo.update(auth.user.id, {
+            ...(dto.first_name !== undefined && { first_name: dto.first_name }),
+            ...(dto.last_name !== undefined && { last_name: dto.last_name }),
+            ...(dto.phone_number !== undefined && {
+              phone_number: dto.phone_number,
+            }),
+          });
+        } else {
+          const newUser = txUserRepo.create({
+            auth_id: auth.id,
+            first_name: dto.first_name ?? null,
+            last_name: dto.last_name ?? null,
+            phone_number: dto.phone_number ?? null,
+          });
+          await txUserRepo.save(newUser);
+        }
+      }
+    };
+
+    if (typeof this.authRepository.manager?.transaction === 'function') {
+      await this.authRepository.manager.transaction(async (manager) => {
+        await persistProfile(manager.getRepository(Auth), manager.getRepository(User));
+      });
+    } else {
+      await persistProfile(this.authRepository, this.userRepository);
+    }
+
+    if (hashedPassword) {
+      await this.revokeUserTokens(auth.id);
     }
 
     // 4. Bazadan eng yangi ma'lumotni yuklab olamiz

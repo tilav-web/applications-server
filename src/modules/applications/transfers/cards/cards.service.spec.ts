@@ -310,8 +310,10 @@ describe('CardsService', () => {
   });
 
   describe('findOne', () => {
-    it('allows DISTRICT_OFFICER to view card details across districts while filtering applications to assigned districts', async () => {
+    it('allows DISTRICT_OFFICER to view an in-scope card while filtering applications to assigned districts', async () => {
       userRepo.findOne.mockResolvedValue({ assigned_districts: [{ id: 'dist-1' }] });
+      const checkQb = createMockQb({ getOne: jest.fn().mockResolvedValue({ id: 'card-1' }) });
+      cardRepo.createQueryBuilder.mockReturnValue(checkQb);
       cardRepo.findOne.mockResolvedValue({
         id: 'card-1',
         card_phones: [
@@ -328,6 +330,24 @@ describe('CardsService', () => {
       const card = await service.findOne('card-1', OFFICER_USER);
       expect(card.applications.map((a) => a.id)).toEqual(['app-ok']);
       expect(card.card_phones.map((cp) => cp.id)).toEqual(['cp-act', 'cp-old']);
+    });
+
+    it('rejects DISTRICT_OFFICER and OPERATOR with ForbiddenException for out-of-scope cards', async () => {
+      userRepo.findOne.mockResolvedValue({ assigned_districts: [{ id: 'dist-1' }] });
+      const checkQb = createMockQb({ getOne: jest.fn().mockResolvedValue(null) });
+      cardRepo.createQueryBuilder.mockReturnValue(checkQb);
+
+      await expect(service.findOne('card-foreign', OFFICER_USER)).rejects.toThrow(
+        ForbiddenException,
+      );
+      await expect(
+        service.findOne('card-foreign', {
+          sub: 'auth-op',
+          username: 'operator',
+          role: Role.OPERATOR,
+        }),
+      ).rejects.toThrow(ForbiddenException);
+      expect(cardRepo.findOne).not.toHaveBeenCalled();
     });
 
     it('throws NotFoundException for ADMIN when card does not exist', async () => {
@@ -581,6 +601,9 @@ describe('CardsService', () => {
 
   describe('card enrichment & card_phones (active phone + independent owners)', () => {
     it('creates a partial card owner citizen (only full_name + birth_date, no mandatory fields) on update', async () => {
+      userRepo.findOne.mockResolvedValue({ assigned_districts: [{ id: 'dist-1' }] });
+      const checkQb = createMockQb({ getOne: jest.fn().mockResolvedValue({ id: 'card-1' }) });
+      cardRepo.createQueryBuilder.mockReturnValue(checkQb);
       cardRepo.findOne
         .mockResolvedValueOnce({
           id: 'card-1',
@@ -620,7 +643,42 @@ describe('CardsService', () => {
       );
     });
 
+    it('blocks cross-district inline owner mutation and cross-district updateCardPhone / removeCardPhone', async () => {
+      userRepo.findOne.mockResolvedValue({ assigned_districts: [{ id: 'dist-1' }] });
+      const allowQb = createMockQb({ getOne: jest.fn().mockResolvedValue({ id: 'card-1' }) });
+      cardRepo.createQueryBuilder.mockReturnValue(allowQb);
+      cardRepo.findOne.mockResolvedValueOnce({
+        id: 'card-1',
+        card_number: '8600120011112222',
+        citizen_id: 'cit-foreign',
+        applications: [],
+      });
+      citizenRepo.findOne.mockResolvedValueOnce({
+        id: 'cit-foreign',
+        district_id: 'dist-2',
+        full_name: 'Boshqa Tuman Fuqarosi',
+      });
+
+      await expect(
+        service.update('card-1', { owner: { full_name: 'Hacked Name' } }, OFFICER_USER),
+      ).rejects.toThrow(ForbiddenException);
+      expect(citizenRepo.save).not.toHaveBeenCalled();
+
+      const denyQb = createMockQb({ getOne: jest.fn().mockResolvedValue(null) });
+      cardRepo.createQueryBuilder.mockReturnValue(denyQb);
+      await expect(
+        service.updateCardPhone('card-foreign', 'cp-1', { is_active: true }, OFFICER_USER),
+      ).rejects.toThrow(ForbiddenException);
+      await expect(service.removeCardPhone('card-foreign', 'cp-1', OFFICER_USER)).rejects.toThrow(
+        ForbiddenException,
+      );
+      expect(cardPhoneRepo.remove).not.toHaveBeenCalled();
+    });
+
     it('attaches a second active phone to a card, automatically deactivating the previously active phone and linking an independent phone owner', async () => {
+      userRepo.findOne.mockResolvedValue({ assigned_districts: [{ id: 'dist-qarshi' }] });
+      const checkQb = createMockQb({ getOne: jest.fn().mockResolvedValue({ id: 'card-1' }) });
+      cardRepo.createQueryBuilder.mockReturnValue(checkQb);
       cardRepo.findOne.mockResolvedValue({
         id: 'card-1',
         card_number: '8600120011112222',

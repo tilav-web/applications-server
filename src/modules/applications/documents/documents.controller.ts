@@ -7,6 +7,7 @@ import {
   HttpCode,
   HttpStatus,
   Param,
+  ParseUUIDPipe,
   Post,
   Query,
   Req,
@@ -144,8 +145,8 @@ export class DocumentsController {
   @Get('applications/:id/documents/template-preview/:templateId')
   @UseGuards(JwtAuthGuard)
   async getTemplatePreview(
-    @Param('id') id: string,
-    @Param('templateId') templateId: string,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('templateId', ParseUUIDPipe) templateId: string,
     @Query('script') script: 'lotin' | 'krill' = 'lotin',
     @Req() req: AuthenticatedRequest,
   ) {
@@ -159,7 +160,7 @@ export class DocumentsController {
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(...WRITE_ROLES)
   async createFromTemplate(
-    @Param('id') id: string,
+    @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: GenerateFromTemplateDto,
     @Req() req: AuthenticatedRequest,
   ) {
@@ -173,7 +174,7 @@ export class DocumentsController {
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(...WRITE_ROLES)
   async createBlankDocument(
-    @Param('id') id: string,
+    @Param('id', ParseUUIDPipe) id: string,
     @Body('title') title: string,
     @Req() req: AuthenticatedRequest,
   ) {
@@ -188,7 +189,7 @@ export class DocumentsController {
   @Roles(...WRITE_ROLES)
   @UseInterceptors(FileInterceptor('file', WORD_UPLOAD_OPTIONS))
   async uploadDocument(
-    @Param('id') id: string,
+    @Param('id', ParseUUIDPipe) id: string,
     @UploadedFile() file: Express.Multer.File,
     @Body('title') title: string,
     @Req() req: AuthenticatedRequest,
@@ -204,7 +205,10 @@ export class DocumentsController {
    */
   @Get('applications/:id/documents')
   @UseGuards(JwtAuthGuard)
-  async getDocumentsByApplication(@Param('id') id: string, @Req() req: AuthenticatedRequest) {
+  async getDocumentsByApplication(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Req() req: AuthenticatedRequest,
+  ) {
     return this.documentsService.getDocumentsByApplication(id, req.user);
   }
 
@@ -214,8 +218,8 @@ export class DocumentsController {
   @Get('detected-crimes/:id/documents/template-preview/:templateId')
   @UseGuards(JwtAuthGuard)
   async getDetectedCrimeTemplatePreview(
-    @Param('id') id: string,
-    @Param('templateId') templateId: string,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('templateId', ParseUUIDPipe) templateId: string,
     @Query('script') script: 'lotin' | 'krill' = 'lotin',
     @Req() req: AuthenticatedRequest,
   ) {
@@ -229,7 +233,7 @@ export class DocumentsController {
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(...WRITE_ROLES)
   async createFromTemplateForDetectedCrime(
-    @Param('id') id: string,
+    @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: GenerateFromTemplateDto,
     @Req() req: AuthenticatedRequest,
   ) {
@@ -243,7 +247,7 @@ export class DocumentsController {
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(...WRITE_ROLES)
   async createBlankForDetectedCrime(
-    @Param('id') id: string,
+    @Param('id', ParseUUIDPipe) id: string,
     @Body('title') title: string,
     @Req() req: AuthenticatedRequest,
   ) {
@@ -258,7 +262,7 @@ export class DocumentsController {
   @Roles(...WRITE_ROLES)
   @UseInterceptors(FileInterceptor('file', WORD_UPLOAD_OPTIONS))
   async uploadForDetectedCrime(
-    @Param('id') id: string,
+    @Param('id', ParseUUIDPipe) id: string,
     @UploadedFile() file: Express.Multer.File,
     @Body('title') title: string,
     @Req() req: AuthenticatedRequest,
@@ -274,7 +278,10 @@ export class DocumentsController {
    */
   @Get('detected-crimes/:id/documents')
   @UseGuards(JwtAuthGuard)
-  async getDocumentsByDetectedCrime(@Param('id') id: string, @Req() req: AuthenticatedRequest) {
+  async getDocumentsByDetectedCrime(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Req() req: AuthenticatedRequest,
+  ) {
     return this.documentsService.getDocumentsByDetectedCrime(id, req.user);
   }
 
@@ -283,7 +290,7 @@ export class DocumentsController {
    */
   @Get('documents/:id')
   @UseGuards(JwtAuthGuard)
-  async getDocument(@Param('id') id: string, @Req() req: AuthenticatedRequest) {
+  async getDocument(@Param('id', ParseUUIDPipe) id: string, @Req() req: AuthenticatedRequest) {
     return this.documentsService.getDocumentById(id, req.user);
   }
 
@@ -292,7 +299,10 @@ export class DocumentsController {
    */
   @Get('documents/:id/config')
   @UseGuards(JwtAuthGuard)
-  async getDocumentConfig(@Param('id') id: string, @Req() req: AuthenticatedRequest) {
+  async getDocumentConfig(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Req() req: AuthenticatedRequest,
+  ) {
     return this.documentsService.getDocumentEditorConfig(id, req.user);
   }
 
@@ -301,7 +311,7 @@ export class DocumentsController {
    */
   @Get('documents/:id/file')
   async downloadFile(
-    @Param('id') id: string,
+    @Param('id', ParseUUIDPipe) id: string,
     @Query('exp') exp: string | undefined,
     @Query('sig') sig: string | undefined,
     @Req() req: Request,
@@ -356,7 +366,7 @@ export class DocumentsController {
   @Post('documents/:id/callback')
   @HttpCode(HttpStatus.OK)
   async handleCallback(
-    @Param('id') id: string,
+    @Param('id', ParseUUIDPipe) id: string,
     @Body() body: Record<string, unknown>,
     @Req() req: Request,
   ) {
@@ -369,7 +379,7 @@ export class DocumentsController {
   @Delete('documents/:id')
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF)
-  async deleteDocument(@Param('id') id: string, @Req() req: AuthenticatedRequest) {
+  async deleteDocument(@Param('id', ParseUUIDPipe) id: string, @Req() req: AuthenticatedRequest) {
     return this.documentsService.deleteDocument(id, req.user);
   }
 }

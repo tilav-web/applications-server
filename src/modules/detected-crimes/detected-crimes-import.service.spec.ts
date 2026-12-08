@@ -351,7 +351,11 @@ describe('DetectedCrimesImportService (1-Shakl / tahliliy_hisobot & Bulk JI Upda
       }),
       createQueryBuilder: jest.fn(() => {
         let params: Record<string, string> = {};
-        const qb = {
+        const qb: {
+          where: jest.Mock;
+          andWhere: jest.Mock;
+          getOne: jest.Mock;
+        } = {
           where: jest.fn((_sql: string, p?: Record<string, string>) => {
             if (p) params = { ...params, ...p };
             return qb;

@@ -7,6 +7,7 @@ import {
   HttpCode,
   HttpStatus,
   Param,
+  ParseUUIDPipe,
   Post,
   Put,
   Query,
@@ -76,7 +77,7 @@ export class TemplatesController {
 
   @Get(':id')
   @UseGuards(JwtAuthGuard)
-  async getTemplate(@Param('id') id: string) {
+  async getTemplate(@Param('id', ParseUUIDPipe) id: string) {
     return this.templatesService.getTemplateById(id);
   }
 
@@ -118,7 +119,7 @@ export class TemplatesController {
   @Roles(...TEMPLATE_WRITE_ROLES)
   @UseInterceptors(FileInterceptor('file', TEMPLATE_UPLOAD_OPTIONS))
   async uploadTemplateVariant(
-    @Param('id') id: string,
+    @Param('id', ParseUUIDPipe) id: string,
     @Query('variant') variant: 'lotin' | 'krill' = 'lotin',
     @UploadedFile() file: Express.Multer.File,
   ) {
@@ -129,21 +130,21 @@ export class TemplatesController {
   @Put(':id')
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(...TEMPLATE_WRITE_ROLES)
-  async updateTemplate(@Param('id') id: string, @Body() dto: UpdateTemplateDto) {
+  async updateTemplate(@Param('id', ParseUUIDPipe) id: string, @Body() dto: UpdateTemplateDto) {
     return this.templatesService.updateTemplate(id, dto);
   }
 
   @Delete(':id')
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(Role.SUPER_ADMIN, Role.ADMIN)
-  async deleteTemplate(@Param('id') id: string) {
+  async deleteTemplate(@Param('id', ParseUUIDPipe) id: string) {
     return this.templatesService.deleteTemplate(id);
   }
 
   @Get(':id/config')
   @UseGuards(JwtAuthGuard)
   async getTemplateEditorConfig(
-    @Param('id') id: string,
+    @Param('id', ParseUUIDPipe) id: string,
     @Query('variant') variant: 'lotin' | 'krill' = 'lotin',
     @Req() req: AuthenticatedRequest,
   ) {
@@ -153,7 +154,7 @@ export class TemplatesController {
 
   @Get(':id/file')
   async downloadTemplateFile(
-    @Param('id') id: string,
+    @Param('id', ParseUUIDPipe) id: string,
     @Query('variant') variant: 'lotin' | 'krill' | undefined,
     @Query('exp') exp: string | undefined,
     @Query('sig') sig: string | undefined,
@@ -208,7 +209,7 @@ export class TemplatesController {
   @Post(':id/callback')
   @HttpCode(HttpStatus.OK)
   async handleCallback(
-    @Param('id') id: string,
+    @Param('id', ParseUUIDPipe) id: string,
     @Query('variant') variant: 'lotin' | 'krill' | undefined,
     @Body() body: Record<string, unknown>,
     @Req() req: Request,
@@ -228,7 +229,7 @@ export class TemplatesController {
     Role.OPERATOR,
   )
   async testGenerate(
-    @Param('id') id: string,
+    @Param('id', ParseUUIDPipe) id: string,
     @Body('applicationId') applicationId?: string,
     @Body('detectedCrimeId') detectedCrimeId?: string,
     @Body('script') script: 'lotin' | 'krill' = 'lotin',

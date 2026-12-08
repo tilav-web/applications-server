@@ -10,6 +10,7 @@ import type { Response } from 'express';
 import { type EntityManager, In, Repository } from 'typeorm';
 
 import { assertNoDependencies } from '../../../common/database/dependency-guard.util';
+import { insertOrRecoverUnique } from '../../../common/database/pg-savepoint.util';
 import { Role } from '../../../common/enums/role.enum';
 import { TransferDestinationType } from '../../../common/enums/transfer-destination-type.enum';
 import { TransferStatus } from '../../../common/enums/transfer-status.enum';
@@ -104,34 +105,31 @@ export class TransfersService {
             where: { type: identType, normalized_value: normalized },
           });
           if (!ident) {
-            try {
-              ident = await identRepo.save(
-                identRepo.create({
-                  type: identType,
-                  type_label:
-                    platform ||
-                    getIdentifierTypeLabel(
-                      identType,
-                      destType === TransferDestinationType.CRYPTO
-                        ? 'Kripto-hamyon / Birja'
-                        : destType === TransferDestinationType.BANK_ACCOUNT
-                          ? 'Bank hisob raqami'
-                          : 'Onlayn tizim / Profil',
-                    ),
-                  raw_value: rawVal,
-                  normalized_value: normalized,
-                }),
-              );
-            } catch (err) {
-              if (isPgUniqueViolation(err)) {
-                ident = await identRepo.findOne({
+            ident = await insertOrRecoverUnique(
+              manager || identRepo,
+              () =>
+                identRepo.save(
+                  identRepo.create({
+                    type: identType,
+                    type_label:
+                      platform ||
+                      getIdentifierTypeLabel(
+                        identType,
+                        destType === TransferDestinationType.CRYPTO
+                          ? 'Kripto-hamyon / Birja'
+                          : destType === TransferDestinationType.BANK_ACCOUNT
+                            ? 'Bank hisob raqami'
+                            : 'Onlayn tizim / Profil',
+                      ),
+                    raw_value: rawVal,
+                    normalized_value: normalized,
+                  }),
+                ),
+              () =>
+                identRepo.findOne({
                   where: { type: identType, normalized_value: normalized },
-                });
-                if (!ident) throw err;
-              } else {
-                throw err;
-              }
-            }
+                }),
+            );
           }
           receiverIdentifierId = ident.id;
         }
@@ -468,8 +466,14 @@ export class TransfersService {
     dto: UpdateTransferDto,
     currentUser?: JwtAccessPayload,
   ): Promise<Transfer> {
+    if (currentUser?.role === Role.BOSS || currentUser?.role === Role.USER) {
+      throw new ForbiddenException("Ushbu foydalanuvchi hisobi faqat ko'rish rejimida ishlaydi");
+    }
     const transfer = await this.findOne(id, currentUser);
     const previousAppId = transfer.application_id;
+    if (dto.application_id !== undefined && dto.application_id !== transfer.application_id) {
+      await this.assertTransferApplicationScope(dto.application_id, currentUser);
+    }
     const {
       custom_fields,
       destination_platform,

@@ -2451,21 +2451,15 @@ export class DetectedCrimesImportService {
       : null;
 
     // Master jadvallar keshini yuklash
-    const [
-      allDistricts,
-      allCrimes,
-      allStatuses,
-      allSources,
-      allMethods,
-      allUsers,
-    ] = await Promise.all([
-      this.districtRepo.find({ relations: { region: true } }),
-      this.crimeRepo.find({ where: { scope: 'CRIMINAL_CODE' } }),
-      this.crimeStatusRepo.find({ order: { sort_order: 'ASC' } }),
-      this.detectionSourceRepo.find({ order: { sort_order: 'ASC' } }),
-      this.crimeMethodRepo ? this.crimeMethodRepo.find() : Promise.resolve([]),
-      this.userRepo.find ? this.userRepo.find() : Promise.resolve([]),
-    ]);
+    const [allDistricts, allCrimes, allStatuses, allSources, allMethods, allUsers] =
+      await Promise.all([
+        this.districtRepo.find({ relations: { region: true } }),
+        this.crimeRepo.find({ where: { scope: 'CRIMINAL_CODE' } }),
+        this.crimeStatusRepo.find({ order: { sort_order: 'ASC' } }),
+        this.detectionSourceRepo.find({ order: { sort_order: 'ASC' } }),
+        this.crimeMethodRepo ? this.crimeMethodRepo.find() : Promise.resolve([]),
+        this.userRepo.find ? this.userRepo.find() : Promise.resolve([]),
+      ]);
 
     const qashqadaryoDistricts = allDistricts.filter(
       (d) => !d.region || d.region.code === 'QASHQADARYO',
