@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   Injectable,
   NotFoundException,
@@ -24,7 +25,7 @@ import {
   buildDualScriptLikeParam,
   sqlDualScriptLike,
 } from '../../common/utils/dual-script-search.util';
-import { escapeLikePattern } from '../../common/utils/normalization.util';
+import { escapeLikePattern, isPgUniqueViolation } from '../../common/utils/normalization.util';
 import { parseUuidFilterList } from '../../common/utils/report-filter.util';
 import { IntelligenceSyncService } from '../intelligence/intelligence-sync.service';
 import { NotificationsService } from '../notifications/notifications.service';
@@ -300,6 +301,23 @@ export class ApplicationsService {
     return this.findOne(applicationId, currentUser);
   }
 
+  private async assertUniqueApplicationNumber(
+    txAppRepo: Repository<Application>,
+    appNumber: string | null,
+    excludeId?: string,
+  ): Promise<void> {
+    if (!appNumber) return;
+    const existing = await txAppRepo.findOne({
+      where: { application_number: appNumber, is_deleted: false },
+      select: { id: true, application_number: true },
+    });
+    if (existing && existing.id !== excludeId) {
+      throw new ConflictException(
+        `«${appNumber}» raqamli ariza bazada allaqachon mavjud. Iltimos, ariza raqamini tekshiring yoki mavjud arizani tahrirlang.`,
+      );
+    }
+  }
+
   async create(dto: CreateApplicationDto, currentUser?: JwtAccessPayload): Promise<Application> {
     if (currentUser?.role === Role.BOSS) {
       throw new ForbiddenException(
@@ -397,6 +415,8 @@ export class ApplicationsService {
         assignedDistrictIds,
       );
 
+      await this.assertUniqueApplicationNumber(txAppRepo, appNumber);
+
       const application = txAppRepo.create({
         ...applicationData,
         ...resolved,
@@ -417,7 +437,17 @@ export class ApplicationsService {
         closed_at: isClosedStatus ? new Date() : null,
       });
 
-      const saved = await txAppRepo.save(application);
+      let saved: Application;
+      try {
+        saved = await txAppRepo.save(application);
+      } catch (err) {
+        if (appNumber && isPgUniqueViolation(err)) {
+          throw new ConflictException(
+            `«${appNumber}» raqamli ariza bazada allaqachon mavjud. Iltimos, ariza raqamini tekshiring yoki mavjud arizani tahrirlang.`,
+          );
+        }
+        throw err;
+      }
 
       if (resolved.transfer_id) {
         await txTransferRepo.update(resolved.transfer_id, { application_id: saved.id });
@@ -1835,9 +1865,13 @@ export class ApplicationsService {
           application.termination_note = dto.termination_note ? dto.termination_note.trim() : null;
         }
         if (applicationData.application_number !== undefined) {
-          application.application_number = applicationData.application_number
+          const nextAppNumber = applicationData.application_number
             ? applicationData.application_number.trim()
             : null;
+          if (nextAppNumber && nextAppNumber !== application.application_number) {
+            await this.assertUniqueApplicationNumber(txAppRepo, nextAppNumber, id);
+          }
+          application.application_number = nextAppNumber;
         }
         if (date) {
           const parsedDate = new Date(date);
@@ -1897,7 +1931,16 @@ export class ApplicationsService {
           }
         }
 
-        await txAppRepo.save(application);
+        try {
+          await txAppRepo.save(application);
+        } catch (err) {
+          if (application.application_number && isPgUniqueViolation(err)) {
+            throw new ConflictException(
+              `«${application.application_number}» raqamli ariza bazada allaqachon mavjud. Iltimos, ariza raqamini tekshiring yoki mavjud arizani tahrirlang.`,
+            );
+          }
+          throw err;
+        }
 
         const isDeadlineChanged =
           (oldDeadlineAt?.getTime() || null) !== (application.deadline_at?.getTime() || null);

@@ -1,4 +1,9 @@
-import { BadRequestException, ForbiddenException, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  NotFoundException,
+} from '@nestjs/common';
 import type { Response } from 'express';
 import type { Repository } from 'typeorm';
 
@@ -360,7 +365,7 @@ describe('ApplicationsService', () => {
       });
       bankRepo.findOne.mockResolvedValue({ id: 'bank-agro' });
       extSysRepo.find.mockResolvedValue([{ id: UUID_2 }]);
-      applicationRepo.findOne.mockResolvedValue({
+      applicationRepo.findOne.mockResolvedValueOnce(null).mockResolvedValue({
         id: UUID_1,
         district_id: 'dist-1',
         status_history: [],
@@ -410,6 +415,25 @@ describe('ApplicationsService', () => {
           ADMIN_USER,
         ),
       ).rejects.toThrow(NotFoundException);
+    });
+
+    it('throws ConflictException (409) instead of 500 when application_number already exists or hits PG 23505 race', async () => {
+      userRepo.findOne.mockResolvedValue({ id: 'u-admin' });
+      // 1. Pre-check finds active duplicate
+      applicationRepo.findOne.mockResolvedValueOnce({
+        id: UUID_2,
+        application_number: 'M0110229/2026-18795',
+      });
+      await expect(
+        service.create({ application_number: ' M0110229/2026-18795 ' }, ADMIN_USER),
+      ).rejects.toThrow(ConflictException);
+
+      // 2. Concurrent race hits PG 23505 unique constraint on save
+      applicationRepo.findOne.mockResolvedValueOnce(null);
+      applicationRepo.save.mockRejectedValueOnce({ code: '23505' });
+      await expect(
+        service.create({ application_number: 'M0110229/2026-18795' }, ADMIN_USER),
+      ).rejects.toThrow(ConflictException);
     });
   });
 
