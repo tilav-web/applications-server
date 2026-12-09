@@ -1,8 +1,9 @@
-import { ArgumentsHost, Catch, HttpException, Injectable } from '@nestjs/common';
+import { ArgumentsHost, Catch, HttpException, Injectable, Optional } from '@nestjs/common';
 import { BaseExceptionFilter, HttpAdapterHost } from '@nestjs/core';
 import type { Request } from 'express';
 
 import type { JwtAccessPayload } from '../../common/types/jwt-payload.interface';
+import { ServerErrorAlertService } from '../notifications/server-error-alert.service';
 import { AuditService } from './audit.service';
 
 interface AuditedRequest extends Request {
@@ -21,6 +22,8 @@ export class SecurityExceptionFilter extends BaseExceptionFilter {
   constructor(
     httpAdapterHost: HttpAdapterHost,
     private readonly auditService: AuditService,
+    @Optional()
+    private readonly serverErrorAlert?: ServerErrorAlertService,
   ) {
     super(httpAdapterHost.httpAdapter);
   }
@@ -29,6 +32,10 @@ export class SecurityExceptionFilter extends BaseExceptionFilter {
     if (host.getType() === 'http') {
       const req = host.switchToHttp().getRequest<AuditedRequest>();
       const statusCode = exception instanceof HttpException ? exception.getStatus() : 500;
+
+      if (statusCode >= 500 && this.serverErrorAlert) {
+        this.serverErrorAlert.notifyHttpError({ exception, statusCode, req });
+      }
 
       if (!req.__auditLogged && (statusCode === 401 || statusCode === 403 || statusCode === 429)) {
         req.__auditLogged = true;

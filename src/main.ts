@@ -5,6 +5,7 @@ import cookieParser from 'cookie-parser';
 import helmet from 'helmet';
 
 import { AppModule } from './app.module';
+import { ServerErrorAlertService } from './modules/notifications/server-error-alert.service';
 
 async function bootstrap() {
   const logger = new Logger('Bootstrap');
@@ -60,6 +61,24 @@ async function bootstrap() {
     credentials: true,
     exposedHeaders: ['x-new-access-token'],
   });
+
+  const serverErrorAlert = app.get(ServerErrorAlertService, { strict: false });
+  if (serverErrorAlert) {
+    process.on('unhandledRejection', (reason: unknown) => {
+      logger.error('Unhandled Promise Rejection:', reason instanceof Error ? reason.stack : reason);
+      serverErrorAlert.notifyBackgroundError({
+        source: 'NodeProcess (unhandledRejection)',
+        error: reason,
+      });
+    });
+    process.on('uncaughtExceptionMonitor', (err: Error, origin: string) => {
+      logger.error(`Uncaught Exception (${origin}):`, err.stack);
+      serverErrorAlert.notifyBackgroundError({
+        source: `NodeProcess (${origin})`,
+        error: err,
+      });
+    });
+  }
 
   await app.listen(process.env.PORT ?? 3000);
 }

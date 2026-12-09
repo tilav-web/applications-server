@@ -1,4 +1,4 @@
-import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { Injectable, Logger, OnModuleDestroy, OnModuleInit, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
 import { type Job, Queue, Worker } from 'bullmq';
@@ -9,6 +9,7 @@ import { Application } from '../applications/application.entity';
 import { SystemSetting } from '../audit/system-setting.entity';
 import { DetectedCrime } from '../detected-crimes/entities/detected-crime.entity';
 import { NotificationsService } from './notifications.service';
+import { ServerErrorAlertService } from './server-error-alert.service';
 
 export type SlaStage = 'WARN_72H' | 'URGENT_24H' | 'OVERDUE_0H' | 'ESCALATE_24H';
 export type SlaEntityType = 'APPLICATION' | 'DETECTED_CRIME';
@@ -47,6 +48,8 @@ export class SlaQueueService implements OnModuleInit, OnModuleDestroy {
     @InjectRepository(SystemSetting)
     private readonly settingRepo: Repository<SystemSetting>,
     private readonly notificationsService: NotificationsService,
+    @Optional()
+    private readonly serverErrorAlert?: ServerErrorAlertService,
   ) {}
 
   async onModuleInit(): Promise<void> {
@@ -131,6 +134,11 @@ export class SlaQueueService implements OnModuleInit, OnModuleDestroy {
 
       this.worker.on('failed', (job, err) => {
         this.logger.warn(`SLA job bajarilmadi [${job?.id}]: ${err.message}`);
+        this.serverErrorAlert?.notifyBackgroundError({
+          source: 'SlaQueueService (BullMQ worker)',
+          error: err,
+          context: { jobId: job?.id, jobName: job?.name },
+        });
       });
 
       this.queueReady = true;

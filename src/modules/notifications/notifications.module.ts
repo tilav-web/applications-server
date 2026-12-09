@@ -9,6 +9,7 @@ import { User } from '../users/user.entity';
 import { Notification } from './notification.entity';
 import { NotificationsController } from './notifications.controller';
 import { NotificationsService } from './notifications.service';
+import { ServerErrorAlertService } from './server-error-alert.service';
 import { SlaQueueService } from './sla-queue.service';
 import { TelegramBotService } from './telegram-bot.service';
 
@@ -19,7 +20,7 @@ import { TelegramBotService } from './telegram-bot.service';
     AuthModule,
   ],
   controllers: [NotificationsController],
-  providers: [TelegramBotService, NotificationsService, SlaQueueService],
-  exports: [TelegramBotService, NotificationsService, SlaQueueService],
+  providers: [TelegramBotService, ServerErrorAlertService, NotificationsService, SlaQueueService],
+  exports: [TelegramBotService, ServerErrorAlertService, NotificationsService, SlaQueueService],
 })
 export class NotificationsModule {}

@@ -26,6 +26,7 @@ import { CriminalCasesImportService } from '../criminal-cases/criminal-cases-imp
 import { DetectedCrimesImportService } from '../detected-crimes/detected-crimes-import.service';
 import { MinioService } from '../minio/minio.service';
 import { NotificationsService } from '../notifications/notifications.service';
+import { ServerErrorAlertService } from '../notifications/server-error-alert.service';
 import { RedisService } from '../redis/redis.service';
 import { StatisticsCacheService, type StatsDomain } from '../redis/statistics-cache.service';
 import { User } from '../users/user.entity';
@@ -101,6 +102,8 @@ export class ImportJobsService implements OnModuleInit, OnModuleDestroy {
     private readonly minioService?: MinioService,
     @Optional()
     private readonly statsCache?: StatisticsCacheService,
+    @Optional()
+    private readonly serverErrorAlert?: ServerErrorAlertService,
   ) {}
 
   private getStatsDomainsForEntity(entityType: ImportJobEntityType): StatsDomain[] {
@@ -534,6 +537,17 @@ export class ImportJobsService implements OnModuleInit, OnModuleDestroy {
       const errMsg =
         err instanceof Error ? err.message : 'Excel faylini import qilishda kutilmagan xatolik';
       this.logger.error(`Import job ${jobId} (${entityType}) failed: ${errMsg}`);
+
+      this.serverErrorAlert?.notifyBackgroundError({
+        source: `ImportJobsService (${entityType})`,
+        error: err,
+        context: {
+          jobId,
+          fileName: state.fileName,
+          processedRows: state.processedRows,
+          totalRows: state.totalRows,
+        },
+      });
 
       state.status = 'FAILED';
       state.phaseLabel = 'Import xatolik bilan to‘xtadi';
