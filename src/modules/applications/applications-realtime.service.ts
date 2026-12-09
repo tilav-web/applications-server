@@ -1,5 +1,10 @@
-import { Injectable, OnModuleDestroy } from '@nestjs/common';
+import { Injectable, OnModuleDestroy, OnModuleInit, Optional } from '@nestjs/common';
 import type { Response } from 'express';
+
+import {
+  StatisticsCacheService,
+  type StatsInvalidatedEvent,
+} from '../redis/statistics-cache.service';
 
 export const ALLOWED_ROW_COLORS = ['yellow', 'red', 'green', 'blue', 'purple', 'orange'] as const;
 
@@ -35,9 +40,23 @@ const MAX_SSE_CONNECTIONS_PER_USER = 5;
 const MAX_SSE_CONNECTIONS_GLOBAL = 1000;
 
 @Injectable()
-export class ApplicationsRealtimeService implements OnModuleDestroy {
+export class ApplicationsRealtimeService implements OnModuleInit, OnModuleDestroy {
   private readonly clients = new Map<string, RealtimeClient>();
   private clientSeq = 0;
+  private unsubscribeStats: (() => void) | null = null;
+
+  constructor(
+    @Optional()
+    private readonly statsCache?: StatisticsCacheService,
+  ) {}
+
+  onModuleInit(): void {
+    if (this.statsCache) {
+      this.unsubscribeStats = this.statsCache.onStatsInvalidated((event) => {
+        this.broadcastStatsUpdated(event);
+      });
+    }
+  }
 
   private evictClientConnection(id: string): void {
     const client = this.clients.get(id);
@@ -175,7 +194,28 @@ export class ApplicationsRealtimeService implements OnModuleDestroy {
     }
   }
 
+  broadcastStatsUpdated(event: StatsInvalidatedEvent): void {
+    if (this.clients.size === 0 || event.domains.length === 0) return;
+
+    const payload = JSON.stringify(event);
+    for (const [id, client] of this.clients.entries()) {
+      try {
+        if (!client.res.writableEnded) {
+          client.res.write(`event: stats_updated\ndata: ${payload}\n\n`);
+        } else {
+          this.removeClient(id);
+        }
+      } catch {
+        this.removeClient(id);
+      }
+    }
+  }
+
   onModuleDestroy(): void {
+    if (this.unsubscribeStats) {
+      this.unsubscribeStats();
+      this.unsubscribeStats = null;
+    }
     for (const client of this.clients.values()) {
       clearInterval(client.heartbeatTimer);
       try {

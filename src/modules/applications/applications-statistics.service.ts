@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import * as ExcelJS from 'exceljs';
 import type { Response } from 'express';
@@ -15,6 +15,7 @@ import {
 import { getAllowedDistrictIds } from '../../common/utils/district-scope.util';
 import { sanitizeExcelValue } from '../../common/utils/excel-style.util';
 import { formatAmountFilterLabel } from '../../common/utils/report-filter.util';
+import { StatisticsCacheService } from '../redis/statistics-cache.service';
 import { User } from '../users/user.entity';
 import { Application } from './application.entity';
 import { shouldIncludeInDamageTotal } from './application-chain.util';
@@ -112,6 +113,8 @@ export class ApplicationsStatisticsService {
     private readonly districtRepo: Repository<District>,
     @InjectRepository(User)
     private readonly userRepo: Repository<User>,
+    @Optional()
+    private readonly statsCache?: StatisticsCacheService,
   ) {}
 
   async getSlaOverview(currentUser?: JwtAccessPayload) {
@@ -318,11 +321,29 @@ export class ApplicationsStatisticsService {
     endDate?: string,
     currentUser?: JwtAccessPayload,
   ) {
+    const assignedDistrictIds = await getAllowedDistrictIds(this.userRepo, currentUser);
+    if (!this.statsCache) {
+      return this.computeStatistics(period, startDate, endDate, assignedDistrictIds);
+    }
+    return this.statsCache.getOrCompute({
+      domains: ['applications'],
+      endpoint: 'apps-statistics',
+      scopeKey: this.statsCache.buildScopeKey(assignedDistrictIds),
+      params: { period, startDate: startDate || null, endDate: endDate || null },
+      includeDayBucket: period !== 'custom',
+      compute: () => this.computeStatistics(period, startDate, endDate, assignedDistrictIds),
+    });
+  }
+
+  private async computeStatistics(
+    period = 'month',
+    startDate?: string,
+    endDate?: string,
+    assignedDistrictIds: string[] | null = null,
+  ) {
     const { start, end, durationMs } = this.resolveDateRange(period, startDate, endDate);
     const prevStart = new Date(start.getTime() - durationMs);
     const prevEnd = new Date(start.getTime() - 1);
-
-    const assignedDistrictIds = await getAllowedDistrictIds(this.userRepo, currentUser);
 
     const appsQb = this.applicationRepo
       .createQueryBuilder('app')
@@ -1247,8 +1268,34 @@ export class ApplicationsStatisticsService {
     currentUser?: JwtAccessPayload,
     filters?: ApplicationsDistrictReportFilters,
   ): Promise<DistrictReportResponse> {
-    const { start, end } = this.resolveDateRange(period, startDate, endDate);
     const assignedDistrictIds = await getAllowedDistrictIds(this.userRepo, currentUser);
+    if (!this.statsCache) {
+      return this.computeDistrictReport(period, startDate, endDate, assignedDistrictIds, filters);
+    }
+    return this.statsCache.getOrCompute({
+      domains: ['applications'],
+      endpoint: 'apps-district-report',
+      scopeKey: this.statsCache.buildScopeKey(assignedDistrictIds),
+      params: {
+        period,
+        startDate: startDate || null,
+        endDate: endDate || null,
+        filters: filters || null,
+      },
+      includeDayBucket: period !== 'custom',
+      compute: () =>
+        this.computeDistrictReport(period, startDate, endDate, assignedDistrictIds, filters),
+    });
+  }
+
+  private async computeDistrictReport(
+    period = 'month',
+    startDate?: string,
+    endDate?: string,
+    assignedDistrictIds: string[] | null = null,
+    filters?: ApplicationsDistrictReportFilters,
+  ): Promise<DistrictReportResponse> {
+    const { start, end } = this.resolveDateRange(period, startDate, endDate);
 
     const appsQb = this.applicationRepo
       .createQueryBuilder('app')

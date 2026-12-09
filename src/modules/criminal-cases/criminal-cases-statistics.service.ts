@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import * as ExcelJS from 'exceljs';
 import type { Response } from 'express';
@@ -17,6 +17,7 @@ import { Crime } from '../applications/crimes/crime.entity';
 import { CrimeMethod } from '../applications/crimes/methods/crime-method.entity';
 import { District } from '../applications/districts/district.entity';
 import { QASHQADARYO_ORDERED_DISTRICTS } from '../applications/reports/applications-reports.service';
+import { StatisticsCacheService } from '../redis/statistics-cache.service';
 import { User } from '../users/user.entity';
 import { CriminalCase } from './entities/criminal-case.entity';
 
@@ -134,6 +135,8 @@ export class CriminalCasesStatisticsService {
     private readonly districtRepo: Repository<District>,
     @InjectRepository(User)
     private readonly userRepo: Repository<User>,
+    @Optional()
+    private readonly statsCache?: StatisticsCacheService,
   ) {}
 
   private resolveDateRange(
@@ -222,8 +225,34 @@ export class CriminalCasesStatisticsService {
     currentUser?: JwtAccessPayload,
     filters?: CriminalCasesDistrictReportFilters,
   ): Promise<CriminalCaseDistrictReportResponse> {
-    const { start, end } = this.resolveDateRange(period, startDate, endDate);
     const assignedDistrictIds = await getAllowedDistrictIds(this.userRepo, currentUser);
+    if (!this.statsCache) {
+      return this.computeDistrictReport(period, startDate, endDate, assignedDistrictIds, filters);
+    }
+    return this.statsCache.getOrCompute({
+      domains: ['criminal_cases'],
+      endpoint: 'cc-district-report',
+      scopeKey: this.statsCache.buildScopeKey(assignedDistrictIds),
+      params: {
+        period,
+        startDate: startDate || null,
+        endDate: endDate || null,
+        filters: filters || null,
+      },
+      includeDayBucket: period !== 'custom',
+      compute: () =>
+        this.computeDistrictReport(period, startDate, endDate, assignedDistrictIds, filters),
+    });
+  }
+
+  private async computeDistrictReport(
+    period = 'month',
+    startDate?: string,
+    endDate?: string,
+    assignedDistrictIds: string[] | null = null,
+    filters?: CriminalCasesDistrictReportFilters,
+  ): Promise<CriminalCaseDistrictReportResponse> {
+    const { start, end } = this.resolveDateRange(period, startDate, endDate);
 
     const ccQb = this.criminalCaseRepo
       .createQueryBuilder('cc')
@@ -874,8 +903,30 @@ export class CriminalCasesStatisticsService {
     currentUser?: JwtAccessPayload,
   ): Promise<CriminalCaseMapStatsResponse> {
     const period = params.period || 'month';
-    const { start, end } = this.resolveDateRange(period, params.startDate, params.endDate);
     const assignedDistrictIds = await getAllowedDistrictIds(this.userRepo, currentUser);
+    if (!this.statsCache) {
+      return this.computeMapStats(params, assignedDistrictIds);
+    }
+    return this.statsCache.getOrCompute({
+      domains: ['criminal_cases'],
+      endpoint: 'cc-map-stats',
+      scopeKey: this.statsCache.buildScopeKey(assignedDistrictIds),
+      params: {
+        period,
+        startDate: params.startDate || null,
+        endDate: params.endDate || null,
+      },
+      includeDayBucket: period !== 'custom',
+      compute: () => this.computeMapStats(params, assignedDistrictIds),
+    });
+  }
+
+  private async computeMapStats(
+    params: { period?: string; startDate?: string; endDate?: string },
+    assignedDistrictIds: string[] | null,
+  ): Promise<CriminalCaseMapStatsResponse> {
+    const period = params.period || 'month';
+    const { start, end } = this.resolveDateRange(period, params.startDate, params.endDate);
 
     const ccQb = this.criminalCaseRepo
       .createQueryBuilder('cc')

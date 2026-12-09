@@ -27,6 +27,7 @@ import { DetectedCrimesImportService } from '../detected-crimes/detected-crimes-
 import { MinioService } from '../minio/minio.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { RedisService } from '../redis/redis.service';
+import { StatisticsCacheService, type StatsDomain } from '../redis/statistics-cache.service';
 import { User } from '../users/user.entity';
 import type { ImportJobEntityType, ImportJobState, ImportProgressUpdate } from './import-job.types';
 
@@ -98,7 +99,19 @@ export class ImportJobsService implements OnModuleInit, OnModuleDestroy {
     private readonly userRepo: Repository<User>,
     @Optional()
     private readonly minioService?: MinioService,
+    @Optional()
+    private readonly statsCache?: StatisticsCacheService,
   ) {}
+
+  private getStatsDomainsForEntity(entityType: ImportJobEntityType): StatsDomain[] {
+    if (entityType === 'CRIMINAL_CASES') {
+      return ['criminal_cases', 'applications'];
+    }
+    if (entityType === 'APPLICATIONS') {
+      return ['applications'];
+    }
+    return ['detected_crimes'];
+  }
 
   private async streamToBuffer(stream: AsyncIterable<Uint8Array | Buffer>): Promise<Buffer> {
     const chunks: Buffer[] = [];
@@ -507,6 +520,15 @@ export class ImportJobsService implements OnModuleInit, OnModuleDestroy {
       state.estimatedRemainingSec = 0;
       await this.saveState(state, true);
 
+      if (
+        this.statsCache &&
+        (state.createdCount > 0 || state.updatedCount > 0 || state.caseNumberChangedCount > 0)
+      ) {
+        await this.statsCache.invalidate(this.getStatsDomainsForEntity(entityType), {
+          reason: 'excel_import',
+        });
+      }
+
       await this.sendCompletionNotification(state);
     } catch (err) {
       const errMsg =
@@ -520,6 +542,15 @@ export class ImportJobsService implements OnModuleInit, OnModuleDestroy {
       state.elapsedMs = Math.max(0, Date.now() - startMs);
       state.estimatedRemainingSec = null;
       await this.saveState(state, true);
+
+      if (
+        this.statsCache &&
+        (state.createdCount > 0 || state.updatedCount > 0 || state.caseNumberChangedCount > 0)
+      ) {
+        await this.statsCache.invalidate(this.getStatsDomainsForEntity(entityType), {
+          reason: 'excel_import',
+        });
+      }
 
       await this.sendCompletionNotification(state);
     } finally {

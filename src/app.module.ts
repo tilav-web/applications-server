@@ -22,6 +22,7 @@ import { IntelligenceModule } from './modules/intelligence/intelligence.module';
 import { MinioModule } from './modules/minio/minio.module';
 import { NotificationsModule } from './modules/notifications/notifications.module';
 import { RedisModule } from './modules/redis/redis.module';
+import { StatisticsInvalidationInterceptor } from './modules/redis/statistics-invalidation.interceptor';
 import { UsersModule } from './modules/users/users.module';
 
 @Module({
@@ -101,6 +102,10 @@ import { UsersModule } from './modules/users/users.module';
     {
       provide: APP_INTERCEPTOR,
       useClass: AuditInterceptor,
+    },
+    {
+      provide: APP_INTERCEPTOR,
+      useClass: StatisticsInvalidationInterceptor,
     },
     {
       provide: APP_FILTER,

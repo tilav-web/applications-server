@@ -48,6 +48,7 @@ import {
 import { IntelligenceSyncService } from '../intelligence/intelligence-sync.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { SlaQueueService } from '../notifications/sla-queue.service';
+import { StatisticsCacheService } from '../redis/statistics-cache.service';
 import { User } from '../users/user.entity';
 import {
   DetectedCrime,
@@ -192,6 +193,8 @@ export class DetectedCrimesService {
     private readonly notificationsService: NotificationsService,
     @Optional()
     private readonly intelligenceSync?: IntelligenceSyncService,
+    @Optional()
+    private readonly statsCache?: StatisticsCacheService,
   ) {}
 
   private async getUserWithDistricts(currentUser?: JwtAccessPayload): Promise<User | null> {
@@ -1248,6 +1251,34 @@ export class DetectedCrimesService {
     params: { period?: string; startDate?: string; endDate?: string },
     currentUser?: JwtAccessPayload,
   ) {
+    let assignedDistrictIds: string[] | null = null;
+    if (isDistrictScopedRole(currentUser?.role)) {
+      const user = await this.getUserWithDistricts(currentUser);
+      assignedDistrictIds = user?.assigned_districts?.map((d) => d.id) || [];
+    }
+
+    const period = params.period || 'month';
+    if (!this.statsCache) {
+      return this.computeMapStats(params, assignedDistrictIds);
+    }
+    return this.statsCache.getOrCompute({
+      domains: ['detected_crimes'],
+      endpoint: 'dc-map-stats',
+      scopeKey: this.statsCache.buildScopeKey(assignedDistrictIds),
+      params: {
+        period,
+        startDate: params.startDate || null,
+        endDate: params.endDate || null,
+      },
+      includeDayBucket: period !== 'custom',
+      compute: () => this.computeMapStats(params, assignedDistrictIds),
+    });
+  }
+
+  private async computeMapStats(
+    params: { period?: string; startDate?: string; endDate?: string },
+    assignedDistrictIds: string[] | null,
+  ) {
     const qb = this.repo
       .createQueryBuilder('dc')
       .leftJoin('dc.district', 'district')
@@ -1285,10 +1316,7 @@ export class DetectedCrimesService {
       ])
       .where('dc.is_deleted = false');
 
-    let assignedDistrictIds: string[] | null = null;
-    if (isDistrictScopedRole(currentUser?.role)) {
-      const user = await this.getUserWithDistricts(currentUser);
-      assignedDistrictIds = user?.assigned_districts?.map((d) => d.id) || [];
+    if (assignedDistrictIds !== null) {
       if (assignedDistrictIds.length > 0) {
         qb.andWhere('dc.district_id IN (:...assigned)', { assigned: assignedDistrictIds });
       } else {

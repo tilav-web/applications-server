@@ -147,4 +147,33 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
       return null;
     }
   }
+
+  async publish(channel: string, message: string): Promise<number> {
+    if (!this.client || !this.isConnected) {
+      return 0;
+    }
+    try {
+      return await this.client.publish(channel, message);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.logger.warn(`Redis publish xatosi [channel=${channel}]: ${msg}`);
+      return 0;
+    }
+  }
+
+  createSubscriber(): Redis | null {
+    if (!this.client) {
+      return null;
+    }
+    try {
+      return this.client.duplicate({
+        lazyConnect: true,
+        maxRetriesPerRequest: null,
+      });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.logger.warn(`Redis subscriber yaratishda xatolik: ${msg}`);
+      return null;
+    }
+  }
 }
