@@ -591,7 +591,10 @@ export class AgentResourcesService {
       qb.andWhere('COALESCE(t.transfer_at, t.created_at) <= :dTo', { dTo });
     }
 
-    qb.orderBy('COALESCE(t.transfer_at, t.created_at)', 'DESC').skip(skip).take(limit);
+    qb.orderBy('t.transfer_at', 'DESC', 'NULLS LAST')
+      .addOrderBy('t.created_at', 'DESC')
+      .skip(skip)
+      .take(limit);
     const [rows, total] = await qb.getManyAndCount();
 
     return {
@@ -758,7 +761,10 @@ export class AgentResourcesService {
       );
     }
 
-    qb.orderBy('COALESCE(cc.initiated_at, cc.created_at)', 'DESC').skip(skip).take(limit);
+    qb.orderBy('cc.initiated_at', 'DESC', 'NULLS LAST')
+      .addOrderBy('cc.created_at', 'DESC')
+      .skip(skip)
+      .take(limit);
     const [rows, total] = await qb.getManyAndCount();
 
     return {

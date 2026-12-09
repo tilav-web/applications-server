@@ -9,16 +9,23 @@ import { AgentResourcesService } from './agent-resources.service';
 import { AGENT_REFERENCE_TYPES, AGENT_TOOLS_CATALOG } from './agent-tools.catalog';
 
 function createMockQb(rows: unknown[] = [], total = rows.length) {
-  return {
+  const qb = {
     leftJoin: jest.fn().mockReturnThis(),
     leftJoinAndSelect: jest.fn().mockReturnThis(),
     where: jest.fn().mockReturnThis(),
     andWhere: jest.fn().mockReturnThis(),
-    orderBy: jest.fn().mockReturnThis(),
+    orderBy: jest.fn((sort: string) => {
+      if (/\bCOALESCE\s*\(/i.test(sort)) {
+        throw new Error(`TypeORMError: "${sort}" alias was not found`);
+      }
+      return qb;
+    }),
+    addOrderBy: jest.fn().mockReturnThis(),
     skip: jest.fn().mockReturnThis(),
     take: jest.fn().mockReturnThis(),
     getManyAndCount: jest.fn().mockResolvedValue([rows, total]),
   };
+  return qb;
 }
 
 describe('AgentResourcesService (diverse queries & security)', () => {
