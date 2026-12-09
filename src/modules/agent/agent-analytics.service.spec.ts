@@ -146,4 +146,63 @@ describe('AgentAnalyticsService (unit)', () => {
       route: '/applications/app-1/relations',
     });
   });
+
+  it('caches heavy analytics in StatisticsCacheService with RBAC scopeKey isolation', async () => {
+    const cacheStore = new Map<string, unknown>();
+    const statsCache = {
+      buildScopeKey: jest.fn((ids: string[] | null) =>
+        ids === null ? 'all' : ids.length === 0 ? 'none' : ids.slice().sort().join(','),
+      ),
+      getOrCompute: jest.fn(
+        async (opts: {
+          endpoint: string;
+          scopeKey: string;
+          params: Record<string, unknown>;
+          compute: () => Promise<unknown>;
+        }) => {
+          const key = `${opts.endpoint}:${opts.scopeKey}:${JSON.stringify(opts.params)}`;
+          if (cacheStore.has(key)) return cacheStore.get(key);
+          const val = await opts.compute();
+          cacheStore.set(key, val);
+          return val;
+        },
+      ),
+    };
+
+    const cachedService = new AgentAnalyticsService(
+      dataSource as unknown as DataSource,
+      userRepo as unknown as Repository<User>,
+      financialFlowService as unknown as FinancialFlowService,
+      applicationsService as unknown as ApplicationsService,
+      applicationsChainService as unknown as ApplicationsChainService,
+      intelligenceService as unknown as IntelligenceService,
+      statsCache as unknown as import('../redis/statistics-cache.service').StatisticsCacheService,
+    );
+
+    // 1st call for superAdmin hits DB
+    await cachedService.getDistrictComparison('month', superAdmin);
+    const queriesAfterFirst = dataSource.query.mock.calls.length;
+    expect(queriesAfterFirst).toBeGreaterThan(0);
+
+    // 2nd call for superAdmin hits Redis cache -> 0 new SQL queries
+    await cachedService.getDistrictComparison('month', superAdmin);
+    expect(dataSource.query.mock.calls.length).toBe(queriesAfterFirst);
+
+    // District officer with district d-1 gets a different scopeKey -> isolated cache miss
+    const officerD1: JwtAccessPayload = {
+      sub: 'auth-d1',
+      username: 'officer_d1',
+      role: Role.DISTRICT_OFFICER,
+      is_root: false,
+      scope: 'agent:read',
+    };
+    userRepo.findOne.mockResolvedValueOnce({
+      id: 'u-d1',
+      assigned_districts: [{ id: 'd-1' }],
+    });
+    await cachedService.getDistrictComparison('month', officerD1);
+    expect(dataSource.query.mock.calls.length).toBeGreaterThan(queriesAfterFirst);
+    expect(statsCache.buildScopeKey).toHaveBeenCalledWith(null);
+    expect(statsCache.buildScopeKey).toHaveBeenCalledWith(['d-1']);
+  });
 });

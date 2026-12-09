@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable, Optional } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, Repository } from 'typeorm';
 
@@ -8,15 +8,18 @@ import { ApplicationsService } from '../applications/applications.service';
 import { ApplicationsChainService } from '../applications/applications-chain.service';
 import { FinancialFlowService } from '../financial-flow/financial-flow.service';
 import { IntelligenceService } from '../intelligence/intelligence.service';
+import { StatisticsCacheService } from '../redis/statistics-cache.service';
 import { User } from '../users/user.entity';
 import type { AgentActionLink, AgentFactsResponse, AgentKpiItem } from './agent.service';
 import type {
   AgentAnomaliesQueryDto,
+  AgentBreakdownQueryDto,
   AgentClustersQueryDto,
   AgentFraudstersQueryDto,
   AgentHiddenLinksQueryDto,
   AgentRadarQueryDto,
   AgentSingleEntityType,
+  AgentUserLookupQueryDto,
 } from './dto/agent-analytics.dto';
 import type { AgentPeriod } from './dto/agent-query.dto';
 
@@ -202,7 +205,30 @@ export class AgentAnalyticsService {
     private readonly applicationsService: ApplicationsService,
     private readonly applicationsChainService: ApplicationsChainService,
     private readonly intelligenceService: IntelligenceService,
+    @Optional() private readonly statsCache?: StatisticsCacheService,
   ) {}
+
+  private async withAgentCache<T>(
+    endpoint: string,
+    allowedIds: string[] | null,
+    params: Record<string, unknown>,
+    ttlSeconds: number,
+    compute: () => Promise<T>,
+  ): Promise<T> {
+    if (!this.statsCache) {
+      return compute();
+    }
+    const scopeKey = this.statsCache.buildScopeKey(allowedIds);
+    return this.statsCache.getOrCompute<T>({
+      domains: ['applications', 'criminal_cases', 'detected_crimes'],
+      endpoint: `agent_${endpoint}`,
+      scopeKey,
+      params,
+      includeDayBucket: true,
+      ttlSeconds,
+      compute,
+    });
+  }
 
   private async resolveAllowedSet(
     currentUser?: JwtAccessPayload,
@@ -225,11 +251,59 @@ export class AgentAnalyticsService {
     query: AgentFraudstersQueryDto,
     currentUser?: JwtAccessPayload,
   ): Promise<AgentFactsResponse> {
-    const { allowedSet, denyAll } = await this.resolveAllowedSet(currentUser);
+    const scope = await this.resolveAllowedSet(currentUser);
     const page = query.page ?? 1;
     const limit = query.limit ?? 15;
     const entityTypeFilter = query.entity_type ?? 'all';
     const sortBy = query.sort_by ?? 'risk';
+
+    if (
+      scope.denyAll ||
+      (query.district_id && scope.allowedSet && !scope.allowedSet.has(query.district_id))
+    ) {
+      return {
+        topic: 'Firibgarlar va dropperlar reytingi',
+        kpis: [{ label: 'Topilgan obyektlar', value: '0', tone: 'warning' }],
+        summary: 'Sizning hududiy vakolatingiz doirasida mos firibgar obyektlari topilmadi.',
+        highlights: [],
+        links: [{ label: 'Kartalar bazasi', route: '/cards' }],
+        facts: {
+          page,
+          limit,
+          total: 0,
+          total_pages: 0,
+          items: [],
+        },
+      };
+    }
+
+    return this.withAgentCache(
+      'fraudsters',
+      scope.allowedIds,
+      {
+        entity_type: entityTypeFilter,
+        period: query.period ?? 'all',
+        district_id: query.district_id ?? null,
+        crime_id: query.crime_id ?? null,
+        min_victims: query.min_victims ?? 0,
+        sort_by: sortBy,
+        page,
+        limit,
+      },
+      60,
+      () => this.computeFraudstersLeaderboard(query, scope.allowedSet),
+    );
+  }
+
+  private async computeFraudstersLeaderboard(
+    query: AgentFraudstersQueryDto,
+    allowedSet: Set<string> | null,
+  ): Promise<AgentFactsResponse> {
+    const page = query.page ?? 1;
+    const limit = query.limit ?? 15;
+    const entityTypeFilter = query.entity_type ?? 'all';
+    const sortBy = query.sort_by ?? 'risk';
+    const denyAll = false;
 
     if (denyAll || (query.district_id && allowedSet && !allowedSet.has(query.district_id))) {
       return {
@@ -1166,10 +1240,40 @@ export class AgentAnalyticsService {
     query: AgentClustersQueryDto,
     currentUser?: JwtAccessPayload,
   ): Promise<AgentFactsResponse> {
-    const { allowedSet, denyAll } = await this.resolveAllowedSet(currentUser);
+    const { allowedIds, allowedSet, denyAll } = await this.resolveAllowedSet(currentUser);
+    if (denyAll) {
+      return {
+        topic: 'Uyushgan firibgar guruhlari (klasterlar)',
+        kpis: [{ label: 'Klasterlar', value: '0', tone: 'warning' }],
+        summary: 'Hududiy vakolatingiz doirasida firibgar klasterlari aniqlanmadi.',
+        highlights: [],
+        links: [{ label: 'Moliyaviy oqim', route: '/financial-flow' }],
+        facts: { total: 0, clusters: [] },
+      };
+    }
+
+    return this.withAgentCache(
+      'clusters',
+      allowedIds,
+      {
+        period: query.period ?? 'all',
+        min_size: query.min_size ?? 2,
+        min_damage: query.min_damage ?? 0,
+        limit: query.limit ?? 10,
+      },
+      90,
+      () => this.computeFraudClusters(query, allowedSet),
+    );
+  }
+
+  private async computeFraudClusters(
+    query: AgentClustersQueryDto,
+    allowedSet: Set<string> | null,
+  ): Promise<AgentFactsResponse> {
     const minSize = query.min_size ?? 2;
     const minDamage = query.min_damage ?? 0;
     const limit = query.limit ?? 10;
+    const denyAll = false;
 
     if (denyAll) {
       return {
@@ -1392,7 +1496,7 @@ export class AgentAnalyticsService {
     query: AgentHiddenLinksQueryDto,
     currentUser?: JwtAccessPayload,
   ): Promise<AgentFactsResponse> {
-    const { allowedSet, denyAll } = await this.resolveAllowedSet(currentUser);
+    const { allowedIds, allowedSet, denyAll } = await this.resolveAllowedSet(currentUser);
     const limit = query.limit ?? 15;
     const mode =
       query.mode ??
@@ -1401,6 +1505,42 @@ export class AgentAnalyticsService {
         : query.entity_type && query.entity_id
           ? 'neighbors'
           : 'cross_role_collisions');
+
+    if (denyAll) {
+      return {
+        topic: 'Yashirin bog‘liqliklar tahlili',
+        kpis: [{ label: 'Topilganlar', value: '0', tone: 'warning' }],
+        summary: 'Hududiy vakolatingiz doirasida yashirin bog‘liqlik topilmadi.',
+        highlights: [],
+        links: [],
+        facts: { mode, total: 0, items: [] },
+      };
+    }
+
+    return this.withAgentCache(
+      'hidden_links',
+      allowedIds,
+      {
+        mode,
+        entity_type: query.entity_type ?? null,
+        entity_id: query.entity_id ?? null,
+        target_type: query.target_type ?? null,
+        target_id: query.target_id ?? null,
+        max_hops: query.max_hops ?? 3,
+        limit,
+      },
+      90,
+      () => this.computeHiddenLinks(query, mode, limit, allowedSet),
+    );
+  }
+
+  private async computeHiddenLinks(
+    query: AgentHiddenLinksQueryDto,
+    mode: string,
+    limit: number,
+    allowedSet: Set<string> | null,
+  ): Promise<AgentFactsResponse> {
+    const denyAll = false;
 
     if (denyAll) {
       return {
@@ -1826,6 +1966,36 @@ export class AgentAnalyticsService {
     const { allowedIds, denyAll } = await this.resolveAllowedSet(currentUser);
     const days = query.days ?? 14;
     const limit = query.limit ?? 10;
+
+    if (denyAll) {
+      return {
+        topic: 'Anomaliyalar va xavf signallari',
+        kpis: [{ label: 'Signallar', value: '0', tone: 'success' }],
+        summary: 'Hududiy vakolatingiz doirasida anomaliya topilmadi.',
+        highlights: [],
+        links: [],
+        facts: {
+          days,
+          district_spikes: [],
+          crime_method_spikes: [],
+          rapid_cashouts: [],
+          fan_in_smurfing: [],
+          data_quality: { high_damage_unlinked_cards: [], duplicate_fabulas: [] },
+        },
+      };
+    }
+
+    return this.withAgentCache('anomalies', allowedIds, { days, limit }, 60, () =>
+      this.computeAnomalies(days, limit, allowedIds),
+    );
+  }
+
+  private async computeAnomalies(
+    days: number,
+    limit: number,
+    allowedIds: string[] | null,
+  ): Promise<AgentFactsResponse> {
+    const denyAll = false;
 
     if (denyAll) {
       return {
@@ -2408,6 +2578,27 @@ export class AgentAnalyticsService {
       };
     }
 
+    return this.withAgentCache('district_comparison', allowedIds, { period }, 90, () =>
+      this.computeDistrictComparison(period, allowedIds),
+    );
+  }
+
+  private async computeDistrictComparison(
+    period: AgentPeriod,
+    allowedIds: string[] | null,
+  ): Promise<AgentFactsResponse> {
+    const denyAll = false;
+    if (denyAll) {
+      return {
+        topic: 'Tumanlar kesimida qiyosiy tahlil',
+        kpis: [{ label: 'Tumanlar', value: '0', tone: 'warning' }],
+        summary: 'Hududiy vakolatingizga biriktirilgan tuman topilmadi.',
+        highlights: [],
+        links: [{ label: 'Hisobotlar', route: '/reports' }],
+        facts: { period, districts: [] },
+      };
+    }
+
     const since = resolvePeriodStart(period);
     const buildParams = (): unknown[] => {
       const p: unknown[] = [];
@@ -2522,6 +2713,325 @@ export class AgentAnalyticsService {
         ),
       links: [{ label: 'Hisobotlar markazi', route: '/reports' }],
       facts: { period, total_districts: rows.length, districts: rows },
+    };
+  }
+
+  /**
+   * Unified Super Admin analytical breakdowns:
+   * crime_methods | neighborhoods | banks | providers | repeat_victims | officers | investigators
+   */
+  async getAnalyticsBreakdown(
+    query: AgentBreakdownQueryDto,
+    user: JwtAccessPayload,
+  ): Promise<AgentFactsResponse> {
+    const kind = query.kind ?? 'crime_methods';
+    const period: AgentPeriod = query.period ?? 'all';
+    const limit = Math.min(Math.max(Number(query.limit ?? 10), 1), 25);
+    const allowedIds = await getAllowedDistrictIds(this.userRepo, user);
+    if (allowedIds !== null && allowedIds.length === 0) {
+      return {
+        topic: 'Analitik taqsimot',
+        kpis: [{ label: 'Natija', value: '0', tone: 'warning' }],
+        summary: 'Hududiy vakolatingiz doirasida mos ma’lumot topilmadi.',
+        highlights: [],
+        links: [{ label: 'Hisobotlar', route: '/reports' }],
+        facts: { kind, period, total_groups: 0, items: [] },
+      };
+    }
+
+    return this.withAgentCache('breakdown', allowedIds, { kind, period, limit }, 60, () =>
+      this.computeAnalyticsBreakdown(kind, period, limit, allowedIds),
+    );
+  }
+
+  private async computeAnalyticsBreakdown(
+    kind: NonNullable<AgentBreakdownQueryDto['kind']>,
+    period: AgentPeriod,
+    limit: number,
+    allowedIds: string[] | null,
+  ): Promise<AgentFactsResponse> {
+    const since = resolvePeriodStart(period);
+
+    const params: unknown[] = [];
+    const sinceIdx = since ? `$${params.push(since.toISOString())}` : null;
+    const distIdx = allowedIds ? `$${params.push(allowedIds)}` : null;
+    const limIdx = `$${params.push(limit)}`;
+
+    type BreakdownRow = {
+      id: string | null;
+      label: string;
+      sublabel?: string | null;
+      total: string;
+      damage?: string;
+    };
+
+    let topic = 'Analitik taqsimot';
+    let route = '/reports';
+    let rows: BreakdownRow[] = [];
+
+    if (kind === 'crime_methods') {
+      topic = 'Eng ko‘p uchraydigan jinoyat usullari';
+      route = '/applications/statistics';
+      rows = await this.dataSource.query<BreakdownRow[]>(
+        `SELECT cm.id, cm.name AS label, COUNT(a.id) AS total, COALESCE(SUM(tr.amount), 0) AS damage
+         FROM applications a
+         INNER JOIN crime_methods cm ON cm.id = a.crime_method_id
+         LEFT JOIN transfers tr ON tr.id = a.transfer_id AND tr.is_transit = false
+         WHERE a.is_deleted = false
+           ${sinceIdx ? `AND COALESCE(a.date, a.created_at) >= ${sinceIdx}` : ''}
+           ${distIdx ? `AND a.district_id = ANY(${distIdx}::uuid[])` : ''}
+         GROUP BY cm.id, cm.name
+         ORDER BY COUNT(a.id) DESC
+         LIMIT ${limIdx}`,
+        params,
+      );
+    } else if (kind === 'neighborhoods') {
+      topic = 'Muammoli mahallalar reytingi';
+      route = '/applications/statistics';
+      rows = await this.dataSource.query<BreakdownRow[]>(
+        `SELECT n.id, n.name AS label, d.name AS sublabel, COUNT(a.id) AS total, COALESCE(SUM(tr.amount), 0) AS damage
+         FROM applications a
+         INNER JOIN citizens c ON c.id = a.citizen_id
+         INNER JOIN neighborhoods n ON n.id = c.neighborhood_id
+         LEFT JOIN districts d ON d.id = n.district_id
+         LEFT JOIN transfers tr ON tr.id = a.transfer_id AND tr.is_transit = false
+         WHERE a.is_deleted = false
+           ${sinceIdx ? `AND COALESCE(a.date, a.created_at) >= ${sinceIdx}` : ''}
+           ${distIdx ? `AND a.district_id = ANY(${distIdx}::uuid[])` : ''}
+         GROUP BY n.id, n.name, d.name
+         ORDER BY COUNT(a.id) DESC
+         LIMIT ${limIdx}`,
+        params,
+      );
+    } else if (kind === 'banks') {
+      topic = 'Banklar kesimida zarar statistikasi';
+      route = '/cards';
+      rows = await this.dataSource.query<BreakdownRow[]>(
+        `SELECT b.id, b.name AS label, COUNT(tr.id) AS total, COALESCE(SUM(tr.amount), 0) AS damage
+         FROM transfers tr
+         INNER JOIN cards cd ON cd.id = COALESCE(tr.receiver_card_id, tr.sender_card_id, tr.card_id)
+         INNER JOIN banks b ON b.id = cd.bank_id
+         LEFT JOIN applications a ON a.id = tr.application_id
+         WHERE tr.is_transit = false AND (a.id IS NULL OR a.is_deleted = false)
+           ${sinceIdx ? `AND tr.created_at >= ${sinceIdx}` : ''}
+           ${distIdx ? `AND a.district_id = ANY(${distIdx}::uuid[])` : ''}
+         GROUP BY b.id, b.name
+         ORDER BY COALESCE(SUM(tr.amount), 0) DESC
+         LIMIT ${limIdx}`,
+        params,
+      );
+    } else if (kind === 'providers') {
+      topic = 'To‘lov provayderlari ulushi';
+      route = '/transfers';
+      rows = await this.dataSource.query<BreakdownRow[]>(
+        `SELECT pp.id, pp.name AS label, COUNT(tr.id) AS total, COALESCE(SUM(tr.amount), 0) AS damage
+         FROM transfers tr
+         INNER JOIN payment_providers pp ON pp.id = tr.payment_provider_id
+         LEFT JOIN applications a ON a.id = tr.application_id
+         WHERE tr.is_transit = false AND (a.id IS NULL OR a.is_deleted = false)
+           ${sinceIdx ? `AND tr.created_at >= ${sinceIdx}` : ''}
+           ${distIdx ? `AND a.district_id = ANY(${distIdx}::uuid[])` : ''}
+         GROUP BY pp.id, pp.name
+         ORDER BY COUNT(tr.id) DESC
+         LIMIT ${limIdx}`,
+        params,
+      );
+    } else if (kind === 'repeat_victims') {
+      topic = 'Takroriy murojaatchi fuqarolar';
+      route = '/citizens';
+      rows = await this.dataSource.query<BreakdownRow[]>(
+        `SELECT c.id, c.full_name AS label, COUNT(a.id) AS total, COALESCE(SUM(tr.amount), 0) AS damage
+         FROM applications a
+         INNER JOIN citizens c ON c.id = a.citizen_id
+         LEFT JOIN transfers tr ON tr.id = a.transfer_id AND tr.is_transit = false
+         WHERE a.is_deleted = false
+           ${sinceIdx ? `AND COALESCE(a.date, a.created_at) >= ${sinceIdx}` : ''}
+           ${distIdx ? `AND a.district_id = ANY(${distIdx}::uuid[])` : ''}
+         GROUP BY c.id, c.full_name
+         HAVING COUNT(a.id) >= 2
+         ORDER BY COUNT(a.id) DESC, COALESCE(SUM(tr.amount), 0) DESC
+         LIMIT ${limIdx}`,
+        params,
+      );
+    } else if (kind === 'officers') {
+      topic = 'Xodimlar bo‘yicha jinoyat fosh etish ko‘rsatkichi';
+      route = '/detected-crimes';
+      rows = await this.dataSource.query<BreakdownRow[]>(
+        `SELECT u.id,
+                TRIM(COALESCE(u.first_name, '') || ' ' || COALESCE(u.last_name, '')) AS label,
+                COUNT(dc.id) AS total,
+                COALESCE(SUM(dc.estimated_damage), 0) AS damage
+         FROM detected_crimes dc
+         INNER JOIN users u ON u.id = dc.detected_by_id
+         WHERE dc.is_deleted = false
+           ${sinceIdx ? `AND COALESCE(dc.detected_at, dc.created_at) >= ${sinceIdx}` : ''}
+           ${distIdx ? `AND dc.district_id = ANY(${distIdx}::uuid[])` : ''}
+         GROUP BY u.id, u.first_name, u.last_name
+         ORDER BY COUNT(dc.id) DESC
+         LIMIT ${limIdx}`,
+        params,
+      );
+    } else {
+      topic = 'Tergovchilar kesimida ish yuklamasi';
+      route = '/detected-crimes';
+      rows = await this.dataSource.query<BreakdownRow[]>(
+        `SELECT inv.id, inv.full_name AS label, inv.rank AS sublabel, COUNT(dc.id) AS total, COALESCE(SUM(dc.estimated_damage), 0) AS damage
+         FROM detected_crimes dc
+         INNER JOIN investigators inv ON inv.id = dc.investigator_id
+         WHERE dc.is_deleted = false
+           ${sinceIdx ? `AND COALESCE(dc.detected_at, dc.created_at) >= ${sinceIdx}` : ''}
+           ${distIdx ? `AND dc.district_id = ANY(${distIdx}::uuid[])` : ''}
+         GROUP BY inv.id, inv.full_name, inv.rank
+         ORDER BY COUNT(dc.id) DESC
+         LIMIT ${limIdx}`,
+        params,
+      );
+    }
+
+    const totalCount = rows.reduce((s, r) => s + Number(r.total ?? 0), 0);
+    const totalDamage = rows.reduce((s, r) => s + Number(r.damage ?? 0), 0);
+    const top = rows[0];
+    const items = rows.map((r) => ({
+      id: r.id,
+      label: r.label || 'Noma’lum',
+      sublabel: r.sublabel ?? null,
+      count: Number(r.total ?? 0),
+      damage_uzs: Math.round(Number(r.damage ?? 0)),
+    }));
+
+    const links: AgentActionLink[] = [{ label: topic, route }];
+    if (kind === 'repeat_victims') {
+      for (const it of items.slice(0, 3)) {
+        if (it.id) links.push({ label: it.label, route: `/citizens/${it.id}` });
+      }
+    }
+
+    return {
+      topic,
+      kpis: [
+        { label: 'Topilgan guruhlar', value: fmtNum(items.length), tone: 'primary' },
+        { label: 'Jami holatlar', value: fmtNum(totalCount), tone: 'warning' },
+        { label: 'Jami zarar', value: fmtMoneyUzs(totalDamage), tone: 'danger' },
+        {
+          label: 'Yetakchi',
+          value: top ? `${top.label || '—'} (${top.total})` : '—',
+          tone: 'default',
+        },
+      ],
+      summary: top
+        ? `${topic} bo‘yicha ${items.length} ta yozuv aniqlandi. Yetakchi: ${top.label} (${top.total} ta, ${fmtMoneyUzs(Number(top.damage ?? 0))}).`
+        : `${topic} bo‘yicha ma’lumot topilmadi.`,
+      highlights: items
+        .slice(0, 5)
+        .map(
+          (it, idx) =>
+            `#${idx + 1} ${it.label}${it.sublabel ? ` (${it.sublabel})` : ''}: ${it.count} ta (${fmtMoneyUzs(it.damage_uzs)})`,
+        ),
+      links,
+      facts: { kind, period, total_groups: items.length, items },
+    };
+  }
+
+  /**
+   * Super Admin system health & background operations overview (`GET /api/agent/system-health`).
+   */
+  async getSystemHealthSummary(): Promise<AgentFactsResponse> {
+    const start = Date.now();
+    await this.dataSource.query('SELECT 1');
+    const dbLatencyMs = Date.now() - start;
+
+    const [appCnt, userCnt, auditToday] = await Promise.all([
+      this.dataSource
+        .query<Array<{ c: string }>>(
+          'SELECT COUNT(*) AS c FROM applications WHERE is_deleted = false',
+        )
+        .then((r) => Number(r[0]?.c ?? 0))
+        .catch(() => 0),
+      this.dataSource
+        .query<Array<{ c: string }>>('SELECT COUNT(*) AS c FROM users')
+        .then((r) => Number(r[0]?.c ?? 0))
+        .catch(() => 0),
+      this.dataSource
+        .query<Array<{ c: string }>>(
+          `SELECT COUNT(*) AS c FROM audit_logs WHERE created_at >= NOW() - INTERVAL '24 hours'`,
+        )
+        .then((r) => Number(r[0]?.c ?? 0))
+        .catch(() => 0),
+    ]);
+
+    const uptimeMin = Math.round(process.uptime() / 60);
+    const rssMb = Math.round(process.memoryUsage().rss / (1024 * 1024));
+
+    return {
+      topic: 'Tizim sog‘ligi va operatsiyalar holati',
+      kpis: [
+        { label: 'PostgreSQL', value: `OK (${dbLatencyMs} ms)`, tone: 'success' },
+        { label: 'Backend RAM', value: `${rssMb} MB`, tone: 'primary' },
+        { label: 'Uptime', value: `${uptimeMin} daq`, tone: 'default' },
+        { label: '24s Audit log', value: fmtNum(auditToday), tone: 'warning' },
+      ],
+      summary: `Tizim barqaror ishlamoqda: PostgreSQL javob vaqti ${dbLatencyMs} ms, jami ${fmtNum(appCnt)} ta faol ariza, ${fmtNum(userCnt)} ta xodim va oxirgi 24 soatda ${fmtNum(auditToday)} ta audit yozuvi qayd etilgan.`,
+      highlights: [
+        `Ma'lumotlar bazasi (PostgreSQL): faol (${dbLatencyMs} ms)`,
+        `Server xotirasi (RSS): ${rssMb} MB · Ishlash vaqti: ${uptimeMin} daqiqa`,
+        `Bazadagi yozuvlar: ${fmtNum(appCnt)} ta ariza, ${fmtNum(userCnt)} ta xodim`,
+      ],
+      links: [
+        { label: 'Audit va trafik', route: '/audit' },
+        { label: 'Xodimlar boshqaruvi', route: '/users' },
+      ],
+      facts: {
+        db_ok: true,
+        db_latency_ms: dbLatencyMs,
+        rss_mb: rssMb,
+        uptime_minutes: uptimeMin,
+        active_applications: appCnt,
+        users_total: userCnt,
+        audit_logs_24h: auditToday,
+      },
+    };
+  }
+
+  /**
+   * Read-only user lookup for Root Super Admin mutation proposal resolution (`GET /api/agent/users/lookup`).
+   */
+  async lookupUsersForAdmin(query: AgentUserLookupQueryDto) {
+    const search = (query.search ?? '').trim();
+    const limit = Math.min(Math.max(Number(query.limit ?? 5), 1), 10);
+    const params: unknown[] = [];
+    let where = '1=1';
+    if (search) {
+      const idx = `$${params.push(`%${search}%`)}`;
+      where = `(a.username ILIKE ${idx} OR COALESCE(u.first_name, '') ILIKE ${idx} OR COALESCE(u.last_name, '') ILIKE ${idx} OR (COALESCE(u.first_name, '') || ' ' || COALESCE(u.last_name, '')) ILIKE ${idx})`;
+    }
+    const limIdx = `$${params.push(limit)}`;
+    const rows = await this.dataSource.query<
+      Array<{
+        id: string;
+        username: string;
+        first_name: string | null;
+        last_name: string | null;
+        role: string;
+        is_root: boolean;
+      }>
+    >(
+      `SELECT u.id, a.username, u.first_name, u.last_name, a.role, a.is_root
+       FROM users u
+       INNER JOIN auth a ON a.id = u.auth_id
+       WHERE ${where}
+       ORDER BY a.username ASC
+       LIMIT ${limIdx}`,
+      params,
+    );
+    return {
+      total: rows.length,
+      items: rows.map((r) => ({
+        id: r.id,
+        username: r.username,
+        full_name: `${r.first_name ?? ''} ${r.last_name ?? ''}`.trim() || r.username,
+        role: r.role,
+        is_root: Boolean(r.is_root),
+      })),
     };
   }
 }

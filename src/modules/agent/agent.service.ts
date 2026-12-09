@@ -1,11 +1,16 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable, Optional } from '@nestjs/common';
+import { InjectRepository } from '@nestjs/typeorm';
+import type { Repository } from 'typeorm';
 
 import type { JwtAccessPayload } from '../../common/types/jwt-payload.interface';
+import { getAllowedDistrictIds } from '../../common/utils/district-scope.util';
 import { ApplicationsService } from '../applications/applications.service';
 import { ApplicationsReportsService } from '../applications/reports/applications-reports.service';
 import { AuditService } from '../audit/audit.service';
 import { CriminalCasesService } from '../criminal-cases/criminal-cases.service';
 import { IntelligenceService } from '../intelligence/intelligence.service';
+import { StatisticsCacheService, type StatsDomain } from '../redis/statistics-cache.service';
+import { User } from '../users/user.entity';
 import type { AgentPeriod } from './dto/agent-query.dto';
 
 export interface AgentKpiItem {
@@ -73,10 +78,47 @@ export class AgentService {
     private readonly intelligenceService: IntelligenceService,
     private readonly criminalCasesService: CriminalCasesService,
     private readonly auditService: AuditService,
+    @Optional() private readonly statsCache?: StatisticsCacheService,
+    @Optional()
+    @InjectRepository(User)
+    private readonly userRepo?: Repository<User>,
   ) {}
+
+  private async withCachedFacts(
+    endpoint: string,
+    domains: StatsDomain[],
+    params: Record<string, unknown>,
+    ttlSeconds: number,
+    currentUser: JwtAccessPayload | undefined,
+    compute: () => Promise<AgentFactsResponse>,
+  ): Promise<AgentFactsResponse> {
+    if (!this.statsCache || !this.userRepo) {
+      return compute();
+    }
+    const allowedIds = await getAllowedDistrictIds(this.userRepo, currentUser);
+    const scopeKey = this.statsCache.buildScopeKey(allowedIds);
+    return this.statsCache.getOrCompute<AgentFactsResponse>({
+      domains,
+      endpoint: `agent_${endpoint}`,
+      scopeKey,
+      params,
+      includeDayBucket: true,
+      ttlSeconds,
+      compute,
+    });
+  }
 
   async getOverview(
     period: AgentPeriod = 'month',
+    currentUser?: JwtAccessPayload,
+  ): Promise<AgentFactsResponse> {
+    return this.withCachedFacts('overview', ['applications'], { period }, 45, currentUser, () =>
+      this.computeOverview(period, currentUser),
+    );
+  }
+
+  private async computeOverview(
+    period: AgentPeriod,
     currentUser?: JwtAccessPayload,
   ): Promise<AgentFactsResponse> {
     const periodLabel = PERIOD_LABELS[period] ?? period;
@@ -174,6 +216,23 @@ export class AgentService {
     districtName?: string,
     currentUser?: JwtAccessPayload,
   ): Promise<AgentFactsResponse> {
+    const cleanId = districtId?.trim() || '';
+    const cleanName = districtName?.trim() || '';
+    return this.withCachedFacts(
+      'district_brief',
+      ['applications', 'criminal_cases'],
+      { districtId: cleanId, districtName: normDistrictName(cleanName) },
+      60,
+      currentUser,
+      () => this.computeDistrictBrief(districtId, districtName, currentUser),
+    );
+  }
+
+  private async computeDistrictBrief(
+    districtId?: string,
+    districtName?: string,
+    currentUser?: JwtAccessPayload,
+  ): Promise<AgentFactsResponse> {
     const matrix = await this.reportsService.getOperationalMatrix({}, currentUser);
     const cleanId = districtId?.trim();
     const cleanName = districtName?.trim() || '';
@@ -266,6 +325,12 @@ export class AgentService {
   }
 
   async getSlaRisks(currentUser?: JwtAccessPayload): Promise<AgentFactsResponse> {
+    return this.withCachedFacts('sla_risks', ['applications'], {}, 45, currentUser, () =>
+      this.computeSlaRisks(currentUser),
+    );
+  }
+
+  private async computeSlaRisks(currentUser?: JwtAccessPayload): Promise<AgentFactsResponse> {
     const sla = await this.applicationsService.getSlaOverview(currentUser);
     const urgent = (sla.urgentItems ?? []).slice(0, 4);
 
@@ -421,6 +486,112 @@ export class AgentService {
               },
             }
           : {}),
+      },
+    };
+  }
+
+  /**
+   * Fast single-round-trip entity lookup for high-confidence Agent Fast-Path queries.
+   * Detects exact identifier format (16-digit card, +998 phone, 14-digit PINFL, 15-digit IMEI)
+   * and targets ONLY the relevant table before falling back to broad global search.
+   */
+  async instantLookup(q: string, currentUser?: JwtAccessPayload): Promise<AgentFactsResponse> {
+    const query = q.trim();
+    if (!query) {
+      throw new BadRequestException('Qidiruv matni bo‘sh bo‘lishi mumkin emas');
+    }
+
+    const digits = query.replace(/\D/g, '');
+    let detectedCategory: 'cards' | 'phones' | 'citizens' | 'identifiers' | undefined;
+    let cleanQuery = query;
+
+    if (digits.length === 16 && /^[\d\s-]+$/.test(query)) {
+      detectedCategory = 'cards';
+      cleanQuery = digits;
+    } else if (
+      (digits.length === 12 && digits.startsWith('998')) ||
+      (digits.length === 9 && /^[0-9\s\-()+]+$/.test(query))
+    ) {
+      detectedCategory = 'phones';
+      cleanQuery = digits.length === 9 ? `998${digits}` : digits;
+    } else if (digits.length === 14 && /^\d+$/.test(query.replace(/\s+/g, ''))) {
+      detectedCategory = 'citizens';
+      cleanQuery = digits;
+    } else if (digits.length === 15 && /^\d+$/.test(query.replace(/\s+/g, ''))) {
+      detectedCategory = 'identifiers';
+      cleanQuery = digits;
+    }
+
+    let searchRes = await this.intelligenceService.globalSearch(
+      cleanQuery,
+      detectedCategory,
+      5,
+      currentUser,
+    );
+    if (searchRes.items.length === 0 && detectedCategory) {
+      searchRes = await this.intelligenceService.globalSearch(query, undefined, 8, currentUser);
+    }
+
+    const first = searchRes.items[0];
+    if (!first) {
+      return {
+        topic: `Tezkor qidiruv: ${query}`,
+        kpis: [{ label: 'Natija', value: 'Topilmadi', tone: 'warning' }],
+        summary: `"${query}" bo‘yicha bazada birorta karta, telefon, fuqaro yoki ariza topilmadi.`,
+        highlights: [],
+        links: [{ label: 'Arizalar ro‘yxati', route: '/applications' }],
+        facts: {
+          query,
+          found: false,
+          instant: true,
+          lookup_kind: detectedCategory ?? 'general',
+        },
+      };
+    }
+
+    let brief: AgentFactsResponse;
+    if (first.category === 'cards') {
+      const dossier = await this.intelligenceService.getCardDossier(first.id, currentUser);
+      brief = this.formatDossierBrief(dossier, first.title, `/cards/${first.id}`);
+    } else if (first.category === 'citizens') {
+      const dossier = await this.intelligenceService.getCitizenDossier(first.id, currentUser);
+      brief = this.formatDossierBrief(dossier, first.title, `/citizens/${first.id}`);
+    } else if (first.category === 'phones') {
+      const dossier = await this.intelligenceService.getPhoneDossier(first.id, currentUser);
+      brief = this.formatDossierBrief(dossier, first.title, `/dossier/phone/${first.id}`);
+    } else if (first.category === 'identifiers') {
+      const dossier = await this.intelligenceService.getIdentifierDossier(first.id, currentUser);
+      brief = this.formatDossierBrief(dossier, first.title, `/dossier/identifier/${first.id}`);
+    } else {
+      const route = first.targetRoute || '/applications';
+      brief = {
+        topic: `Tezkor qidiruv: ${first.title}`,
+        kpis: [
+          { label: 'Topilgan yozuvlar', value: fmtNum(searchRes.totalCount), tone: 'primary' },
+        ],
+        summary: `"${query}" bo‘yicha ${searchRes.totalCount} ta mos yozuv topildi. Eng mos natija: ${first.title}${first.subtitle ? ` (${first.subtitle})` : ''}.`,
+        highlights: searchRes.items
+          .slice(0, 3)
+          .map((i) => `${i.title}${i.subtitle ? ` — ${i.subtitle}` : ''}`),
+        links: [{ label: 'Batafsil ochish', route }],
+        facts: {
+          query,
+          totalCount: searchRes.totalCount,
+          topMatches: searchRes.items.slice(0, 4).map((i) => ({
+            category: i.category,
+            title: i.title,
+            subtitle: i.subtitle,
+          })),
+        },
+      };
+    }
+
+    return {
+      ...brief,
+      facts: {
+        ...brief.facts,
+        instant: true,
+        lookup_kind: detectedCategory ?? first.category,
       },
     };
   }

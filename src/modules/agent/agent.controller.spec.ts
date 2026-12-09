@@ -14,6 +14,7 @@ import type { AgentService } from './agent.service';
 import type { AgentAnalyticsService } from './agent-analytics.service';
 import type { AgentResourcesService } from './agent-resources.service';
 import { AGENT_REFERENCE_TYPES, AGENT_TOOLS_CATALOG } from './agent-tools.catalog';
+import { AgentBreakdownQueryDto } from './dto/agent-analytics.dto';
 import {
   AgentApplicationsQueryDto,
   AgentCitizensQueryDto,
@@ -73,6 +74,9 @@ describe('AgentController & Agent Resource DTO validation', () => {
     getApplicationRelationsBrief: jest.fn().mockResolvedValue({ ok: true }),
     getRadarBrief: jest.fn().mockResolvedValue({ ok: true }),
     getDistrictComparison: jest.fn().mockResolvedValue({ ok: true }),
+    getAnalyticsBreakdown: jest.fn().mockResolvedValue({ ok: true }),
+    getSystemHealthSummary: jest.fn().mockResolvedValue({ ok: true }),
+    lookupUsersForAdmin: jest.fn().mockResolvedValue({ total: 1, items: [] }),
   };
 
   let controller: AgentController;
@@ -103,6 +107,18 @@ describe('AgentController & Agent Resource DTO validation', () => {
     )?.value as object;
     const appsRoles = Reflect.getMetadata(ROLES_KEY, findAllAppsHandler);
     expect(appsRoles).toBeUndefined();
+
+    const healthHandler = Object.getOwnPropertyDescriptor(
+      AgentController.prototype,
+      'getSystemHealth',
+    )?.value as object;
+    expect(Reflect.getMetadata(ROLES_KEY, healthHandler)).toEqual([Role.SUPER_ADMIN]);
+
+    const lookupUsersHandler = Object.getOwnPropertyDescriptor(
+      AgentController.prototype,
+      'lookupUsers',
+    )?.value as object;
+    expect(Reflect.getMetadata(ROLES_KEY, lookupUsersHandler)).toEqual([Role.SUPER_ADMIN]);
   });
 
   it('returns the v3 tools catalog and delegates all aggregated, analytics, and per-model read-only routes', async () => {
@@ -134,7 +150,19 @@ describe('AgentController & Agent Resource DTO validation', () => {
     await controller.getApplicationRelations(uuid, user);
     await controller.checkRadar({ card_number: '8600123456789012' }, user);
     await controller.getDistrictComparison({ period: 'month' }, user);
+    await controller.getAnalyticsBreakdown({ kind: 'banks', period: 'month' }, user);
+    await controller.getSystemHealth();
+    await controller.lookupUsers({ search: 'Karimov', limit: 3 });
     expect(analyticsService.getFraudstersLeaderboard).toHaveBeenCalledTimes(1);
+    expect(analyticsService.getAnalyticsBreakdown).toHaveBeenCalledWith(
+      { kind: 'banks', period: 'month' },
+      user,
+    );
+    expect(analyticsService.getSystemHealthSummary).toHaveBeenCalledTimes(1);
+    expect(analyticsService.lookupUsersForAdmin).toHaveBeenCalledWith({
+      search: 'Karimov',
+      limit: 3,
+    });
     expect(analyticsService.getFraudClusters).toHaveBeenCalledTimes(1);
     expect(analyticsService.getHiddenLinks).toHaveBeenCalledTimes(1);
     expect(analyticsService.getAnomalies).toHaveBeenCalledTimes(1);
@@ -252,5 +280,12 @@ describe('AgentController & Agent Resource DTO validation', () => {
     expect(citizenFields).toEqual(
       expect.arrayContaining(['district_id', 'birth_year_from', 'birth_year_to']),
     );
+
+    const badBreakdown = plainToInstance(AgentBreakdownQueryDto, {
+      kind: 'invalid_kind',
+      limit: '100',
+    });
+    const breakdownFields = (await validate(badBreakdown)).map((e) => e.property);
+    expect(breakdownFields).toEqual(expect.arrayContaining(['kind', 'limit']));
   });
 });

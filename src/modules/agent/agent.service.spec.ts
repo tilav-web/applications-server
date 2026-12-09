@@ -148,4 +148,77 @@ describe('AgentService', () => {
     expect(res.kpis[0].value).toBe('150');
     expect(res.facts.blockedIpsCount).toBe(1);
   });
+
+  it('instantLookup targets cards table directly for 16-digit card numbers', async () => {
+    intelligenceService.globalSearch.mockResolvedValueOnce({
+      items: [{ id: 'card-7', category: 'cards', title: '8600 1111 2222 3333' }],
+      totalCount: 1,
+    });
+    intelligenceService.getCardDossier.mockResolvedValueOnce({
+      entityType: 'card',
+      card: { card_number: '8600 1111 2222 3333', full_name: 'KARIMOV S.' },
+      citizen: null,
+      multiHopChains: [],
+      criminalCases: [],
+      stats: {
+        totalApplications: 2,
+        suspectOrDropperAppsCount: 2,
+        victimAppsCount: 0,
+        totalLossInLinkedApps: 5_000_000,
+        totalIncomingAmount: 5_000_000,
+        totalOutgoingAmount: 0,
+        transactionsCount: 2,
+        riskLevel: 'MEDIUM',
+        riskLabel: 'O‘rtacha',
+        riskScore: 64,
+        byDistrict: [],
+      },
+    });
+
+    const res = await service.instantLookup('8600 1111 2222 3333', user);
+    expect(intelligenceService.globalSearch).toHaveBeenCalledWith(
+      '8600111122223333',
+      'cards',
+      5,
+      user,
+    );
+    expect(res.facts.instant).toBe(true);
+    expect(res.facts.lookup_kind).toBe('cards');
+    expect(res.links[0].route).toBe('/cards/card-7');
+  });
+
+  it('instantLookup detects phone numbers and falls back to broad search when empty', async () => {
+    intelligenceService.globalSearch
+      .mockResolvedValueOnce({ items: [], totalCount: 0 })
+      .mockResolvedValueOnce({
+        items: [
+          {
+            id: 'app-5',
+            category: 'applications',
+            title: 'Ariza #501',
+            subtitle: '+998901234567',
+            targetRoute: '/applications/app-5',
+          },
+        ],
+        totalCount: 1,
+      });
+
+    const res = await service.instantLookup('+998 90 123-45-67', user);
+    expect(intelligenceService.globalSearch).toHaveBeenNthCalledWith(
+      1,
+      '998901234567',
+      'phones',
+      5,
+      user,
+    );
+    expect(intelligenceService.globalSearch).toHaveBeenNthCalledWith(
+      2,
+      '+998 90 123-45-67',
+      undefined,
+      8,
+      user,
+    );
+    expect(res.facts.instant).toBe(true);
+    expect(res.links[0].route).toBe('/applications/app-5');
+  });
 });

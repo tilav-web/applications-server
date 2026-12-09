@@ -1,5 +1,16 @@
-import { Controller, Get, Param, ParseUUIDPipe, Query, UseGuards } from '@nestjs/common';
+import {
+  Controller,
+  Get,
+  Headers,
+  Optional,
+  Param,
+  ParseUUIDPipe,
+  Query,
+  Res,
+  UseGuards,
+} from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
+import type { Response } from 'express';
 
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { Roles } from '../../common/decorators/roles.decorator';
@@ -9,15 +20,18 @@ import { RolesGuard } from '../../common/guards/roles.guard';
 import type { JwtAccessPayload } from '../../common/types/jwt-payload.interface';
 import { AgentService } from './agent.service';
 import { AgentAnalyticsService } from './agent-analytics.service';
+import { AgentFeedbackService } from './agent-feedback.service';
 import { AgentResourcesService } from './agent-resources.service';
 import { AGENT_REFERENCE_TYPES, AGENT_TOOLS_CATALOG } from './agent-tools.catalog';
 import {
   AgentAnomaliesQueryDto,
+  AgentBreakdownQueryDto,
   AgentClustersQueryDto,
   AgentEntityDetailQueryDto,
   AgentFraudstersQueryDto,
   AgentHiddenLinksQueryDto,
   AgentRadarQueryDto,
+  AgentUserLookupQueryDto,
 } from './dto/agent-analytics.dto';
 import {
   AgentDistrictQueryDto,
@@ -51,10 +65,11 @@ export class AgentController {
     private readonly agentService: AgentService,
     private readonly resourcesService: AgentResourcesService,
     private readonly analyticsService: AgentAnalyticsService,
+    @Optional() private readonly feedbackService?: AgentFeedbackService,
   ) {}
 
   // ---------------------------------------------------------------------------
-  // 1. Self-describing Tool Catalog & Unified Reference Lookup (ID resolution)
+  // 1. Self-describing Tool Catalog, Knowledge Pack & Unified Reference Lookup
   // ---------------------------------------------------------------------------
   @Get('tools')
   getToolsCatalog() {
@@ -63,6 +78,33 @@ export class AgentController {
       reference_types: AGENT_REFERENCE_TYPES,
       tools: AGENT_TOOLS_CATALOG,
     };
+  }
+
+  @Get('knowledge-pack')
+  async getKnowledgePack(
+    @Headers('if-none-match') ifNoneMatch: string | undefined,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    if (!this.feedbackService) {
+      return {
+        version: 'kp-empty',
+        sha256: '',
+        generated_at: new Date().toISOString().slice(0, 16) + 'Z',
+        prototypes_count: 0,
+        kb_count: 0,
+        prototypes: [],
+        knowledge_base: [],
+      };
+    }
+    const pack = await this.feedbackService.getKnowledgePack();
+    const etag = `"${pack.version}"`;
+    res.setHeader('ETag', etag);
+    res.setHeader('Cache-Control', 'private, max-age=300');
+    if (ifNoneMatch && ifNoneMatch.trim() === etag) {
+      res.status(304);
+      return;
+    }
+    return pack;
   }
 
   @Get('references/:type')
@@ -109,6 +151,11 @@ export class AgentController {
   @Get('search')
   searchEntities(@Query() query: AgentSearchQueryDto, @CurrentUser() user: JwtAccessPayload) {
     return this.agentService.searchEntities(query.q, query.limit ?? 8, user);
+  }
+
+  @Get('instant-lookup')
+  instantLookup(@Query() query: AgentEntityQueryDto, @CurrentUser() user: JwtAccessPayload) {
+    return this.agentService.instantLookup(query.q, user);
   }
 
   @Get('entity')
@@ -171,6 +218,26 @@ export class AgentController {
     @CurrentUser() user: JwtAccessPayload,
   ) {
     return this.analyticsService.getDistrictComparison(query.period ?? 'month', user);
+  }
+
+  @Get('analytics/breakdowns')
+  getAnalyticsBreakdown(
+    @Query() query: AgentBreakdownQueryDto,
+    @CurrentUser() user: JwtAccessPayload,
+  ) {
+    return this.analyticsService.getAnalyticsBreakdown(query, user);
+  }
+
+  @Get('system-health')
+  @Roles(Role.SUPER_ADMIN)
+  getSystemHealth() {
+    return this.analyticsService.getSystemHealthSummary();
+  }
+
+  @Get('users/lookup')
+  @Roles(Role.SUPER_ADMIN)
+  lookupUsers(@Query() query: AgentUserLookupQueryDto) {
+    return this.analyticsService.lookupUsersForAdmin(query);
   }
 
   @Get('application/:id')

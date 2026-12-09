@@ -442,4 +442,39 @@ export const AGENT_TOOLS_CATALOG: ReadonlyArray<AgentToolSpec> = [
       'Barcha tumanlar kesimida arizalar, qo‘zg‘atilgan jinoyat ishlari, fosh etish foizi va aniqlangan jinoyatlar qiyosiy tahlili.',
     params: [{ name: 'period', type: 'string', description: 'today | week | month | year | all' }],
   },
+  {
+    id: 'analytics_breakdowns',
+    method: 'GET',
+    path: '/agent/analytics/breakdowns',
+    description:
+      'Jinoyat usullari, muammoli mahallalar, banklar, to‘lov provayderlari, takroriy murojaatchilar, xodimlar fosh etishi va tergovchilar yuklamasi bo‘yicha agregatsiya.',
+    params: [
+      {
+        name: 'kind',
+        type: 'string',
+        description:
+          'crime_methods | neighborhoods | banks | providers | repeat_victims | officers | investigators',
+      },
+      { name: 'period', type: 'string', description: 'today | week | month | year | all' },
+      { name: 'limit', type: 'number', description: 'Natijalar soni (1–25)' },
+    ],
+  },
+  {
+    id: 'system_health',
+    method: 'GET',
+    path: '/agent/system-health',
+    description: 'Super Admin uchun PostgreSQL, server xotirasi, uptime va audit faolligi holati.',
+    params: [],
+  },
+  {
+    id: 'users_lookup',
+    method: 'GET',
+    path: '/agent/users/lookup',
+    description:
+      'Super Admin uchun xodim hisobini ism yoki username bo‘yicha faqat o‘qish qidiruvi.',
+    params: [
+      { name: 'search', type: 'string', description: 'F.I.SH. yoki username' },
+      { name: 'limit', type: 'number', description: 'Natijalar soni (1–10)' },
+    ],
+  },
 ];

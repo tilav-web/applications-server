@@ -11,19 +11,28 @@ import { User } from '../users/user.entity';
 import { AgentController } from './agent.controller';
 import { AgentService } from './agent.service';
 import { AgentAnalyticsService } from './agent-analytics.service';
+import { AgentFeedbackController } from './agent-feedback.controller';
+import { AgentFeedbackService } from './agent-feedback.service';
 import { AgentResourcesService } from './agent-resources.service';
+import { AgentFeedbackLog } from './entities/agent-feedback-log.entity';
 
 @Module({
   imports: [
-    TypeOrmModule.forFeature([User]),
+    TypeOrmModule.forFeature([User, AgentFeedbackLog]),
     AuthModule,
     ApplicationsModule,
     CriminalCasesModule,
     FinancialFlowModule,
     AuditModule,
   ],
-  controllers: [AgentController],
-  providers: [AgentService, AgentResourcesService, AgentAnalyticsService, AgentReadGuard],
-  exports: [AgentService, AgentResourcesService, AgentAnalyticsService],
+  controllers: [AgentController, AgentFeedbackController],
+  providers: [
+    AgentService,
+    AgentResourcesService,
+    AgentAnalyticsService,
+    AgentFeedbackService,
+    AgentReadGuard,
+  ],
+  exports: [AgentService, AgentResourcesService, AgentAnalyticsService, AgentFeedbackService],
 })
 export class AgentModule {}

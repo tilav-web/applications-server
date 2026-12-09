@@ -204,3 +204,46 @@ export class AgentEntityDetailQueryDto {
   @IsIn(['brief', 'full'])
   detail?: 'brief' | 'full' = 'brief';
 }
+
+export const VALID_BREAKDOWN_KINDS = [
+  'crime_methods',
+  'neighborhoods',
+  'banks',
+  'providers',
+  'repeat_victims',
+  'officers',
+  'investigators',
+] as const;
+
+export type AgentBreakdownKind = (typeof VALID_BREAKDOWN_KINDS)[number];
+
+export class AgentBreakdownQueryDto {
+  @IsOptional()
+  @IsIn(VALID_BREAKDOWN_KINDS)
+  kind?: AgentBreakdownKind = 'crime_methods';
+
+  @IsOptional()
+  @IsIn(VALID_PERIODS)
+  period?: AgentPeriod = 'all';
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(25)
+  limit?: number = 10;
+}
+
+export class AgentUserLookupQueryDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  search?: string;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(10)
+  limit?: number = 5;
+}
