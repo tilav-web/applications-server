@@ -11,14 +11,26 @@ import {
   UseGuards,
 } from '@nestjs/common';
 
+import { CurrentUser } from '../../../common/decorators/current-user.decorator';
 import { Roles } from '../../../common/decorators/roles.decorator';
 import { Role } from '../../../common/enums/role.enum';
 import { JwtAuthGuard } from '../../../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../../../common/guards/roles.guard';
+import type { JwtAccessPayload } from '../../../common/types/jwt-payload.interface';
 import { normalizePagination } from '../../../common/utils/pagination.util';
 import { CreateNeighborhoodDto } from './dto/create-neighborhood.dto';
 import { UpdateNeighborhoodDto } from './dto/update-neighborhood.dto';
+import { UpdateNeighborhoodBoundaryDto } from './dto/update-neighborhood-boundary.dto';
 import { NeighborhoodsService } from './neighborhoods.service';
+
+const MAP_EDITOR_ROLES = [
+  Role.SUPER_ADMIN,
+  Role.ADMIN,
+  Role.INSPECTOR,
+  Role.STAFF,
+  Role.DISTRICT_OFFICER,
+  Role.OPERATOR,
+];
 
 @Controller('neighborhoods')
 @UseGuards(JwtAuthGuard, RolesGuard)
@@ -49,9 +61,33 @@ export class NeighborhoodsController {
     return this.neighborhoodsService.findAll(pagination.page, pagination.limit, districtId, search);
   }
 
+  @Get('boundaries')
+  getBoundaries(@Query('district_id') districtId?: string) {
+    return this.neighborhoodsService.getBoundaries(districtId);
+  }
+
   @Get(':id')
   findOne(@Param('id', ParseUUIDPipe) id: string) {
     return this.neighborhoodsService.findOne(id);
+  }
+
+  @Patch(':id/boundary')
+  @Roles(...MAP_EDITOR_ROLES)
+  updateBoundary(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: UpdateNeighborhoodBoundaryDto,
+    @CurrentUser() currentUser?: JwtAccessPayload,
+  ) {
+    return this.neighborhoodsService.updateBoundary(id, dto, currentUser);
+  }
+
+  @Delete(':id/boundary')
+  @Roles(...MAP_EDITOR_ROLES)
+  deleteBoundary(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUser() currentUser?: JwtAccessPayload,
+  ) {
+    return this.neighborhoodsService.deleteBoundary(id, currentUser);
   }
 
   @Patch(':id')
