@@ -1166,7 +1166,7 @@ export class CriminalCasesStatisticsService {
         id: r.id,
         case_number: r.case_number || null,
         victim_full_name: r.victim_full_name?.trim() || null,
-        fabula: rawFabula && rawFabula.length > 140 ? `${rawFabula.slice(0, 140)}…` : rawFabula,
+        fabula: rawFabula && rawFabula.length > 500 ? `${rawFabula.slice(0, 500)}…` : rawFabula,
         crime_article: r.crime_article || r.case_article || null,
         crime_title: r.crime_title || null,
         amount: getUzsLoss(r.damage_amount, r.damage_currency),

@@ -2084,7 +2084,7 @@ export class ApplicationsStatisticsService {
         id: app.id,
         application_number: app.application_number || null,
         citizen_name: app.citizen?.full_name?.trim() || null,
-        description: rawDesc && rawDesc.length > 140 ? `${rawDesc.slice(0, 140)}…` : rawDesc,
+        description: rawDesc && rawDesc.length > 500 ? `${rawDesc.slice(0, 500)}…` : rawDesc,
         crime_article: app.crime?.article || null,
         crime_title: app.crime?.title || null,
         amount: shouldIncludeInDamageTotal(app.repeat_type) ? Math.round(loss) : 0,
