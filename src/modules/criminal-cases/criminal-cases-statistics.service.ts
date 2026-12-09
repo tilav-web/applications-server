@@ -1072,4 +1072,108 @@ export class CriminalCasesStatisticsService {
       byNeighborhood,
     };
   }
+
+  async getNeighborhoodCases(
+    neighborhoodId: string,
+    params: {
+      period?: string;
+      startDate?: string;
+      endDate?: string;
+      crimeCategory?: string;
+    } = {},
+    currentUser?: JwtAccessPayload,
+  ) {
+    const assignedDistrictIds = await getAllowedDistrictIds(this.userRepo, currentUser);
+    if (assignedDistrictIds !== null && assignedDistrictIds.length === 0) {
+      return [];
+    }
+
+    const period = params.period || 'month';
+    const { start, end } = this.resolveDateRange(period, params.startDate, params.endDate);
+
+    const qb = this.criminalCaseRepo
+      .createQueryBuilder('cc')
+      .leftJoin('cc.crime', 'crime')
+      .select('cc.id', 'id')
+      .addSelect('cc.case_number', 'case_number')
+      .addSelect('cc.victim_full_name', 'victim_full_name')
+      .addSelect('cc.fabula', 'fabula')
+      .addSelect('cc.damage_amount', 'damage_amount')
+      .addSelect('cc.damage_currency', 'damage_currency')
+      .addSelect('cc.crime_article_raw', 'case_article')
+      .addSelect('crime.article', 'crime_article')
+      .addSelect('crime.title', 'crime_title')
+      .addSelect('cc.initiated_at', 'initiated_at')
+      .addSelect('cc.registered_at', 'registered_at')
+      .addSelect('cc.created_at', 'created_at')
+      .addSelect('cc.is_solved', 'is_solved')
+      .addSelect('cc.procedural_stage', 'procedural_stage')
+      .where('cc.is_deleted = false')
+      .andWhere('cc.neighborhood_id = :neighborhoodId', { neighborhoodId })
+      .orderBy('COALESCE(cc.initiated_at, cc.registered_at, cc.created_at)', 'DESC')
+      .limit(250);
+
+    if (period !== 'all') {
+      qb.andWhere(
+        'COALESCE(cc.initiated_at, cc.registered_at, cc.created_at) BETWEEN :start AND :end',
+        { start, end },
+      );
+    }
+
+    if (assignedDistrictIds !== null) {
+      qb.andWhere(
+        '(cc.district_id IN (:...userDistricts) OR cc.cyber_district_id IN (:...userDistricts))',
+        { userDistricts: assignedDistrictIds },
+      );
+    }
+
+    const rows = await qb.getRawMany<{
+      id: string;
+      case_number: string | null;
+      victim_full_name: string | null;
+      fabula: string | null;
+      damage_amount: string | null;
+      damage_currency: string | null;
+      case_article: string | null;
+      crime_article: string | null;
+      crime_title: string | null;
+      initiated_at: Date | string | null;
+      registered_at: Date | string | null;
+      created_at: Date | string | null;
+      is_solved: boolean;
+      procedural_stage: string | null;
+    }>();
+
+    const categoryFilter =
+      params.crimeCategory === 'fraud' ||
+      params.crimeCategory === 'theft' ||
+      params.crimeCategory === 'other'
+        ? params.crimeCategory
+        : null;
+
+    const filtered = categoryFilter
+      ? rows.filter(
+          (r) =>
+            classifyCrimeCategory(r.crime_article || r.case_article, r.crime_title) ===
+            categoryFilter,
+        )
+      : rows;
+
+    return filtered.map((r) => {
+      const rawFabula = r.fabula?.trim() || null;
+      const dt = r.initiated_at || r.registered_at || r.created_at;
+      return {
+        id: r.id,
+        case_number: r.case_number || null,
+        victim_full_name: r.victim_full_name?.trim() || null,
+        fabula: rawFabula && rawFabula.length > 140 ? `${rawFabula.slice(0, 140)}…` : rawFabula,
+        crime_article: r.crime_article || r.case_article || null,
+        crime_title: r.crime_title || null,
+        amount: getUzsLoss(r.damage_amount, r.damage_currency),
+        date: dt instanceof Date ? dt.toISOString() : dt ? String(dt) : null,
+        is_solved: Boolean(r.is_solved),
+        procedural_stage: r.procedural_stage || null,
+      };
+    });
+  }
 }

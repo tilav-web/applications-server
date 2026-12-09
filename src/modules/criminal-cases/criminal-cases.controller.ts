@@ -192,6 +192,22 @@ export class CriminalCasesController {
     return this.statisticsService.getMapStats({ period, startDate, endDate }, currentUser);
   }
 
+  @Get('by-neighborhood/:neighborhoodId')
+  findByNeighborhood(
+    @Param('neighborhoodId', ParseUUIDPipe) neighborhoodId: string,
+    @Query('period') period?: string,
+    @Query('startDate') startDate?: string,
+    @Query('endDate') endDate?: string,
+    @Query('crime_category') crimeCategory?: string,
+    @CurrentUser() currentUser?: JwtAccessPayload,
+  ) {
+    return this.statisticsService.getNeighborhoodCases(
+      neighborhoodId,
+      { period, startDate, endDate, crimeCategory },
+      currentUser,
+    );
+  }
+
   @Get('district-report')
   getDistrictReport(
     @Query('period') period?: string,

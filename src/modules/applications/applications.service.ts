@@ -2159,6 +2159,19 @@ export class ApplicationsService {
     return this.statisticsService.getStatistics(period, startDate, endDate, currentUser);
   }
 
+  async getNeighborhoodApplications(
+    neighborhoodId: string,
+    params?: {
+      period?: string;
+      startDate?: string;
+      endDate?: string;
+      crimeCategory?: string;
+    },
+    currentUser?: JwtAccessPayload,
+  ) {
+    return this.statisticsService.getNeighborhoodApplications(neighborhoodId, params, currentUser);
+  }
+
   async getDistrictReport(
     period = 'month',
     startDate?: string,

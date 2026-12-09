@@ -1952,4 +1952,146 @@ export class ApplicationsStatisticsService {
     await wb.xlsx.write(params.res);
     params.res.end();
   }
+
+  async getNeighborhoodApplications(
+    neighborhoodId: string,
+    params: {
+      period?: string;
+      startDate?: string;
+      endDate?: string;
+      crimeCategory?: string;
+    } = {},
+    currentUser?: JwtAccessPayload,
+  ) {
+    const assignedDistrictIds = await getAllowedDistrictIds(this.userRepo, currentUser);
+    if (assignedDistrictIds !== null && assignedDistrictIds.length === 0) {
+      return [];
+    }
+
+    const { start, end } = this.resolveDateRange(
+      params.period || 'month',
+      params.startDate,
+      params.endDate,
+    );
+
+    const qb = this.applicationRepo
+      .createQueryBuilder('app')
+      .innerJoin('app.citizen', 'citizen')
+      .leftJoin('app.crime', 'crime')
+      .leftJoin('app.application_status', 'application_status')
+      .leftJoin('app.transfer', 'transfer')
+      .select([
+        'app.id',
+        'app.application_number',
+        'app.description',
+        'app.date',
+        'app.created_at',
+        'app.status',
+        'app.repeat_type',
+        'app.transfer_id',
+        'citizen.id',
+        'citizen.full_name',
+        'crime.id',
+        'crime.article',
+        'crime.title',
+        'application_status.id',
+        'application_status.name',
+        'application_status.color',
+        'transfer.id',
+        'transfer.amount',
+        'transfer.currency',
+        'transfer.is_transit',
+      ])
+      .where('app.is_deleted = false')
+      .andWhere('citizen.neighborhood_id = :neighborhoodId', { neighborhoodId })
+      .andWhere('COALESCE(app.date, app.created_at) BETWEEN :start AND :end', { start, end })
+      .orderBy('app.date', 'DESC', 'NULLS LAST')
+      .addOrderBy('app.created_at', 'DESC')
+      .take(250);
+
+    if (assignedDistrictIds !== null) {
+      qb.andWhere('app.district_id IN (:...userDistricts)', {
+        userDistricts: assignedDistrictIds,
+      });
+    }
+
+    const rawApps = await qb.getMany();
+    const categoryFilter =
+      params.crimeCategory === 'fraud' ||
+      params.crimeCategory === 'theft' ||
+      params.crimeCategory === 'other'
+        ? params.crimeCategory
+        : null;
+
+    const filteredApps = categoryFilter
+      ? rawApps.filter(
+          (app) => classifyCrimeCategory(app.crime?.article, app.crime?.title) === categoryFilter,
+        )
+      : rawApps;
+
+    if (filteredApps.length === 0) return [];
+
+    const appIds = filteredApps.map((a) => a.id);
+    const [extraTransfers, allDamages] = await Promise.all([
+      this.transferRepo.find({
+        where: { application_id: In(appIds) },
+        select: { id: true, application_id: true, amount: true, currency: true, is_transit: true },
+      }),
+      this.damageRepo.find({
+        where: { application_id: In(appIds) },
+        select: { id: true, application_id: true, amount: true, currency: true },
+      }),
+    ]);
+
+    const extraByApp = new Map<string, Transfer[]>();
+    for (const tr of extraTransfers) {
+      if (!tr.application_id) continue;
+      const list = extraByApp.get(tr.application_id) || [];
+      list.push(tr);
+      extraByApp.set(tr.application_id, list);
+    }
+
+    const damagesByApp = new Map<string, ApplicationDamage[]>();
+    for (const dmg of allDamages) {
+      if (!dmg.application_id) continue;
+      const list = damagesByApp.get(dmg.application_id) || [];
+      list.push(dmg);
+      damagesByApp.set(dmg.application_id, list);
+    }
+
+    return filteredApps.map((app) => {
+      const transfersById = new Map<string, Transfer>();
+      if (app.transfer) transfersById.set(app.transfer.id, app.transfer);
+      for (const tr of extraByApp.get(app.id) || []) {
+        if (!transfersById.has(tr.id)) transfersById.set(tr.id, tr);
+      }
+
+      let loss = 0;
+      for (const tr of transfersById.values()) {
+        if (tr.is_transit) continue;
+        if (!tr.currency || tr.currency.toUpperCase() === 'UZS') {
+          loss += Number(tr.amount || 0);
+        }
+      }
+      for (const d of damagesByApp.get(app.id) || []) {
+        if (!d.currency || d.currency.toUpperCase() === 'UZS') {
+          loss += Number(d.amount || 0);
+        }
+      }
+
+      const rawDesc = app.description?.trim() || null;
+      return {
+        id: app.id,
+        application_number: app.application_number || null,
+        citizen_name: app.citizen?.full_name?.trim() || null,
+        description: rawDesc && rawDesc.length > 140 ? `${rawDesc.slice(0, 140)}…` : rawDesc,
+        crime_article: app.crime?.article || null,
+        crime_title: app.crime?.title || null,
+        amount: shouldIncludeInDamageTotal(app.repeat_type) ? Math.round(loss) : 0,
+        date: (app.date || app.created_at)?.toISOString?.() || null,
+        status_name: app.application_status?.name || app.status || null,
+        status_color: app.application_status?.color || null,
+      };
+    });
+  }
 }

@@ -1474,6 +1474,131 @@ export class DetectedCrimesService {
     };
   }
 
+  async getNeighborhoodCrimes(
+    neighborhoodId: string,
+    params: {
+      period?: string;
+      startDate?: string;
+      endDate?: string;
+      crimeCategory?: string;
+    } = {},
+    currentUser?: JwtAccessPayload,
+  ) {
+    const qb = this.repo
+      .createQueryBuilder('dc')
+      .leftJoin('dc.crime', 'crime')
+      .leftJoin('dc.crime_status', 'crime_status')
+      .leftJoin('dc.application_status', 'application_status')
+      .leftJoin('dc.suspects', 'suspects')
+      .leftJoin('suspects.citizen', 'citizen')
+      .select([
+        'dc.id',
+        'dc.case_number',
+        'dc.title',
+        'dc.estimated_damage',
+        'dc.detected_at',
+        'dc.neighborhood_id',
+        'dc.is_solved',
+        'crime.id',
+        'crime.article',
+        'crime.title',
+        'crime_status.id',
+        'crime_status.name',
+        'crime_status.color',
+        'application_status.id',
+        'application_status.name',
+        'application_status.color',
+        'suspects.id',
+        'citizen.id',
+        'citizen.full_name',
+        'citizen.neighborhood_id',
+      ])
+      .where('dc.is_deleted = false')
+      .andWhere(
+        '(dc.neighborhood_id = :neighborhoodId OR (dc.neighborhood_id IS NULL AND citizen.neighborhood_id = :neighborhoodId))',
+        { neighborhoodId },
+      )
+      .orderBy('dc.detected_at', 'DESC')
+      .take(250);
+
+    if (isDistrictScopedRole(currentUser?.role)) {
+      const user = await this.getUserWithDistricts(currentUser);
+      const assignedDistrictIds = user?.assigned_districts?.map((d) => d.id) || [];
+      if (assignedDistrictIds.length > 0) {
+        qb.andWhere('dc.district_id IN (:...assigned)', { assigned: assignedDistrictIds });
+      } else {
+        return [];
+      }
+    }
+
+    const now = new Date();
+    let fromDate: Date | null = null;
+    let toDate: Date | null = null;
+    if (params.period === 'today') {
+      fromDate = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
+    } else if (params.period === 'week') {
+      fromDate = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
+    } else if (params.period === 'month') {
+      fromDate = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
+    } else if (params.period === 'year') {
+      fromDate = new Date(now.getTime() - 365 * 24 * 60 * 60 * 1000);
+    } else if (params.period === 'custom') {
+      if (params.startDate) {
+        const parsedFrom = new Date(params.startDate);
+        if (!Number.isNaN(parsedFrom.getTime())) fromDate = parsedFrom;
+      }
+      if (params.endDate) {
+        const parsedTo = new Date(params.endDate);
+        if (!Number.isNaN(parsedTo.getTime())) {
+          parsedTo.setHours(23, 59, 59, 999);
+          toDate = parsedTo;
+        }
+      }
+      if (fromDate && toDate && toDate.getTime() < fromDate.getTime()) {
+        const tmp = fromDate;
+        fromDate = new Date(toDate);
+        fromDate.setHours(0, 0, 0, 0);
+        toDate = tmp;
+        toDate.setHours(23, 59, 59, 999);
+      }
+    }
+    if (fromDate) qb.andWhere('dc.detected_at >= :fromDate', { fromDate });
+    if (toDate) qb.andWhere('dc.detected_at <= :toDate', { toDate });
+
+    const items = await qb.getMany();
+    const categoryFilter =
+      params.crimeCategory === 'fraud' ||
+      params.crimeCategory === 'theft' ||
+      params.crimeCategory === 'other'
+        ? params.crimeCategory
+        : null;
+
+    const filtered = categoryFilter
+      ? items.filter(
+          (dc) => classifyCrimeCategory(dc.crime?.article, dc.crime?.title) === categoryFilter,
+        )
+      : items;
+
+    return filtered.map((dc) => {
+      const suspectNames = (dc.suspects || [])
+        .map((s) => s.citizen?.full_name?.trim())
+        .filter((n): n is string => Boolean(n));
+      return {
+        id: dc.id,
+        case_number: dc.case_number || null,
+        title: dc.title || null,
+        suspect_name: suspectNames[0] || null,
+        crime_article: dc.crime?.article || null,
+        crime_title: dc.crime?.title || null,
+        amount: Number(dc.estimated_damage) || 0,
+        date: dc.detected_at ? dc.detected_at.toISOString() : null,
+        status_name: dc.crime_status?.name || dc.application_status?.name || null,
+        status_color: dc.crime_status?.color || dc.application_status?.color || null,
+        is_solved: Boolean(dc.is_solved),
+      };
+    });
+  }
+
   async exportExcel(
     params: Parameters<DetectedCrimesService['findAll']>[0],
     res: Response,
