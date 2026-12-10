@@ -123,6 +123,8 @@ export class CriminalCasesController {
     @Query('date_to') date_to?: string,
     @Query('min_amount') min_amount?: string,
     @Query('max_amount') max_amount?: string,
+    @Query('sort_by') sort_by?: string,
+    @Query('sort_order') sort_order?: string,
     @CurrentUser() currentUser?: JwtAccessPayload,
   ) {
     const pagination = normalizePagination(page, limit, 25);
@@ -142,6 +144,8 @@ export class CriminalCasesController {
         date_to,
         min_amount,
         max_amount,
+        sort_by,
+        sort_order,
       },
       currentUser,
     );

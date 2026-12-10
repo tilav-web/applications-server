@@ -37,6 +37,7 @@ import {
   isPgUniqueViolation,
   normalizeApostrophes,
 } from '../../common/utils/normalization.util';
+import { parseUuidFilterList } from '../../common/utils/report-filter.util';
 import { cyrillicToLatinNormalized } from '../../common/utils/uzbek-latin.util';
 import type { SuspectTreeNode } from '../applications/application.entity';
 import { Citizen } from '../applications/citizens/citizen.entity';
@@ -250,6 +251,8 @@ export class DetectedCrimesService {
       investigator_id?: string;
       investigating_organ_id?: string;
       crime_gravity?: string;
+      date_from?: string;
+      date_to?: string;
     },
     allowedDistrictIds: string[] | null,
   ): void {
@@ -293,20 +296,40 @@ export class DetectedCrimesService {
       );
     }
 
-    if (params.district_id) qb.andWhere('dc.district_id = :dId', { dId: params.district_id });
+    if (params.district_id) {
+      const dIds = parseUuidFilterList(params.district_id);
+      if (dIds.length > 1) qb.andWhere('dc.district_id IN (:...dIds)', { dIds });
+      else qb.andWhere('dc.district_id = :dId', { dId: dIds[0] || params.district_id });
+    }
     if (params.neighborhood_id) {
       qb.andWhere('dc.neighborhood_id = :nId', { nId: params.neighborhood_id });
     }
-    if (params.crime_id) qb.andWhere('dc.crime_id = :cId', { cId: params.crime_id });
+    if (params.crime_id) {
+      const cIds = parseUuidFilterList(params.crime_id);
+      if (cIds.length > 1) qb.andWhere('dc.crime_id IN (:...cIds)', { cIds });
+      else qb.andWhere('dc.crime_id = :cId', { cId: cIds[0] || params.crime_id });
+    }
     if (params.detection_source_id) {
-      qb.andWhere('dc.detection_source_id = :srcId', { srcId: params.detection_source_id });
+      const srcIds = parseUuidFilterList(params.detection_source_id);
+      if (srcIds.length > 1) qb.andWhere('dc.detection_source_id IN (:...srcIds)', { srcIds });
+      else
+        qb.andWhere('dc.detection_source_id = :srcId', {
+          srcId: srcIds[0] || params.detection_source_id,
+        });
     }
     const filterStatusId = params.crime_status_id || params.status_id;
     if (filterStatusId) {
-      qb.andWhere('dc.crime_status_id = :cstId', { cstId: filterStatusId });
+      const cstIds = parseUuidFilterList(filterStatusId);
+      if (cstIds.length > 1) qb.andWhere('dc.crime_status_id IN (:...cstIds)', { cstIds });
+      else qb.andWhere('dc.crime_status_id = :cstId', { cstId: cstIds[0] || filterStatusId });
     }
     if (params.qualification_type) {
-      qb.andWhere('dc.qualification_type = :qt', { qt: params.qualification_type });
+      const qts = params.qualification_type
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (qts.length > 1) qb.andWhere('dc.qualification_type IN (:...qts)', { qts });
+      else if (qts.length === 1) qb.andWhere('dc.qualification_type = :qt', { qt: qts[0] });
     }
     if (params.is_solved === 'true') {
       qb.andWhere('dc.is_solved = true');
@@ -321,6 +344,18 @@ export class DetectedCrimesService {
     }
     if (params.crime_gravity) {
       qb.andWhere('dc.crime_gravity = :cg', { cg: params.crime_gravity });
+    }
+    if (params.date_from) {
+      const from = new Date(`${params.date_from}T00:00:00+05:00`);
+      if (!Number.isNaN(from.getTime())) {
+        qb.andWhere('dc.detected_at >= :dateFrom', { dateFrom: from });
+      }
+    }
+    if (params.date_to) {
+      const to = new Date(`${params.date_to}T23:59:59.999+05:00`);
+      if (!Number.isNaN(to.getTime())) {
+        qb.andWhere('dc.detected_at <= :dateTo', { dateTo: to });
+      }
     }
   }
 
@@ -639,6 +674,10 @@ export class DetectedCrimesService {
       investigator_id?: string;
       investigating_organ_id?: string;
       crime_gravity?: string;
+      date_from?: string;
+      date_to?: string;
+      sort_by?: string;
+      sort_order?: string;
     },
     currentUser?: JwtAccessPayload,
   ): Promise<PaginatedResult<DetectedCrime>> {
@@ -663,7 +702,17 @@ export class DetectedCrimesService {
     const allowedDistrictIds = await getAllowedDistrictIds(this.userRepo, currentUser);
     this.applyDetectedCrimeFilters(qb, params, allowedDistrictIds);
 
-    qb.orderBy('dc.detected_at', 'DESC').addOrderBy('dc.created_at', 'DESC').skip(skip).take(limit);
+    const sortDir: 'ASC' | 'DESC' =
+      params.sort_order?.trim().toUpperCase() === 'ASC' ? 'ASC' : 'DESC';
+    const sortBy = params.sort_by?.trim().toLowerCase() || '';
+    if (sortBy === 'detected_at') {
+      qb.orderBy('dc.detected_at', sortDir, 'NULLS LAST')
+        .addOrderBy('dc.created_at', 'DESC')
+        .skip(skip)
+        .take(limit);
+    } else {
+      qb.orderBy('dc.detected_at', 'DESC').addOrderBy('dc.created_at', 'DESC').skip(skip).take(limit);
+    }
 
     const [items, total] = await qb.getManyAndCount();
     // AGENTS.md §2E.1: ro'yxat javobidan chuqur JSON va katta izoh maydonlarini chiqarib tashlash
@@ -1655,7 +1704,12 @@ export class DetectedCrimesService {
     const allowedDistrictIds = await getAllowedDistrictIds(this.userRepo, currentUser);
     this.applyDetectedCrimeFilters(qb, params, allowedDistrictIds);
 
-    const items = await qb.orderBy('dc.detected_at', 'DESC').take(5000).getMany();
+    const sortDir: 'ASC' | 'DESC' =
+      params.sort_order?.trim().toUpperCase() === 'ASC' ? 'ASC' : 'DESC';
+    const items = await qb
+      .orderBy('dc.detected_at', params.sort_by === 'detected_at' ? sortDir : 'DESC')
+      .take(5000)
+      .getMany();
 
     const workbook = new ExcelJS.Workbook();
     workbook.creator = 'E-cyber';

@@ -63,6 +63,8 @@ export interface CriminalCaseListQuery {
   date_to?: string;
   min_amount?: string | number;
   max_amount?: string | number;
+  sort_by?: string;
+  sort_order?: string;
 }
 
 export interface CriminalCaseStatsQuery {
@@ -256,11 +258,19 @@ export class CriminalCasesService {
       );
     }
 
-    const districtId = assertOptionalUuid(query.district_id, 'district_id');
-    if (districtId) {
+    const districtIds = parseUuidFilterList(query.district_id, {
+      strict: true,
+      fieldName: 'district_id',
+    });
+    if (districtIds.length === 1) {
       qb.andWhere('(cc.district_id = :districtId OR cc.cyber_district_id = :districtId)', {
-        districtId,
+        districtId: districtIds[0],
       });
+    } else if (districtIds.length > 1) {
+      qb.andWhere(
+        '(cc.district_id IN (:...districtIds) OR cc.cyber_district_id IN (:...districtIds))',
+        { districtIds },
+      );
     }
 
     const crimeIds = parseUuidFilterList(query.crime_id, {
@@ -273,21 +283,46 @@ export class CriminalCasesService {
       qb.andWhere('cc.crime_id IN (:...crimeIds)', { crimeIds });
     }
 
-    const crimeMethodId = assertOptionalUuid(query.crime_method_id, 'crime_method_id');
-    if (crimeMethodId) {
+    const crimeMethodIds = parseUuidFilterList(query.crime_method_id, {
+      strict: true,
+      fieldName: 'crime_method_id',
+    });
+    if (crimeMethodIds.length === 1) {
       qb.andWhere('cc.crime_method_id = :crimeMethodId', {
-        crimeMethodId,
+        crimeMethodId: crimeMethodIds[0],
+      });
+    } else if (crimeMethodIds.length > 1) {
+      qb.andWhere('cc.crime_method_id IN (:...crimeMethodIds)', {
+        crimeMethodIds,
       });
     }
 
     if (query.procedural_stage) {
-      qb.andWhere('cc.procedural_stage = :proceduralStage', {
-        proceduralStage: query.procedural_stage,
-      });
+      const stages = query.procedural_stage
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (stages.length === 1) {
+        qb.andWhere('cc.procedural_stage = :proceduralStage', {
+          proceduralStage: stages[0],
+        });
+      } else if (stages.length > 1) {
+        qb.andWhere('cc.procedural_stage IN (:...proceduralStages)', {
+          proceduralStages: stages,
+        });
+      }
     }
 
     if (query.platform) {
-      qb.andWhere('cc.platform = :platform', { platform: query.platform });
+      const platforms = query.platform
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (platforms.length === 1) {
+        qb.andWhere('cc.platform = :platform', { platform: platforms[0] });
+      } else if (platforms.length > 1) {
+        qb.andWhere('cc.platform IN (:...platforms)', { platforms });
+      }
     }
 
     if (query.has_data_quality_warning === 'true') {
@@ -462,10 +497,20 @@ export class CriminalCasesService {
 
     this.applyListFilters(qb, query, allowedDistrictIds);
 
-    qb.orderBy('cc.initiated_at', 'DESC', 'NULLS LAST')
-      .addOrderBy('cc.created_at', 'DESC')
-      .skip((page - 1) * limit)
-      .take(limit);
+    const sortOrder: 'ASC' | 'DESC' =
+      query.sort_order?.trim().toUpperCase() === 'ASC' ? 'ASC' : 'DESC';
+    const sortBy = query.sort_by?.trim().toLowerCase() || '';
+
+    if (sortBy === 'damage') {
+      qb.orderBy('cc.damage_amount', sortOrder, 'NULLS LAST')
+        .addOrderBy('cc.initiated_at', 'DESC', 'NULLS LAST')
+        .addOrderBy('cc.created_at', 'DESC');
+    } else if (sortBy === 'initiated_at') {
+      qb.orderBy('cc.initiated_at', sortOrder, 'NULLS LAST').addOrderBy('cc.created_at', 'DESC');
+    } else {
+      qb.orderBy('cc.initiated_at', 'DESC', 'NULLS LAST').addOrderBy('cc.created_at', 'DESC');
+    }
+    qb.skip((page - 1) * limit).take(limit);
 
     const [items, total] = await qb.getManyAndCount();
 
