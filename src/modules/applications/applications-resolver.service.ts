@@ -776,6 +776,80 @@ export class ApplicationsResolverService {
     return resolvedCardId;
   }
 
+  private buildDuplicateTransactionIdMessage(
+    transactionId: string | null,
+    isSameApplication = false,
+  ): string {
+    if (transactionId && isSameApplication) {
+      return `«${transactionId}» tranzaksiya ID ushbu arizaning boshqa o‘tkazmasida takrorlangan. Har bir o‘tkazma uchun unikal tranzaksiya ID kiriting yoki bo‘sh qoldiring.`;
+    }
+    if (transactionId) {
+      return `«${transactionId}» tranzaksiya ID bilan o‘tkazma bazada allaqachon mavjud. Iltimos, tranzaksiya ID ni tekshiring yoki bo‘sh qoldiring.`;
+    }
+    return "Ushbu tranzaksiya ID (transaction_id) bilan o'tkazma allaqachon mavjud";
+  }
+
+  private async assertUniqueTransferTransactionId(
+    manager: EntityManager,
+    transferRepo: Repository<Transfer>,
+    transactionId: string | null,
+    opts: {
+      excludeTransferId?: string | null;
+      applicationId?: string | null;
+      allowedPrimaryTransferId?: string | null;
+    },
+  ): Promise<void> {
+    if (!transactionId) return;
+
+    const existing = await transferRepo.findOne({
+      where: { transaction_id: transactionId },
+      select: { id: true, application_id: true, transaction_id: true },
+    });
+    if (!existing || (opts.excludeTransferId && existing.id === opts.excludeTransferId)) {
+      return;
+    }
+
+    const isSameApplication = Boolean(
+      (opts.applicationId && existing.application_id === opts.applicationId) ||
+      (opts.allowedPrimaryTransferId && existing.id === opts.allowedPrimaryTransferId),
+    );
+    if (isSameApplication) {
+      throw new ConflictException(this.buildDuplicateTransactionIdMessage(transactionId, true));
+    }
+
+    // Agar ushbu transaction_id faqat arxivlangan (soft-deleted) arizaga tegishli bo'lsa
+    // va birorta faol ariza unga murojaat qilmasa, uni bo'shatamiz
+    if (existing.application_id) {
+      const appRepo = manager.getRepository(Application);
+      const ownerApp = await appRepo.findOne({
+        where: { id: existing.application_id },
+        select: { id: true, is_deleted: true },
+      });
+      if (ownerApp?.is_deleted) {
+        const customFieldRepo = manager.getRepository(ApplicationCustomField);
+        const hasActiveAppRef =
+          typeof appRepo.count === 'function'
+            ? (await appRepo.count({ where: { transfer_id: existing.id, is_deleted: false } })) > 0
+            : false;
+        let hasActiveFieldRef = false;
+        if (!hasActiveAppRef && typeof customFieldRepo.createQueryBuilder === 'function') {
+          const activeFieldCount = await customFieldRepo
+            .createQueryBuilder('cf')
+            .innerJoin('applications', 'a', 'a.id = cf.application_id AND a.is_deleted = false')
+            .where('cf.transfer_id = :tid', { tid: existing.id })
+            .getCount();
+          hasActiveFieldRef = activeFieldCount > 0;
+        }
+        if (!hasActiveAppRef && !hasActiveFieldRef) {
+          await transferRepo.update(existing.id, { transaction_id: null });
+          return;
+        }
+      }
+    }
+
+    throw new ConflictException(this.buildDuplicateTransactionIdMessage(transactionId, false));
+  }
+
   private async upsertTransferFromInlineData(
     manager: EntityManager,
     tData: Record<string, unknown>,
@@ -1049,12 +1123,26 @@ export class ApplicationsResolverService {
         existingTransfer.is_transit = isTransit;
         existingTransfer.parent_transfer_id = parentTransferId;
         if (tData.transaction_id !== undefined) {
+          if (transactionId && transactionId !== existingTransfer.transaction_id) {
+            await this.assertUniqueTransferTransactionId(manager, transferRepo, transactionId, {
+              excludeTransferId: existingTransfer.id,
+              applicationId: opts.applicationId,
+              allowedPrimaryTransferId: opts.allowedPrimaryTransferId,
+            });
+          }
           existingTransfer.transaction_id = transactionId;
         }
         if (opts.applicationId && !existingTransfer.application_id) {
           existingTransfer.application_id = opts.applicationId;
         }
-        await transferRepo.save(existingTransfer);
+        try {
+          await transferRepo.save(existingTransfer);
+        } catch (err) {
+          if (isPgUniqueViolation(err)) {
+            throw new ConflictException(this.buildDuplicateTransactionIdMessage(transactionId));
+          }
+          throw err;
+        }
 
         if (rawTransferFields && rawTransferFields.length > 0) {
           if (typeof transferCustomFieldRepo.delete === 'function') {
@@ -1099,6 +1187,11 @@ export class ApplicationsResolverService {
       return null;
     }
 
+    await this.assertUniqueTransferTransactionId(manager, transferRepo, transactionId, {
+      applicationId: opts.applicationId,
+      allowedPrimaryTransferId: opts.allowedPrimaryTransferId,
+    });
+
     const createdTransfer = transferRepo.create({
       transaction_id: transactionId,
       amount: parsedAmount,
@@ -1118,7 +1211,15 @@ export class ApplicationsResolverService {
       is_transit: isTransit,
       parent_transfer_id: parentTransferId,
     });
-    const savedTransfer = await transferRepo.save(createdTransfer);
+    let savedTransfer: Transfer;
+    try {
+      savedTransfer = await transferRepo.save(createdTransfer);
+    } catch (err) {
+      if (isPgUniqueViolation(err)) {
+        throw new ConflictException(this.buildDuplicateTransactionIdMessage(transactionId));
+      }
+      throw err;
+    }
 
     if (rawTransferFields && rawTransferFields.length > 0) {
       const tFields = rawTransferFields.map((tf: Record<string, unknown>, idx: number) =>

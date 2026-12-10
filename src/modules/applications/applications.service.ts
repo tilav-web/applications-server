@@ -1980,6 +1980,36 @@ export class ApplicationsService {
           }
 
           await txCustomFieldRepo.delete({ application_id: id });
+
+          // O'chirilgan qo'shimcha o'tkazmalarni processCustomFields dan OLDIN tozalaymiz,
+          // shunda ularning transaction_id si shu arizaga qo'shilayotgan yangi o'tkazma bilan to'qnashmaydi
+          const incomingTransferIds = new Set<string>();
+          if (application.transfer_id) {
+            incomingTransferIds.add(application.transfer_id);
+          }
+          for (const cf of custom_fields) {
+            if (cf.transfer_id) incomingTransferIds.add(cf.transfer_id);
+          }
+          const deletedTransferIds = new Set<string>();
+          const preRemovedTransferIds = Array.from(prevTransferIds).filter(
+            (tid) => !incomingTransferIds.has(tid),
+          );
+          if (preRemovedTransferIds.length > 0) {
+            const txTransferRepo = manager.getRepository(Transfer);
+            for (const orphanTid of preRemovedTransferIds) {
+              const otherAppRef = await txAppRepo.count({
+                where: { transfer_id: orphanTid },
+              });
+              const otherFieldRef = await txCustomFieldRepo.count({
+                where: { transfer_id: orphanTid },
+              });
+              if (otherAppRef === 0 && otherFieldRef === 0) {
+                await txTransferRepo.delete({ id: orphanTid, application_id: id });
+                deletedTransferIds.add(orphanTid);
+              }
+            }
+          }
+
           const keptTransferIds = new Set<string>();
           if (application.transfer_id) {
             keptTransferIds.add(application.transfer_id);
@@ -2000,7 +2030,7 @@ export class ApplicationsService {
 
           // O'chirilgan qo'shimcha o'tkazmalarning bazada yetim qolishini oldini olamiz
           const removedTransferIds = Array.from(prevTransferIds).filter(
-            (tid) => !keptTransferIds.has(tid),
+            (tid) => !keptTransferIds.has(tid) && !deletedTransferIds.has(tid),
           );
           if (removedTransferIds.length > 0) {
             const txTransferRepo = manager.getRepository(Transfer);

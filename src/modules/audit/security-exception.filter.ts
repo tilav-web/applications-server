@@ -1,7 +1,11 @@
-import { ArgumentsHost, Catch, HttpException, Injectable, Optional } from '@nestjs/common';
+import { ArgumentsHost, Catch, HttpException, Injectable, Logger, Optional } from '@nestjs/common';
 import { BaseExceptionFilter, HttpAdapterHost } from '@nestjs/core';
 import type { Request } from 'express';
 
+import {
+  extractPgDriverError,
+  mapPgExceptionToHttp,
+} from '../../common/database/pg-exception.util';
 import type { JwtAccessPayload } from '../../common/types/jwt-payload.interface';
 import { ServerErrorAlertService } from '../notifications/server-error-alert.service';
 import { AuditService } from './audit.service';
@@ -19,6 +23,8 @@ interface AuditedRequest extends Request {
 @Catch()
 @Injectable()
 export class SecurityExceptionFilter extends BaseExceptionFilter {
+  private readonly logger = new Logger(SecurityExceptionFilter.name);
+
   constructor(
     httpAdapterHost: HttpAdapterHost,
     private readonly auditService: AuditService,
@@ -29,12 +35,28 @@ export class SecurityExceptionFilter extends BaseExceptionFilter {
   }
 
   override catch(exception: unknown, host: ArgumentsHost): void {
+    let resolvedException: unknown = exception;
+
     if (host.getType() === 'http') {
       const req = host.switchToHttp().getRequest<AuditedRequest>();
-      const statusCode = exception instanceof HttpException ? exception.getStatus() : 500;
+      const mappedPg = mapPgExceptionToHttp(exception, req?.method);
+      if (mappedPg) {
+        const pg = extractPgDriverError(exception);
+        this.logger.warn(
+          `Mapped PG ${pg?.code ?? 'unknown'} (${pg?.table ?? '-'}${pg?.constraint ? `/${pg.constraint}` : ''}) on ${req?.method ?? '?'} ${req?.originalUrl ?? req?.path ?? '/'} -> HTTP ${mappedPg.getStatus()}`,
+        );
+        resolvedException = mappedPg;
+      }
+
+      const statusCode =
+        resolvedException instanceof HttpException ? resolvedException.getStatus() : 500;
 
       if (statusCode >= 500 && this.serverErrorAlert) {
-        this.serverErrorAlert.notifyHttpError({ exception, statusCode, req });
+        this.serverErrorAlert.notifyHttpError({
+          exception: resolvedException,
+          statusCode,
+          req,
+        });
       }
 
       if (!req.__auditLogged && (statusCode === 401 || statusCode === 403 || statusCode === 429)) {
@@ -53,7 +75,10 @@ export class SecurityExceptionFilter extends BaseExceptionFilter {
             : null;
         const username = req.user?.username ?? bodyUsername;
 
-        const message = exception instanceof HttpException ? exception.message : 'Ruxsatsiz so‘rov';
+        const message =
+          resolvedException instanceof HttpException
+            ? resolvedException.message
+            : 'Ruxsatsiz so‘rov';
 
         void this.auditService.log({
           user_id: req.user?.sub ?? null,
@@ -79,6 +104,6 @@ export class SecurityExceptionFilter extends BaseExceptionFilter {
       }
     }
 
-    super.catch(exception, host);
+    super.catch(resolvedException, host);
   }
 }

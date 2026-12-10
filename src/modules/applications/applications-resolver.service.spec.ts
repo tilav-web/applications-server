@@ -41,9 +41,15 @@ function createMockManager(store: MockStore): EntityManager {
   const repos = new Map<unknown, Record<string, jest.Mock>>();
 
   repos.set(Transfer, {
-    findOne: jest.fn(({ where }: { where: { id?: string } }) =>
-      Promise.resolve(where?.id ? (store.transfers.get(where.id) ?? null) : null),
-    ),
+    findOne: jest.fn(({ where }: { where: { id?: string; transaction_id?: string } }) => {
+      if (where?.id) return Promise.resolve(store.transfers.get(where.id) ?? null);
+      if (where?.transaction_id) {
+        for (const tr of store.transfers.values()) {
+          if (tr.transaction_id === where.transaction_id) return Promise.resolve(tr);
+        }
+      }
+      return Promise.resolve(null);
+    }),
     create: jest.fn((data: Partial<Transfer>) => ({ ...data })),
     save: jest.fn((entity: Partial<Transfer>) => {
       const id = entity.id || nextId('tr');
@@ -924,5 +930,151 @@ describe('ApplicationsResolverService (multi-transfer create & edit)', () => {
     expect(senderLink?.link_type).toBe('SMS_INFORMING');
     expect(receiverLink?.is_active).toBe(true);
     expect(receiverLink?.link_type).toBe('MOBILE_BANKING');
+  });
+
+  it('throws ConflictException (409) when transaction_id is duplicated within the same application custom_fields', async () => {
+    store.transfers.set('tr-primary', {
+      id: 'tr-primary',
+      application_id: 'app-dup-same',
+      transaction_id: '92800892',
+      amount: 500000,
+    });
+
+    await expect(
+      service.processCustomFields(
+        [
+          {
+            type: CustomFieldType.TRANSFER,
+            label: 'Qo‘shimcha o‘tkazma #2',
+            key: 'transfer_extra_1',
+            inline_transfer: {
+              transaction_id: '92800892',
+              amount: 250000,
+              currency: 'UZS',
+              receiver_card_number: '9860 1111 2222 3333',
+            },
+          },
+        ],
+        'app-dup-same',
+        manager,
+        { primaryTransferId: 'tr-primary' },
+      ),
+    ).rejects.toThrow(ConflictException);
+  });
+
+  it('throws ConflictException (409) when transaction_id already belongs to another active application', async () => {
+    store.applications.set('app-active-other', {
+      id: 'app-active-other',
+      is_deleted: false,
+    });
+    store.transfers.set('tr-other-active', {
+      id: 'tr-other-active',
+      application_id: 'app-active-other',
+      transaction_id: '92800892',
+      amount: 1000000,
+    });
+
+    await expect(
+      service.processCustomFields(
+        [
+          {
+            type: CustomFieldType.TRANSFER,
+            label: 'Qo‘shimcha o‘tkazma #2',
+            key: 'transfer_extra_1',
+            inline_transfer: {
+              transaction_id: '92800892',
+              amount: 1000000,
+              currency: 'UZS',
+            },
+          },
+        ],
+        'app-new',
+        manager,
+      ),
+    ).rejects.toThrow(ConflictException);
+  });
+
+  it('releases transaction_id from a soft-deleted application transfer when no active references remain', async () => {
+    store.applications.set('app-soft-deleted', {
+      id: 'app-soft-deleted',
+      is_deleted: true,
+    });
+    store.transfers.set('tr-deleted-app', {
+      id: 'tr-deleted-app',
+      application_id: 'app-soft-deleted',
+      transaction_id: '92800892',
+      amount: 1000000,
+    });
+
+    const fields = await service.processCustomFields(
+      [
+        {
+          type: CustomFieldType.TRANSFER,
+          label: 'Qo‘shimcha o‘tkazma #2',
+          key: 'transfer_extra_1',
+          inline_transfer: {
+            transaction_id: '92800892',
+            amount: 1000000,
+            currency: 'UZS',
+          },
+        },
+      ],
+      'app-fresh',
+      manager,
+    );
+
+    expect(store.transfers.get('tr-deleted-app')?.transaction_id).toBeNull();
+    expect(fields[0].transfer_id).toBeDefined();
+    expect(store.transfers.get(fields[0].transfer_id!)?.transaction_id).toBe('92800892');
+  });
+
+  it('maps concurrent PG 23505 unique violation during transfer save to ConflictException (not HTTP 500)', async () => {
+    const transferRepo = manager.getRepository(Transfer) as unknown as { save: jest.Mock };
+    transferRepo.save.mockRejectedValueOnce({ code: '23505' });
+
+    await expect(
+      service.processCustomFields(
+        [
+          {
+            type: CustomFieldType.TRANSFER,
+            label: 'Qo‘shimcha o‘tkazma #2',
+            key: 'transfer_extra_1',
+            inline_transfer: {
+              transaction_id: '92800892',
+              amount: 300000,
+              currency: 'UZS',
+            },
+          },
+        ],
+        'app-race',
+        manager,
+      ),
+    ).rejects.toThrow(ConflictException);
+  });
+
+  it('allows updating an existing transfer without changing its own transaction_id', async () => {
+    store.transfers.set('tr-own', {
+      id: 'tr-own',
+      application_id: 'app-edit-own',
+      transaction_id: '92800892',
+      amount: 500000,
+    });
+
+    const resolved = await service.resolvePrimaryModels(
+      {
+        transfer_id: 'tr-own',
+        transfer_data: {
+          transaction_id: '92800892',
+          amount: 750000,
+          currency: 'UZS',
+        },
+      },
+      'app-edit-own',
+      manager,
+    );
+
+    expect(resolved.transfer_id).toBe('tr-own');
+    expect(store.transfers.get('tr-own')?.amount).toBe(750000);
+    expect(store.transfers.get('tr-own')?.transaction_id).toBe('92800892');
   });
 });
