@@ -44,6 +44,10 @@ interface MockQb {
   addOrderBy: jest.Mock;
   skip: jest.Mock;
   take: jest.Mock;
+  offset: jest.Mock;
+  limit: jest.Mock;
+  clone: jest.Mock;
+  getCount: jest.Mock;
   getMany: jest.Mock;
   getManyAndCount: jest.Mock;
   getRawOne: jest.Mock;
@@ -63,6 +67,10 @@ function createMockQb(overrides?: Partial<MockQb>): MockQb {
     addOrderBy: jest.fn(),
     skip: jest.fn(),
     take: jest.fn(),
+    offset: jest.fn(),
+    limit: jest.fn(),
+    clone: jest.fn(),
+    getCount: jest.fn().mockResolvedValue(0),
     getMany: jest.fn().mockResolvedValue([]),
     getManyAndCount: jest.fn().mockResolvedValue([[], 0]),
     getRawOne: jest.fn().mockResolvedValue(null),
@@ -81,6 +89,9 @@ function createMockQb(overrides?: Partial<MockQb>): MockQb {
     'addOrderBy',
     'skip',
     'take',
+    'offset',
+    'limit',
+    'clone',
   ] as const) {
     if (!overrides?.[key]) qb[key].mockReturnValue(qb);
   }
@@ -523,6 +534,48 @@ describe('ApplicationsService', () => {
 
       expect(res.items.map((a) => a.id)).toEqual([UUID_1]);
       expect(res.meta.total).toBe(1);
+    });
+
+    it('supports multi-UUID district_id / status_id and whitelisted server-side sort_by / sort_order', async () => {
+      const qb = createMockQb({
+        getCount: jest.fn().mockResolvedValue(2),
+        getRawMany: jest.fn().mockResolvedValue([{ id: UUID_2 }, { id: UUID_1 }]),
+      });
+      applicationRepo.createQueryBuilder
+        .mockReturnValueOnce(qb)
+        .mockReturnValueOnce(createMockQb({ getRawMany: jest.fn().mockResolvedValue([]) }));
+      applicationRepo.find.mockResolvedValue([{ id: UUID_1 }, { id: UUID_2 }]);
+
+      const res = await service.findAll(
+        {
+          page: 1,
+          limit: 10,
+          district_id: `${UUID_1},${UUID_2}`,
+          status_id: `${UUID_2},${UUID_3}`,
+          sort_by: 'loss_amount',
+          sort_order: 'desc',
+        },
+        10,
+        undefined,
+        undefined,
+        ADMIN_USER,
+      );
+
+      expect(qb.andWhere).toHaveBeenCalledWith('app.district_id IN (:...district_ids)', {
+        district_ids: [UUID_1, UUID_2],
+      });
+      expect(qb.andWhere).toHaveBeenCalledWith('app.status_id IN (:...stVals)', {
+        stVals: [UUID_2, UUID_3],
+      });
+      expect(qb.addSelect).toHaveBeenCalledWith(
+        expect.stringContaining('FROM transfers t'),
+        'app_sort_value',
+      );
+      expect(qb.orderBy).toHaveBeenCalledWith('app_sort_value', 'DESC', 'NULLS LAST');
+      expect(qb.offset).toHaveBeenCalledWith(0);
+      expect(qb.limit).toHaveBeenCalledWith(10);
+      expect(res.items.map((i) => i.id)).toEqual([UUID_2, UUID_1]);
+      expect(res.meta.total).toBe(2);
     });
   });
 

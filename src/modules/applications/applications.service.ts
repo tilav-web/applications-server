@@ -524,6 +524,8 @@ export class ApplicationsService {
       row_color?: string;
       has_criminal_case?: string;
       informed?: string;
+      sort_by?: string;
+      sort_order?: string;
     },
     currentUser?: JwtAccessPayload,
   ) {
@@ -553,6 +555,8 @@ export class ApplicationsService {
       row_color,
       has_criminal_case,
       informed,
+      sort_by,
+      sort_order,
     } = params;
 
     const qb = this.applicationRepo
@@ -587,8 +591,11 @@ export class ApplicationsService {
     if (stVal && stVal.trim()) {
       const val = stVal.trim();
       const upper = val.toUpperCase();
-      if (isUUID(val)) {
+      const statusUuids = parseUuidFilterList(val);
+      if (statusUuids.length === 1 && isUUID(val)) {
         qb.andWhere('app.status_id = :stVal', { stVal: val });
+      } else if (statusUuids.length > 1) {
+        qb.andWhere('app.status_id IN (:...stVals)', { stVals: statusUuids });
       } else if (upper === 'REJECTED') {
         qb.andWhere("UPPER(COALESCE(application_status.code, app.status, '')) LIKE '%RAD%'");
       } else if (upper === 'RESOLVED') {
@@ -626,7 +633,14 @@ export class ApplicationsService {
     }
 
     if (district_id && district_id.trim()) {
-      qb.andWhere('app.district_id = :district_id', { district_id: district_id.trim() });
+      const districtIds = parseUuidFilterList(district_id);
+      if (districtIds.length === 1) {
+        qb.andWhere('app.district_id = :district_id', { district_id: districtIds[0] });
+      } else if (districtIds.length > 1) {
+        qb.andWhere('app.district_id IN (:...district_ids)', { district_ids: districtIds });
+      } else {
+        qb.andWhere('app.district_id = :district_id', { district_id: district_id.trim() });
+      }
     }
 
     const criminalCaseCondition = `(
@@ -688,9 +702,20 @@ export class ApplicationsService {
     }
 
     if (crime_method_id && crime_method_id.trim()) {
-      qb.andWhere('app.crime_method_id = :crime_method_id', {
-        crime_method_id: crime_method_id.trim(),
-      });
+      const methodIds = parseUuidFilterList(crime_method_id);
+      if (methodIds.length === 1) {
+        qb.andWhere('app.crime_method_id = :crime_method_id', {
+          crime_method_id: methodIds[0],
+        });
+      } else if (methodIds.length > 1) {
+        qb.andWhere('app.crime_method_id IN (:...crime_method_ids)', {
+          crime_method_ids: methodIds,
+        });
+      } else {
+        qb.andWhere('app.crime_method_id = :crime_method_id', {
+          crime_method_id: crime_method_id.trim(),
+        });
+      }
     }
 
     if (application_number && application_number.trim()) {
@@ -827,10 +852,17 @@ export class ApplicationsService {
         '(app.awareness_status_id IS NULL OR NOT EXISTS (SELECT 1 FROM awareness_statuses aws WHERE aws.id = app.awareness_status_id AND aws.is_informed = true))',
       );
     }
-    if (awareness_status_id && isUUID(awareness_status_id.trim())) {
-      qb.andWhere('app.awareness_status_id = :awareness_status_id', {
-        awareness_status_id: awareness_status_id.trim(),
-      });
+    if (awareness_status_id && awareness_status_id.trim()) {
+      const awIds = parseUuidFilterList(awareness_status_id);
+      if (awIds.length === 1) {
+        qb.andWhere('app.awareness_status_id = :awareness_status_id', {
+          awareness_status_id: awIds[0],
+        });
+      } else if (awIds.length > 1) {
+        qb.andWhere('app.awareness_status_id IN (:...awareness_status_ids)', {
+          awareness_status_ids: awIds,
+        });
+      }
     }
 
     const effectiveExtSysId = (missing_external_system_id || external_system_id || '').trim();
@@ -862,8 +894,25 @@ export class ApplicationsService {
       }
     }
 
-    qb.orderBy('app.created_at', 'DESC');
-    return { qb, allowedDistrictIds };
+    const normalizedSortOrder: 'ASC' | 'DESC' =
+      sort_order?.trim().toUpperCase() === 'ASC' ? 'ASC' : 'DESC';
+    const normalizedSortBy = sort_by?.trim().toLowerCase() || '';
+    const sortExprMap: Record<string, string> = {
+      date: 'COALESCE(app.date, app.created_at)',
+      application_number: 'app.application_number',
+      district: 'district.name',
+      crime: 'crime.article',
+      status: 'COALESCE(application_status.name, app.status)',
+      citizen: 'citizen.full_name',
+      deadline: 'app.deadline_at',
+      loss_amount: lossSubquery,
+    };
+    const sortExpr = sortExprMap[normalizedSortBy] ?? null;
+
+    if (!sortExpr) {
+      qb.orderBy('app.created_at', normalizedSortBy === 'created_at' ? normalizedSortOrder : 'DESC');
+    }
+    return { qb, allowedDistrictIds, sortExpr, sortDir: normalizedSortOrder };
   }
 
   async findAll(
@@ -898,6 +947,8 @@ export class ApplicationsService {
           row_color?: string;
           has_criminal_case?: string;
           informed?: string;
+          sort_by?: string;
+          sort_order?: string;
         } = 1,
     limitParam = 10,
     searchParam?: string,
@@ -932,6 +983,8 @@ export class ApplicationsService {
     let row_color: string | undefined;
     let has_criminal_case: string | undefined;
     let informed: string | undefined;
+    let sort_by: string | undefined;
+    let sort_order: string | undefined;
 
     if (typeof pageOrParams === 'object') {
       page = Number(pageOrParams.page) || 1;
@@ -962,6 +1015,8 @@ export class ApplicationsService {
       row_color = pageOrParams.row_color;
       has_criminal_case = pageOrParams.has_criminal_case;
       informed = pageOrParams.informed;
+      sort_by = pageOrParams.sort_by;
+      sort_order = pageOrParams.sort_order;
     } else {
       page = Number(pageOrParams) || 1;
       limit = Number(limitParam) || 10;
@@ -972,7 +1027,7 @@ export class ApplicationsService {
     page = Math.max(1, page);
     limit = Math.max(1, limit);
 
-    const { qb, allowedDistrictIds } = await this.buildApplicationFilterQuery(
+    const { qb, allowedDistrictIds, sortExpr, sortDir } = await this.buildApplicationFilterQuery(
       {
         search,
         status,
@@ -999,6 +1054,8 @@ export class ApplicationsService {
         row_color,
         has_criminal_case,
         informed,
+        sort_by,
+        sort_order,
       },
       currentUser,
     );
@@ -1056,9 +1113,13 @@ export class ApplicationsService {
       relations_filter === 'cross_role'
     ) {
       // To'liq 15-relation gidratsiyasisiz faqat yengil ustunlarni olib bog'lanishlarni hisoblaymiz
-      const lightweightApps = await qb
-        .select(['app.id', 'app.created_at', 'app.citizen_id', 'app.card_id', 'app.transfer_id'])
-        .getMany();
+      qb.select(['app.id', 'app.created_at', 'app.citizen_id', 'app.card_id', 'app.transfer_id']);
+      if (sortExpr) {
+        qb.addSelect(sortExpr, 'app_sort_value')
+          .orderBy('app_sort_value', sortDir, 'NULLS LAST')
+          .addOrderBy('app.created_at', 'DESC');
+      }
+      const lightweightApps = await qb.getMany();
       if (lightweightApps.length === 0) {
         return {
           items: [],
@@ -1131,13 +1192,32 @@ export class ApplicationsService {
     }
 
     const skip = (page - 1) * limit;
-    const [matchedApps, total] = await qb
-      .select(['app.id', 'app.created_at'])
-      .skip(skip)
-      .take(limit)
-      .getManyAndCount();
+    let ids: string[] = [];
+    let total = 0;
 
-    const ids = matchedApps.map((a) => a.id);
+    if (sortExpr) {
+      total = await qb.clone().getCount();
+      if (total > 0) {
+        const rawRows = await qb
+          .select('app.id', 'id')
+          .addSelect(sortExpr, 'app_sort_value')
+          .orderBy('app_sort_value', sortDir, 'NULLS LAST')
+          .addOrderBy('app.created_at', 'DESC')
+          .offset(skip)
+          .limit(limit)
+          .getRawMany<{ id: string }>();
+        ids = rawRows.map((r) => r.id);
+      }
+    } else {
+      const [matchedApps, matchedTotal] = await qb
+        .select(['app.id', 'app.created_at'])
+        .skip(skip)
+        .take(limit)
+        .getManyAndCount();
+      ids = matchedApps.map((a) => a.id);
+      total = matchedTotal;
+    }
+
     let items: Application[] = [];
 
     if (ids.length > 0) {
@@ -1196,6 +1276,8 @@ export class ApplicationsService {
       missing_external_system_id?: string;
       row_color?: string;
       has_criminal_case?: string;
+      sort_by?: string;
+      sort_order?: string;
     },
     res: Response,
     currentUser?: JwtAccessPayload,

@@ -93,6 +93,8 @@ export class ApplicationsController {
     @Query('row_color') row_color?: string,
     @Query('has_criminal_case') has_criminal_case?: string,
     @Query('informed') informed?: string,
+    @Query('sort_by') sort_by?: string,
+    @Query('sort_order') sort_order?: string,
     @CurrentUser() currentUser?: JwtAccessPayload,
   ) {
     const pagination = normalizePagination(page, limit, 10);
@@ -126,6 +128,8 @@ export class ApplicationsController {
         row_color,
         has_criminal_case,
         informed,
+        sort_by,
+        sort_order,
       },
       10,
       undefined,
@@ -374,6 +378,8 @@ export class ApplicationsController {
     @Query('missing_external_system_id') missing_external_system_id?: string,
     @Query('row_color') row_color?: string,
     @Query('has_criminal_case') has_criminal_case?: string,
+    @Query('sort_by') sort_by?: string,
+    @Query('sort_order') sort_order?: string,
     @CurrentUser() currentUser?: JwtAccessPayload,
   ) {
     return this.applicationsService.exportToExcel(
@@ -402,6 +408,8 @@ export class ApplicationsController {
         missing_external_system_id,
         row_color,
         has_criminal_case,
+        sort_by,
+        sort_order,
       },
       res,
       currentUser,
