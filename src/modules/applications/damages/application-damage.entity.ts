@@ -4,6 +4,8 @@ import { BaseEntity } from '../../../common/database/base.entity';
 import { numericTransformer } from '../../../common/database/numeric.transformer';
 import { ApplicationDamageType } from '../../../common/enums/damage-type.enum';
 import type { Application } from '../application.entity';
+import type { CriminalCase } from '../../criminal-cases/entities/criminal-case.entity';
+import type { DetectedCrime } from '../../detected-crimes/entities/detected-crime.entity';
 import { Bank } from '../transfers/banks/bank.entity';
 import { PaymentProvider } from '../transfers/payment_providers/payment_provider.entity';
 
@@ -14,18 +16,41 @@ import { PaymentProvider } from '../transfers/payment_providers/payment_provider
  */
 @Entity('application_damages')
 @Index('IDX_application_damages_application_id', ['application_id'])
+@Index('IDX_application_damages_criminal_case_id', ['criminal_case_id'])
+@Index('IDX_application_damages_detected_crime_id', ['detected_crime_id'])
 @Index('IDX_application_damages_damage_type', ['damage_type'])
 @Index('IDX_application_damages_bank_id', ['bank_id'])
 @Index('IDX_application_damages_payment_provider_id', ['payment_provider_id'])
 export class ApplicationDamage extends BaseEntity {
-  @Column({ name: 'application_id', type: 'uuid' })
-  application_id: string;
+  @Column({ name: 'application_id', type: 'uuid', nullable: true })
+  application_id: string | null;
 
   @ManyToOne('Application', 'damages', {
+    nullable: true,
     onDelete: 'CASCADE',
   })
   @JoinColumn({ name: 'application_id' })
-  application: Application;
+  application: Application | null;
+
+  @Column({ name: 'criminal_case_id', type: 'uuid', nullable: true })
+  criminal_case_id: string | null;
+
+  @ManyToOne('CriminalCase', {
+    nullable: true,
+    onDelete: 'CASCADE',
+  })
+  @JoinColumn({ name: 'criminal_case_id' })
+  criminal_case: CriminalCase | null;
+
+  @Column({ name: 'detected_crime_id', type: 'uuid', nullable: true })
+  detected_crime_id: string | null;
+
+  @ManyToOne('DetectedCrime', {
+    nullable: true,
+    onDelete: 'CASCADE',
+  })
+  @JoinColumn({ name: 'detected_crime_id' })
+  detected_crime: DetectedCrime | null;
 
   @Column({
     name: 'damage_type',

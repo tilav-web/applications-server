@@ -1,7 +1,9 @@
 import { Column, Entity, Index, JoinColumn, ManyToOne, OneToMany } from 'typeorm';
 
 import { BaseEntity } from '../../../common/database/base.entity';
-import type { Application } from '../../applications/application.entity';
+import type { Application, SuspectTreeNode } from '../../applications/application.entity';
+import type { ApplicationDamage } from '../../applications/damages/application-damage.entity';
+import type { Transfer } from '../../applications/transfers/transfer.entity';
 import { Crime } from '../../applications/crimes/crime.entity';
 import { CrimeMethod } from '../../applications/crimes/methods/crime-method.entity';
 import { District } from '../../applications/districts/district.entity';
@@ -259,6 +261,15 @@ export class CriminalCase extends BaseEntity {
 
   @Column({ name: 'data_quality_notes', type: 'varchar', length: 255, nullable: true })
   data_quality_notes: string | null;
+
+  @Column({ name: 'suspect_tree', type: 'jsonb', nullable: true, default: () => "'[]'::jsonb" })
+  suspect_tree: SuspectTreeNode[] | null;
+
+  @OneToMany('Transfer', 'criminal_case')
+  transfers: Transfer[];
+
+  @OneToMany('ApplicationDamage', 'criminal_case')
+  damages: ApplicationDamage[];
 
   /** Hodimning qo'shimcha izohi (qayta importda saqlab qolinadi) */
   @Column({ name: 'officer_notes', type: 'text', nullable: true })

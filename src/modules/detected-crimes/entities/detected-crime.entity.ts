@@ -4,6 +4,8 @@ import { BaseEntity } from '../../../common/database/base.entity';
 import { nullableNumericTransformer } from '../../../common/database/numeric.transformer';
 import { CrimeGravity } from '../../../common/enums/crime-gravity.enum';
 import type { SuspectTreeNode } from '../../applications/application.entity';
+import type { ApplicationDamage } from '../../applications/damages/application-damage.entity';
+import type { Transfer } from '../../applications/transfers/transfer.entity';
 import { Crime } from '../../applications/crimes/crime.entity';
 import { CrimeMethod } from '../../applications/crimes/methods/crime-method.entity';
 import { District } from '../../applications/districts/district.entity';
@@ -347,4 +349,10 @@ export class DetectedCrime extends BaseEntity {
 
   @OneToMany(() => ApplicationDocument, (doc) => doc.detected_crime)
   documents: ApplicationDocument[];
+
+  @OneToMany('Transfer', 'detected_crime')
+  transfers: Transfer[];
+
+  @OneToMany('ApplicationDamage', 'detected_crime')
+  damages: ApplicationDamage[];
 }

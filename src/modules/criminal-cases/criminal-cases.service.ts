@@ -4,6 +4,7 @@ import {
   ForbiddenException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, IsNull, Repository, type SelectQueryBuilder } from 'typeorm';
@@ -26,7 +27,8 @@ import {
   parseUuidFilterList,
 } from '../../common/utils/report-filter.util';
 import { cyrillicToLatinNormalized } from '../../common/utils/uzbek-latin.util';
-import { Application } from '../applications/application.entity';
+import { Application, type SuspectTreeNode } from '../applications/application.entity';
+import { ApplicationsResolverService } from '../applications/applications-resolver.service';
 import { ApplicationStatusHistory } from '../applications/application-status-history.entity';
 import { Crime } from '../applications/crimes/crime.entity';
 import { District } from '../applications/districts/district.entity';
@@ -210,6 +212,8 @@ export class CriminalCasesService {
     private readonly investigatorRepo: Repository<Investigator>,
     @InjectRepository(User)
     private readonly userRepo: Repository<User>,
+    @Optional()
+    private readonly resolverService?: ApplicationsResolverService,
   ) {}
 
   private async runInTransaction<T>(
@@ -572,6 +576,24 @@ export class CriminalCasesService {
         updated_by: true,
         case_cards: { card: { bank: true } },
         case_phones: { phone: true },
+        transfers: {
+          sender_card: {
+            bank: true,
+            citizen: { district: true, neighborhood: true },
+            card_phones: { phone: { citizen: { district: true, neighborhood: true } } },
+          },
+          receiver_card: {
+            bank: true,
+            citizen: { district: true, neighborhood: true },
+            card_phones: { phone: { citizen: { district: true, neighborhood: true } } },
+          },
+          payment_provider: true,
+          receiver_identifier: true,
+        },
+        damages: {
+          bank: true,
+          payment_provider: true,
+        },
       },
     });
     if (!cc) {
@@ -678,6 +700,9 @@ export class CriminalCasesService {
       is_solved: Boolean(dto.is_solved),
       solved_raw: dto.solved_raw?.trim() || (dto.is_solved ? 'Ҳа' : 'Йўқ'),
       officer_notes: dto.officer_notes?.trim() || null,
+      suspect_tree: Array.isArray(dto.suspect_tree)
+        ? (dto.suspect_tree as unknown as SuspectTreeNode[])
+        : [],
       created_by_id: actor?.id || null,
       updated_by_id: actor?.id || null,
       fabula_search_latin: buildCriminalCaseSearchLatin({
@@ -696,6 +721,21 @@ export class CriminalCasesService {
     });
 
     const saved = await this.criminalCaseRepo.save(entity);
+    if (
+      this.resolverService &&
+      (dto.transfers !== undefined || dto.damages !== undefined)
+    ) {
+      await this.criminalCaseRepo.manager.transaction(async (manager) => {
+        await this.resolverService!.syncEntityTransfersAndDamages(
+          manager,
+          { criminalCaseId: saved.id },
+          {
+            transfers: Array.isArray(dto.transfers) ? dto.transfers : undefined,
+            damages: Array.isArray(dto.damages) ? dto.damages : undefined,
+          },
+        );
+      });
+    }
     return this.findOne(saved.id, currentUser);
   }
 
@@ -802,6 +842,11 @@ export class CriminalCasesService {
       existing.solved_raw = dto.solved_raw?.trim() || null;
     }
     if (dto.officer_notes !== undefined) existing.officer_notes = dto.officer_notes?.trim() || null;
+    if (dto.suspect_tree !== undefined) {
+      existing.suspect_tree = Array.isArray(dto.suspect_tree)
+        ? (dto.suspect_tree as unknown as SuspectTreeNode[])
+        : [];
+    }
 
     existing.updated_by_id = actor?.id || existing.updated_by_id;
 
@@ -846,8 +891,26 @@ export class CriminalCasesService {
     delete rawExisting.created_by;
     delete rawExisting.updated_by;
     delete rawExisting.applications;
+    delete rawExisting.transfers;
+    delete rawExisting.damages;
 
     await this.criminalCaseRepo.save(existing);
+
+    if (
+      this.resolverService &&
+      (dto.transfers !== undefined || dto.damages !== undefined)
+    ) {
+      await this.criminalCaseRepo.manager.transaction(async (manager) => {
+        await this.resolverService!.syncEntityTransfersAndDamages(
+          manager,
+          { criminalCaseId: id },
+          {
+            transfers: Array.isArray(dto.transfers) ? dto.transfers : undefined,
+            damages: Array.isArray(dto.damages) ? dto.damages : undefined,
+          },
+        );
+      });
+    }
 
     if (oldCaseNumber && newCaseNumber) {
       await this.applicationRepo

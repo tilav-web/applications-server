@@ -252,6 +252,14 @@ export class SaveDetectedCrimeDto {
   suspect_tree?: SuspectTreeNode[] | null;
 
   @IsOptional()
+  @IsArray()
+  transfers?: Record<string, unknown>[] | null;
+
+  @IsOptional()
+  @IsArray()
+  damages?: Record<string, unknown>[] | null;
+
+  @IsOptional()
   @Type(() => Number)
   @IsNumber()
   @Min(0)
@@ -461,6 +469,14 @@ export class UpdateDetectedCrimeDto {
   @IsOptional()
   @IsArray()
   suspect_tree?: SuspectTreeNode[] | null;
+
+  @IsOptional()
+  @IsArray()
+  transfers?: Record<string, unknown>[] | null;
+
+  @IsOptional()
+  @IsArray()
+  damages?: Record<string, unknown>[] | null;
 
   @IsOptional()
   @Type(() => Number)

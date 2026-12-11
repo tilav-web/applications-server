@@ -2,6 +2,9 @@ import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 
 import { Application } from '../applications/application.entity';
+import { ApplicationsModule } from '../applications/applications.module';
+import { ApplicationDamage } from '../applications/damages/application-damage.entity';
+import { Transfer } from '../applications/transfers/transfer.entity';
 import { ApplicationStatusHistory } from '../applications/application-status-history.entity';
 import { Crime } from '../applications/crimes/crime.entity';
 import { CrimeMethod } from '../applications/crimes/methods/crime-method.entity';
@@ -11,6 +14,7 @@ import { ApplicationStatus } from '../applications/statuses/application-status.e
 import { Card } from '../applications/transfers/cards/card.entity';
 import { AuthModule } from '../auth/auth.module';
 import { DetectedCrimesModule } from '../detected-crimes/detected-crimes.module';
+import { DetectedCrime } from '../detected-crimes/entities/detected-crime.entity';
 import { InvestigatingOrgan } from '../detected-crimes/entities/investigating-organ.entity';
 import { Investigator } from '../detected-crimes/entities/investigator.entity';
 import { PhoneEntity } from '../intelligence/entities/phone.entity';
@@ -42,8 +46,12 @@ import { CriminalCasePhone } from './entities/criminal-case-phone.entity';
       InvestigatingOrgan,
       Investigator,
       User,
+      DetectedCrime,
+      Transfer,
+      ApplicationDamage,
     ]),
     AuthModule,
+    ApplicationsModule,
     DetectedCrimesModule,
   ],
   controllers: [CriminalCasesController],

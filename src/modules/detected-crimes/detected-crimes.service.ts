@@ -39,6 +39,7 @@ import {
 } from '../../common/utils/normalization.util';
 import { parseUuidFilterList } from '../../common/utils/report-filter.util';
 import { cyrillicToLatinNormalized } from '../../common/utils/uzbek-latin.util';
+import { ApplicationsResolverService } from '../applications/applications-resolver.service';
 import type { SuspectTreeNode } from '../applications/application.entity';
 import { Citizen } from '../applications/citizens/citizen.entity';
 import { District } from '../applications/districts/district.entity';
@@ -143,6 +144,8 @@ export interface SaveDetectedCrimeInput {
   platform?: string | null;
   channel_or_source_url?: string | null;
   suspect_tree?: SuspectTreeNode[] | null;
+  transfers?: Record<string, unknown>[] | null;
+  damages?: Record<string, unknown>[] | null;
   estimated_damage?: number | null;
   officer_notes?: string | null;
   crime_status_id?: string | null;
@@ -196,6 +199,8 @@ export class DetectedCrimesService {
     private readonly intelligenceSync?: IntelligenceSyncService,
     @Optional()
     private readonly statsCache?: StatisticsCacheService,
+    @Optional()
+    private readonly resolverService?: ApplicationsResolverService,
   ) {}
 
   private async getUserWithDistricts(currentUser?: JwtAccessPayload): Promise<User | null> {
@@ -581,6 +586,20 @@ export class DetectedCrimesService {
           await this.syncEvidences(saved.id, dto.evidences, manager);
         }
 
+        if (
+          this.resolverService &&
+          (dto.transfers !== undefined || dto.damages !== undefined)
+        ) {
+          await this.resolverService.syncEntityTransfersAndDamages(
+            manager,
+            { detectedCrimeId: saved.id },
+            {
+              transfers: Array.isArray(dto.transfers) ? dto.transfers : undefined,
+              damages: Array.isArray(dto.damages) ? dto.damages : undefined,
+            },
+          );
+        }
+
         return saved.id;
       });
     } catch (err) {
@@ -755,6 +774,24 @@ export class DetectedCrimesService {
         created_by: true,
         suspects: { citizen: { district: true, neighborhood: true, workplace: true } },
         evidences: { seized_from_citizen: true },
+        transfers: {
+          sender_card: {
+            bank: true,
+            citizen: { district: true, neighborhood: true },
+            card_phones: { phone: { citizen: { district: true, neighborhood: true } } },
+          },
+          receiver_card: {
+            bank: true,
+            citizen: { district: true, neighborhood: true },
+            card_phones: { phone: { citizen: { district: true, neighborhood: true } } },
+          },
+          payment_provider: true,
+          receiver_identifier: true,
+        },
+        damages: {
+          bank: true,
+          payment_provider: true,
+        },
       },
     });
     if (!item) throw new NotFoundException(`Aniqlangan jinoyat (ID: ${id}) topilmadi`);
@@ -940,6 +977,20 @@ export class DetectedCrimesService {
         }
         if (evidences !== undefined) {
           await this.syncEvidences(id, evidences, manager);
+        }
+
+        if (
+          this.resolverService &&
+          (fields.transfers !== undefined || fields.damages !== undefined)
+        ) {
+          await this.resolverService.syncEntityTransfersAndDamages(
+            manager,
+            { detectedCrimeId: id },
+            {
+              transfers: Array.isArray(fields.transfers) ? fields.transfers : undefined,
+              damages: Array.isArray(fields.damages) ? fields.damages : undefined,
+            },
+          );
         }
       });
     } catch (err) {

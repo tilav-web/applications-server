@@ -15,6 +15,8 @@ import { TransferDestinationType } from '../../../common/enums/transfer-destinat
 import { TransferStatus } from '../../../common/enums/transfer-status.enum';
 import { DigitalIdentifierEntity } from '../../intelligence/entities/digital-identifier.entity';
 import type { Application } from '../application.entity';
+import type { CriminalCase } from '../../criminal-cases/entities/criminal-case.entity';
+import type { DetectedCrime } from '../../detected-crimes/entities/detected-crime.entity';
 import { Card } from './cards/card.entity';
 import { TransferCustomField } from './custom-fields/transfer-custom-field.entity';
 import { PaymentProvider } from './payment_providers/payment_provider.entity';
@@ -32,6 +34,8 @@ import { PaymentProvider } from './payment_providers/payment_provider.entity';
 @Index('IDX_transfers_parent_transfer_id', ['parent_transfer_id'])
 @Index('IDX_transfers_terminal_id', ['terminal_id'])
 @Index('IDX_transfers_merchant_id', ['merchant_id'])
+@Index('IDX_transfers_criminal_case_id', ['criminal_case_id'])
+@Index('IDX_transfers_detected_crime_id', ['detected_crime_id'])
 export class Transfer extends BaseEntity {
   @Column({
     name: 'transaction_id',
@@ -124,6 +128,26 @@ export class Transfer extends BaseEntity {
 
   @OneToMany('Application', 'transfer')
   applications: Application[];
+
+  @Column({ name: 'criminal_case_id', type: 'uuid', nullable: true })
+  criminal_case_id: string | null;
+
+  @ManyToOne('CriminalCase', {
+    nullable: true,
+    onDelete: 'SET NULL',
+  })
+  @JoinColumn({ name: 'criminal_case_id' })
+  criminal_case: CriminalCase | null;
+
+  @Column({ name: 'detected_crime_id', type: 'uuid', nullable: true })
+  detected_crime_id: string | null;
+
+  @ManyToOne('DetectedCrime', {
+    nullable: true,
+    onDelete: 'SET NULL',
+  })
+  @JoinColumn({ name: 'detected_crime_id' })
+  detected_crime: DetectedCrime | null;
 
   @Column({ name: 'payment_provider_id', type: 'uuid', nullable: true })
   payment_provider_id: string | null;

@@ -1,6 +1,9 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 
+import { ApplicationsModule } from '../applications/applications.module';
+import { ApplicationDamage } from '../applications/damages/application-damage.entity';
+import { Transfer } from '../applications/transfers/transfer.entity';
 import { Citizen } from '../applications/citizens/citizen.entity';
 import { Crime } from '../applications/crimes/crime.entity';
 import { CrimeMethod } from '../applications/crimes/methods/crime-method.entity';
@@ -52,8 +55,11 @@ import { InvestigatorsService } from './investigators.service';
       Citizen,
       Card,
       User,
+      Transfer,
+      ApplicationDamage,
     ]),
     AuthModule,
+    ApplicationsModule,
   ],
   controllers: [
     DetectionSourcesController,

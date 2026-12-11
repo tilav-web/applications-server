@@ -291,15 +291,38 @@ export class CriminalCasesController {
     });
   }
 
+  @Post('import/preview')
+  @Roles(...WRITE_ROLES)
+  @UseInterceptors(FileInterceptor('file', EXCEL_UPLOAD_OPTIONS))
+  previewImportExcel(@UploadedFile() file: Express.Multer.File) {
+    const buffer = assertValidXlsxBuffer(file);
+    return this.importService.previewArticles(buffer);
+  }
+
   @Post('import')
   @Roles(...WRITE_ROLES)
   @UseInterceptors(FileInterceptor('file', EXCEL_UPLOAD_OPTIONS))
   importExcel(
     @UploadedFile() file: Express.Multer.File,
+    @Body('detected_articles') detectedArticlesRaw?: string,
     @CurrentUser() currentUser?: JwtAccessPayload,
   ) {
     const buffer = assertValidXlsxBuffer(file);
-    return this.importService.importExcel(buffer, currentUser);
+    let detectedArticles: string[] | undefined;
+    if (detectedArticlesRaw && detectedArticlesRaw.trim()) {
+      try {
+        const parsed = JSON.parse(detectedArticlesRaw);
+        if (Array.isArray(parsed)) {
+          detectedArticles = parsed.filter((v): v is string => typeof v === 'string');
+        }
+      } catch {
+        detectedArticles = detectedArticlesRaw
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean);
+      }
+    }
+    return this.importService.importExcel(buffer, currentUser, undefined, { detectedArticles });
   }
 
   @Post('reanalyze')

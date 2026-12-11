@@ -16,6 +16,10 @@ import { Application } from '../applications/application.entity';
 import { Crime } from '../applications/crimes/crime.entity';
 import { District } from '../applications/districts/district.entity';
 import { Neighborhood } from '../applications/neighborhoods/neighborhood.entity';
+import {
+  DetectedCrime,
+  DetectedCrimeQualification,
+} from '../detected-crimes/entities/detected-crime.entity';
 import { InvestigatingOrgansService } from '../detected-crimes/investigating-organs.service';
 import {
   InvestigatorsService,
@@ -91,11 +95,31 @@ export interface CriminalCaseImportResult {
   totalRows: number;
   createdCount: number;
   updatedCount: number;
+  detectedCreatedCount?: number;
+  detectedUpdatedCount?: number;
+  createdDetectedIds?: string[];
   caseNumberChangedCount: number;
   skippedCount: number;
   errorCount: number;
   changedCases: CriminalCaseImportChangedItem[];
   errors: Array<{ rowNumber: number; external_stat_id: string | null; message: string }>;
+}
+
+export interface CriminalCaseImportPreviewArticle {
+  key: string;
+  label: string;
+  count: number;
+}
+
+export interface CriminalCaseImportPreviewResult {
+  detectedHeaderRow: number;
+  totalRows: number;
+  articles: CriminalCaseImportPreviewArticle[];
+}
+
+function normalizeArticleFilterKey(raw?: string | null): string {
+  const cleaned = normalizeCrimeArticleLabel(raw || '') || (raw || '').trim();
+  return cleaned ? cleaned.toLowerCase().replace(/\s+/g, ' ') : '__unspecified__';
 }
 
 const HEADER_ALIASES: Record<ColumnKey, string[]> = {
@@ -199,7 +223,73 @@ export class CriminalCasesImportService {
     private readonly investigatorsService: InvestigatorsService,
     @Optional()
     private readonly enrichmentService?: CriminalCasesEnrichmentService,
+    @Optional()
+    @InjectRepository(DetectedCrime)
+    private readonly detectedCrimeRepo?: Repository<DetectedCrime>,
   ) {}
+
+  async previewArticles(buffer: Buffer): Promise<CriminalCaseImportPreviewResult> {
+    const workbook = new ExcelJS.Workbook();
+    try {
+      await workbook.xlsx.load(buffer as unknown as ArrayBuffer);
+    } catch {
+      throw new BadRequestException(
+        'Excel faylini o‘qib bo‘lmadi. Iltimos, haqiqiy .xlsx fayl yuklang.',
+      );
+    }
+
+    const sheet = workbook.worksheets[0];
+    if (!sheet || sheet.rowCount < 2) {
+      throw new BadRequestException('Excel fayli bo‘sh yoki ma’lumot qatorlari mavjud emas');
+    }
+
+    const { headerRowNumber, colMap } = this.detectHeaderRow(sheet);
+    if (!headerRowNumber || (!colMap.external_stat_id && !colMap.case_number)) {
+      throw new BadRequestException(
+        'Hisobot sarlavha qatori aniqlanmadi. Faylda «id» va «ЖИ рақами» ustunlari bo‘lishi kerak.',
+      );
+    }
+
+    const counts = new Map<string, { label: string; count: number }>();
+    let totalRows = 0;
+
+    for (let r = headerRowNumber + 1; r <= sheet.rowCount; r++) {
+      const row = sheet.getRow(r);
+      const extId = colMap.external_stat_id
+        ? cellToString(row.getCell(colMap.external_stat_id).value)
+        : null;
+      const cNum = colMap.case_number ? cellToString(row.getCell(colMap.case_number).value) : null;
+      const fab = colMap.fabula ? cellToString(row.getCell(colMap.fabula).value) : null;
+      if (!extId && !cNum && !fab) continue;
+
+      totalRows += 1;
+      const rawArticle = colMap.crime_article
+        ? cellToString(row.getCell(colMap.crime_article).value)
+        : null;
+      const key = normalizeArticleFilterKey(rawArticle);
+      const label =
+        (rawArticle ? normalizeCrimeArticleLabel(rawArticle) : '') ||
+        (rawArticle && rawArticle.trim()) ||
+        'Modda ko‘rsatilmagan';
+
+      const prev = counts.get(key);
+      if (prev) {
+        prev.count += 1;
+      } else {
+        counts.set(key, { label, count: 1 });
+      }
+    }
+
+    const articles = Array.from(counts.entries())
+      .map(([key, v]) => ({ key, label: v.label, count: v.count }))
+      .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label, 'uz'));
+
+    return {
+      detectedHeaderRow: headerRowNumber,
+      totalRows,
+      articles,
+    };
+  }
 
   /**
    * 1-Shakl (`tahliliy_hisobot.xlsx`) faylini to'g'ridan-to'g'ri import / upsert qiladi.
@@ -213,6 +303,7 @@ export class CriminalCasesImportService {
     buffer: Buffer,
     currentUser?: JwtAccessPayload,
     onProgress?: ImportProgressCallback,
+    opts?: { detectedArticles?: string[] },
   ): Promise<CriminalCaseImportResult> {
     onProgress?.({
       phaseLabel: 'Excel fayli ochilmoqda...',
@@ -298,11 +389,18 @@ export class CriminalCasesImportService {
       caseNumberChangedCount: 0,
     });
 
+    const detectedArticleSet = new Set(
+      (opts?.detectedArticles || []).map((a) => normalizeArticleFilterKey(a)),
+    );
+
     const result: CriminalCaseImportResult = {
       detectedHeaderRow: headerRowNumber,
       totalRows: 0,
       createdCount: 0,
       updatedCount: 0,
+      detectedCreatedCount: 0,
+      detectedUpdatedCount: 0,
+      createdDetectedIds: [],
       caseNumberChangedCount: 0,
       skippedCount: 0,
       errorCount: 0,
@@ -558,6 +656,71 @@ export class CriminalCasesImportService {
           last_imported_at: now,
           updated_by_id: actorUserId,
         };
+
+        // Agar foydalanuvchi ushbu moddani "Aniqlangan jinoyatlar"ga o'tkazishni belgilagan bo'lsa
+        const rowArticleKey = normalizeArticleFilterKey(crimeArticleRaw);
+        if (detectedArticleSet.has(rowArticleKey) && this.detectedCrimeRepo) {
+          let existingDetected: DetectedCrime | null = null;
+          if (externalStatId) {
+            existingDetected = await this.detectedCrimeRepo.findOne({
+              where: { external_stat_id: externalStatId, is_deleted: false },
+            });
+          }
+          if (!existingDetected && caseNumber) {
+            existingDetected = await this.detectedCrimeRepo.findOne({
+              where: { case_number: ILike(escapeLikePattern(caseNumber)), is_deleted: false },
+            });
+          }
+
+          const detectedTitle = (
+            fabulaRaw ||
+            caseNumber ||
+            crime?.article ||
+            crimeArticleRaw ||
+            'Aniqlangan jinoyat'
+          ).slice(0, 250);
+
+          const detectedPayload: Partial<DetectedCrime> = {
+            external_stat_id: externalStatId || existingDetected?.external_stat_id || null,
+            account_type: getStr('account_type'),
+            case_number: caseNumber || existingDetected?.case_number || null,
+            title: detectedTitle,
+            description: fabulaRaw || existingDetected?.description || null,
+            detected_at: initiatedAt || registeredAt || committedAt || existingDetected?.detected_at || now,
+            committed_at: committedAt,
+            committed_time_note: getStr('committed_time_note'),
+            registered_at: registeredAt,
+            qualification_type: DetectedCrimeQualification.CRIMINAL,
+            crime_id: crime?.id || null,
+            crime_part: getStr('crime_part'),
+            crime_band: getStr('crime_band'),
+            crime_method_id: autoCrimeMethodId || existingDetected?.crime_method_id || null,
+            district_id: district?.id || null,
+            neighborhood_id: neighborhood?.id || null,
+            investigating_organ_id: organ?.id || null,
+            investigator_id: investigator?.id || null,
+            estimated_damage:
+              insights.damageAmount !== null
+                ? Number(insights.damageAmount.toFixed(2))
+                : (existingDetected?.estimated_damage ?? null),
+            is_solved: isSolved,
+          };
+
+          if (existingDetected) {
+            Object.assign(existingDetected, detectedPayload);
+            await this.detectedCrimeRepo.save(existingDetected);
+            result.detectedUpdatedCount = (result.detectedUpdatedCount ?? 0) + 1;
+          } else {
+            const createdDetected = this.detectedCrimeRepo.create({
+              ...detectedPayload,
+              created_by_id: actorUserId,
+            });
+            const savedDetected = await this.detectedCrimeRepo.save(createdDetected);
+            result.detectedCreatedCount = (result.detectedCreatedCount ?? 0) + 1;
+            result.createdDetectedIds?.push(savedDetected.id);
+          }
+          continue;
+        }
 
         if (existing) {
           const previousNumbers: PreviousCaseNumberEntry[] = Array.isArray(

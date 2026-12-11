@@ -156,6 +156,18 @@ export class CreateCriminalCaseDto {
   @IsOptional()
   @IsString()
   officer_notes?: string | null;
+
+  @IsOptional()
+  @IsArray()
+  suspect_tree?: Record<string, unknown>[] | null;
+
+  @IsOptional()
+  @IsArray()
+  transfers?: Record<string, unknown>[] | null;
+
+  @IsOptional()
+  @IsArray()
+  damages?: Record<string, unknown>[] | null;
 }
 
 export class UpdateCriminalCaseDto extends CreateCriminalCaseDto {}

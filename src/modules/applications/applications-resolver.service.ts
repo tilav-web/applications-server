@@ -5,12 +5,13 @@ import {
   Injectable,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { type EntityManager, ILike, Repository } from 'typeorm';
+import { type EntityManager, ILike, In, Repository } from 'typeorm';
 
 import {
   insertOrRecoverUnique,
   runWithUniqueSavepoint,
 } from '../../common/database/pg-savepoint.util';
+import { ApplicationDamageType } from '../../common/enums/damage-type.enum';
 import { TransferCustomFieldType } from '../../common/enums/transfer-custom-field-type.enum';
 import { TransferDestinationType } from '../../common/enums/transfer-destination-type.enum';
 import { normalizeForDualScriptSearch } from '../../common/utils/dual-script-search.util';
@@ -38,6 +39,7 @@ import {
 import { Application } from './application.entity';
 import { Citizen } from './citizens/citizen.entity';
 import { Crime } from './crimes/crime.entity';
+import { ApplicationDamage } from './damages/application-damage.entity';
 import { ApplicationCustomField } from './custom-fields/application-custom-field.entity';
 import { District } from './districts/district.entity';
 import type { CreateApplicationDto } from './dto/create-application.dto';
@@ -85,6 +87,184 @@ export class ApplicationsResolverService {
     if (!cleaned) return null;
     const num = Number(cleaned);
     return Number.isFinite(num) && num > 0 ? num : null;
+  }
+
+  async syncEntityTransfersAndDamages(
+    manager: EntityManager,
+    owner: { criminalCaseId?: string; detectedCrimeId?: string },
+    payload: {
+      transfers?: Array<Record<string, unknown>>;
+      damages?: Array<Record<string, unknown>>;
+    },
+  ): Promise<void> {
+    const ownerWhere = owner.criminalCaseId
+      ? { criminal_case_id: owner.criminalCaseId }
+      : owner.detectedCrimeId
+        ? { detected_crime_id: owner.detectedCrimeId }
+        : null;
+    if (!ownerWhere) return;
+
+    if (payload.transfers !== undefined) {
+      const transferRepo = manager.getRepository(Transfer);
+      const existingTransfers = await transferRepo.find({
+        where: ownerWhere,
+        select: { id: true },
+      });
+      const existingIds = existingTransfers.map((t) => t.id);
+      const keptIds: string[] = [];
+      const clientKeyToTransferId = new Map<string, string>();
+      const pendingParentLinks: Array<{ transferId: string; parentClientKey: string }> = [];
+
+      for (const rawTr of payload.transfers) {
+        if (!rawTr || typeof rawTr !== 'object') continue;
+        const tData = rawTr;
+        const explicitId =
+          typeof tData.transfer_id === 'string' && tData.transfer_id.trim()
+            ? tData.transfer_id.trim()
+            : typeof tData.id === 'string' && tData.id.trim()
+              ? tData.id.trim()
+              : null;
+        const clientKey =
+          typeof tData.client_key === 'string' && tData.client_key.trim()
+            ? tData.client_key.trim()
+            : null;
+        const parentClientKey =
+          typeof tData.parent_client_key === 'string' && tData.parent_client_key.trim()
+            ? tData.parent_client_key.trim()
+            : null;
+        const explicitParentId =
+          typeof tData.parent_transfer_id === 'string' && tData.parent_transfer_id.trim()
+            ? tData.parent_transfer_id.trim()
+            : null;
+        const resolvedByClientKey = parentClientKey
+          ? (clientKeyToTransferId.get(parentClientKey) ?? null)
+          : null;
+
+        const savedId = await this.upsertTransferFromInlineData(manager, tData, {
+          existingTransferId: explicitId,
+          senderCardId: null,
+          applicationId: null,
+          criminalCaseId: owner.criminalCaseId ?? null,
+          detectedCrimeId: owner.detectedCrimeId ?? null,
+          defaultCustomFieldType: TransferCustomFieldType.TEXT,
+          parentTransferId: resolvedByClientKey || explicitParentId || null,
+        });
+
+        if (savedId) {
+          keptIds.push(savedId);
+          if (clientKey) {
+            clientKeyToTransferId.set(clientKey, savedId);
+          }
+          if (parentClientKey && !resolvedByClientKey) {
+            pendingParentLinks.push({ transferId: savedId, parentClientKey });
+          }
+        }
+      }
+
+      for (const link of pendingParentLinks) {
+        const resolvedParentId = clientKeyToTransferId.get(link.parentClientKey);
+        if (resolvedParentId && resolvedParentId !== link.transferId) {
+          await transferRepo.update(link.transferId, { parent_transfer_id: resolvedParentId });
+        }
+      }
+
+      const removedIds = existingIds.filter((id) => !keptIds.includes(id));
+      if (removedIds.length > 0) {
+        await transferRepo.update({ id: In(removedIds) }, ownerWhere.criminal_case_id ? { criminal_case_id: null } : { detected_crime_id: null });
+      }
+    }
+
+    if (payload.damages !== undefined) {
+      const damageRepo = manager.getRepository(ApplicationDamage);
+      const bankRepo = manager.getRepository(Bank);
+      const providerRepo = manager.getRepository(PaymentProvider);
+
+      await damageRepo.delete(ownerWhere);
+
+      const entities: ApplicationDamage[] = [];
+      for (const d of payload.damages) {
+        if (!d || typeof d !== 'object') continue;
+        const parsedAmount = this.parseTransferAmount(d.amount);
+        if (parsedAmount === null || parsedAmount <= 0) continue;
+
+        const orgName =
+          typeof d.organization_name === 'string' && d.organization_name.trim()
+            ? d.organization_name.trim()
+            : null;
+        const rawDamageType =
+          typeof d.damage_type === 'string' &&
+          Object.values(ApplicationDamageType).includes(d.damage_type as ApplicationDamageType)
+            ? (d.damage_type as ApplicationDamageType)
+            : ApplicationDamageType.ONLINE_CREDIT;
+
+        let bankId: string | null = null;
+        let providerId: string | null = null;
+        if (orgName) {
+          const isBank = rawDamageType === ApplicationDamageType.ONLINE_CREDIT;
+          if (isBank) {
+            bankId = await this.resolveOrCreateBankId(bankRepo, orgName);
+          } else {
+            providerId = await this.findOrCreatePaymentProviderId(providerRepo, orgName);
+          }
+        }
+
+        entities.push(
+          damageRepo.create({
+            application_id: null,
+            criminal_case_id: owner.criminalCaseId ?? null,
+            detected_crime_id: owner.detectedCrimeId ?? null,
+            damage_type: rawDamageType,
+            organization_name: orgName,
+            bank_id: bankId,
+            payment_provider_id: providerId,
+            amount: parsedAmount,
+            currency:
+              typeof d.currency === 'string' && d.currency.trim()
+                ? d.currency.trim().toUpperCase()
+                : 'UZS',
+            contract_number:
+              typeof d.contract_number === 'string' && d.contract_number.trim()
+                ? d.contract_number.trim()
+                : null,
+            damage_date:
+              typeof d.damage_date === 'string' && d.damage_date.trim()
+                ? d.damage_date.trim()
+                : null,
+            description:
+              typeof d.description === 'string' && d.description.trim()
+                ? d.description.trim()
+                : null,
+            recipient_info:
+              typeof d.recipient_info === 'string' && d.recipient_info.trim()
+                ? d.recipient_info.trim()
+                : null,
+          }),
+        );
+      }
+      if (entities.length > 0) {
+        await damageRepo.save(entities);
+      }
+    }
+  }
+
+  private async resolveOrCreateBankId(
+    bankRepo: Repository<Bank>,
+    name: string,
+  ): Promise<string | null> {
+    const clean = name.trim();
+    if (!clean) return null;
+    const existing = await bankRepo.findOne({ where: { name: ILike(escapeLikePattern(clean)) } });
+    if (existing) return existing.id;
+    try {
+      const saved = await bankRepo.save(bankRepo.create({ name: clean }));
+      return saved.id;
+    } catch (err) {
+      if (isPgUniqueViolation(err)) {
+        const raced = await bankRepo.findOne({ where: { name: ILike(escapeLikePattern(clean)) } });
+        return raced?.id || null;
+      }
+      throw err;
+    }
   }
 
   private async lookupExistingDistrictId(
@@ -858,6 +1038,8 @@ export class ApplicationsResolverService {
       allowedPrimaryTransferId?: string | null;
       senderCardId: string | null;
       applicationId: string | null;
+      criminalCaseId?: string | null;
+      detectedCrimeId?: string | null;
       defaultCustomFieldType: TransferCustomFieldType;
       parentTransferId?: string | null;
     },
@@ -1149,6 +1331,12 @@ export class ApplicationsResolverService {
         if (opts.applicationId && !existingTransfer.application_id) {
           existingTransfer.application_id = opts.applicationId;
         }
+        if (opts.criminalCaseId && !existingTransfer.criminal_case_id) {
+          existingTransfer.criminal_case_id = opts.criminalCaseId;
+        }
+        if (opts.detectedCrimeId && !existingTransfer.detected_crime_id) {
+          existingTransfer.detected_crime_id = opts.detectedCrimeId;
+        }
         try {
           await transferRepo.save(existingTransfer);
         } catch (err) {
@@ -1216,6 +1404,8 @@ export class ApplicationsResolverService {
       receiver_card_id: receiverCardId,
       sender_card_id: effectiveSenderCardId,
       application_id: opts.applicationId,
+      criminal_case_id: opts.criminalCaseId ?? null,
+      detected_crime_id: opts.detectedCrimeId ?? null,
       transfer_date: transferDate,
       transfer_time: transferTime,
       destination_type: destinationType,
