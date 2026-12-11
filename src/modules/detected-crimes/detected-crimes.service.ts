@@ -1403,6 +1403,7 @@ export class DetectedCrimesService {
         'dc.district_id',
         'dc.neighborhood_id',
         'dc.estimated_damage',
+        'dc.crime_method_id',
         'district.id',
         'district.name',
         'crime.id',
@@ -1500,6 +1501,7 @@ export class DetectedCrimesService {
         totalLoss: number;
         crimeBreakdown: CrimeCategoryBreakdown;
         crimeLoss: CrimeCategoryBreakdown;
+        methodCounts: Record<string, number>;
       }
     >();
     for (const d of scopedDistricts) {
@@ -1514,6 +1516,7 @@ export class DetectedCrimesService {
         totalLoss: 0,
         crimeBreakdown: createEmptyCrimeBreakdown(),
         crimeLoss: createEmptyCrimeBreakdown(),
+        methodCounts: {},
       });
     }
 
@@ -1545,6 +1548,10 @@ export class DetectedCrimesService {
         entry.totalLoss += dmg;
         entry.crimeBreakdown[crimeCategory] += 1;
         entry.crimeLoss[crimeCategory] += dmg;
+        if (dc.crime_method_id) {
+          const mKey = `${crimeCategory}:${dc.crime_method_id}`;
+          entry.methodCounts[mKey] = (entry.methodCounts[mKey] || 0) + 1;
+        }
       }
 
       // 1-ustuvorlik: Jinoyatning o'z mahallasi (neighborhood_id)

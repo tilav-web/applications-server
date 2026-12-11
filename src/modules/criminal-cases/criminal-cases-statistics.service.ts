@@ -950,6 +950,7 @@ export class CriminalCasesStatisticsService {
       .addSelect('cc.damage_amount', 'damage_amount')
       .addSelect('cc.damage_currency', 'damage_currency')
       .addSelect('cc.crime_article_raw', 'case_article')
+      .addSelect('cc.crime_method_id', 'crime_method_id')
       .addSelect('crime.article', 'crime_article')
       .addSelect('crime.title', 'crime_title')
       .where('cc.is_deleted = false');
@@ -993,6 +994,7 @@ export class CriminalCasesStatisticsService {
         damage_amount: string | null;
         damage_currency: string | null;
         case_article: string | null;
+        crime_method_id: string | null;
         crime_article: string | null;
         crime_title: string | null;
       }>(),
@@ -1023,6 +1025,7 @@ export class CriminalCasesStatisticsService {
         totalLoss: number;
         crimeBreakdown: CrimeCategoryBreakdown;
         crimeLoss: CrimeCategoryBreakdown;
+        methodCounts: Record<string, number>;
       }
     >();
     for (const d of scopedDistricts) {
@@ -1037,6 +1040,7 @@ export class CriminalCasesStatisticsService {
         totalLoss: 0,
         crimeBreakdown: createEmptyCrimeBreakdown(),
         crimeLoss: createEmptyCrimeBreakdown(),
+        methodCounts: {},
       });
     }
 
@@ -1072,6 +1076,10 @@ export class CriminalCasesStatisticsService {
         entry.totalLoss += loss;
         entry.crimeBreakdown[crimeCategory] += 1;
         entry.crimeLoss[crimeCategory] += loss;
+        if (c.crime_method_id) {
+          const mKey = `${crimeCategory}:${c.crime_method_id}`;
+          entry.methodCounts[mKey] = (entry.methodCounts[mKey] || 0) + 1;
+        }
       }
 
       if (c.neighborhood_id && c.neighborhood_name) {
@@ -1162,6 +1170,7 @@ export class CriminalCasesStatisticsService {
       .addSelect('cc.damage_amount', 'damage_amount')
       .addSelect('cc.damage_currency', 'damage_currency')
       .addSelect('cc.crime_article_raw', 'case_article')
+      .addSelect('cc.crime_method_id', 'crime_method_id')
       .addSelect('crime.article', 'crime_article')
       .addSelect('crime.title', 'crime_title')
       .addSelect('cc.initiated_at', 'initiated_at')

@@ -563,6 +563,7 @@ export class ApplicationsStatisticsService {
         totalLoss: number;
         crimeBreakdown: CrimeCategoryBreakdown;
         crimeLoss: CrimeCategoryBreakdown;
+        methodCounts: Record<string, number>;
       }
     >();
     const neighborhoodMap = new Map<
@@ -664,11 +665,17 @@ export class ApplicationsStatisticsService {
           totalLoss: 0,
           crimeBreakdown: createEmptyCrimeBreakdown(),
           crimeLoss: createEmptyCrimeBreakdown(),
+          methodCounts: {},
         };
         d.count++;
         d.totalLoss += amount;
         d.crimeBreakdown[crimeCategory] += 1;
         d.crimeLoss[crimeCategory] += amount;
+        const mId = app.crime_method_id || app.crime_method?.id;
+        if (mId) {
+          const mKey = `${crimeCategory}:${mId}`;
+          d.methodCounts[mKey] = (d.methodCounts[mKey] || 0) + 1;
+        }
         districtMap.set(app.district.id, d);
       }
 
@@ -944,6 +951,7 @@ export class ApplicationsStatisticsService {
           totalLoss: 0,
           crimeBreakdown: createEmptyCrimeBreakdown(),
           crimeLoss: createEmptyCrimeBreakdown(),
+          methodCounts: {},
         });
       }
     }
