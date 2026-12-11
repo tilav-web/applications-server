@@ -59,6 +59,14 @@ export class CreateTransferDto {
   transaction_id?: string;
 
   @IsOptional()
+  @IsString()
+  terminal_id?: string;
+
+  @IsOptional()
+  @IsString()
+  merchant_id?: string;
+
+  @IsOptional()
   @Type(() => Number)
   @IsNumber()
   amount?: number;

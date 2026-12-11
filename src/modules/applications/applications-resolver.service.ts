@@ -885,6 +885,14 @@ export class ApplicationsResolverService {
       typeof tData.transaction_id === 'string' && tData.transaction_id.trim()
         ? tData.transaction_id.trim()
         : null;
+    const terminalId =
+      typeof tData.terminal_id === 'string' && tData.terminal_id.trim()
+        ? tData.terminal_id.trim()
+        : null;
+    const merchantId =
+      typeof tData.merchant_id === 'string' && tData.merchant_id.trim()
+        ? tData.merchant_id.trim()
+        : null;
 
     let providerId =
       typeof tData.payment_provider_id === 'string' && tData.payment_provider_id.trim()
@@ -1132,6 +1140,12 @@ export class ApplicationsResolverService {
           }
           existingTransfer.transaction_id = transactionId;
         }
+        if (tData.terminal_id !== undefined) {
+          existingTransfer.terminal_id = terminalId;
+        }
+        if (tData.merchant_id !== undefined) {
+          existingTransfer.merchant_id = merchantId;
+        }
         if (opts.applicationId && !existingTransfer.application_id) {
           existingTransfer.application_id = opts.applicationId;
         }
@@ -1194,6 +1208,8 @@ export class ApplicationsResolverService {
 
     const createdTransfer = transferRepo.create({
       transaction_id: transactionId,
+      terminal_id: terminalId,
+      merchant_id: merchantId,
       amount: parsedAmount,
       currency,
       payment_provider_id: providerId,

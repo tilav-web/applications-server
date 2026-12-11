@@ -316,11 +316,14 @@ export class TransfersService {
       const digits = search.replace(/\D/g, '');
       if (digits.length >= 3) {
         qb.andWhere(
-          '(transfer.transaction_id ILIKE :q OR sender_card.card_number ILIKE :dQ OR receiver_card.card_number ILIKE :dQ)',
+          '(transfer.transaction_id ILIKE :q OR transfer.terminal_id ILIKE :q OR transfer.merchant_id ILIKE :q OR sender_card.card_number ILIKE :dQ OR receiver_card.card_number ILIKE :dQ)',
           { q, dQ: `%${escapeLikePattern(digits)}%` },
         );
       } else {
-        qb.andWhere('transfer.transaction_id ILIKE :q', { q });
+        qb.andWhere(
+          '(transfer.transaction_id ILIKE :q OR transfer.terminal_id ILIKE :q OR transfer.merchant_id ILIKE :q)',
+          { q },
+        );
       }
     }
 

@@ -30,6 +30,8 @@ import { PaymentProvider } from './payment_providers/payment_provider.entity';
 @Index('IDX_transfers_receiver_identifier_id', ['receiver_identifier_id'])
 @Index('IDX_transfers_is_transit', ['is_transit'])
 @Index('IDX_transfers_parent_transfer_id', ['parent_transfer_id'])
+@Index('IDX_transfers_terminal_id', ['terminal_id'])
+@Index('IDX_transfers_merchant_id', ['merchant_id'])
 export class Transfer extends BaseEntity {
   @Column({
     name: 'transaction_id',
@@ -39,6 +41,22 @@ export class Transfer extends BaseEntity {
     nullable: true,
   })
   transaction_id: string | null;
+
+  @Column({
+    name: 'terminal_id',
+    type: 'varchar',
+    length: 64,
+    nullable: true,
+  })
+  terminal_id: string | null;
+
+  @Column({
+    name: 'merchant_id',
+    type: 'varchar',
+    length: 64,
+    nullable: true,
+  })
+  merchant_id: string | null;
 
   @Column({
     name: 'amount',
