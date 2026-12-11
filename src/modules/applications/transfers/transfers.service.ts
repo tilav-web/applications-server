@@ -21,6 +21,7 @@ import {
   getAllowedDistrictIds,
 } from '../../../common/utils/district-scope.util';
 import { escapeLikePattern, isPgUniqueViolation } from '../../../common/utils/normalization.util';
+import { normalizeTerminalMerchantCode } from '../../../common/utils/terminal-merchant-code.util';
 import { DigitalIdentifierEntity } from '../../intelligence/entities/digital-identifier.entity';
 import { IntelligenceSyncService } from '../../intelligence/intelligence-sync.service';
 import {
@@ -33,6 +34,8 @@ import { TransferCustomField } from './custom-fields/transfer-custom-field.entit
 import type { CreateTransferDto } from './dto/create-transfer.dto';
 import type { UpdateTransferDto } from './dto/update-transfer.dto';
 import { TransfersExcelService } from './export/transfers-excel.service';
+import { Merchant } from './merchants/merchant.entity';
+import { PaymentTerminal } from './terminals/payment-terminal.entity';
 import { Transfer } from './transfer.entity';
 
 @Injectable()
@@ -269,6 +272,8 @@ export class TransfersService {
       .createQueryBuilder('transfer')
       .leftJoin('transfer.sender_card', 'sender_card')
       .leftJoin('transfer.receiver_card', 'receiver_card')
+      .leftJoin('transfer.payment_terminal', 'payment_terminal')
+      .leftJoin('transfer.merchant', 'merchant')
       .orderBy('transfer.created_at', 'DESC');
 
     if (filters?.applicationId?.trim()) {
@@ -313,16 +318,19 @@ export class TransfersService {
     }
     if (search?.trim()) {
       const q = `%${escapeLikePattern(search.trim())}%`;
+      // Terminal/merchant kodlari bazada normallashtirilgan holda saqlanadi
+      const normalizedCode = normalizeTerminalMerchantCode(search) || search.trim();
+      const codeQ = `%${escapeLikePattern(normalizedCode)}%`;
       const digits = search.replace(/\D/g, '');
       if (digits.length >= 3) {
         qb.andWhere(
-          '(transfer.transaction_id ILIKE :q OR transfer.terminal_id ILIKE :q OR transfer.merchant_id ILIKE :q OR sender_card.card_number ILIKE :dQ OR receiver_card.card_number ILIKE :dQ)',
-          { q, dQ: `%${escapeLikePattern(digits)}%` },
+          '(transfer.transaction_id ILIKE :q OR payment_terminal.code ILIKE :codeQ OR merchant.code ILIKE :codeQ OR sender_card.card_number ILIKE :dQ OR receiver_card.card_number ILIKE :dQ)',
+          { q, codeQ, dQ: `%${escapeLikePattern(digits)}%` },
         );
       } else {
         qb.andWhere(
-          '(transfer.transaction_id ILIKE :q OR transfer.terminal_id ILIKE :q OR transfer.merchant_id ILIKE :q)',
-          { q },
+          '(transfer.transaction_id ILIKE :q OR payment_terminal.code ILIKE :codeQ OR merchant.code ILIKE :codeQ)',
+          { q, codeQ },
         );
       }
     }
@@ -365,6 +373,52 @@ export class TransfersService {
       )`,
       { allowedDistrictIds },
     );
+  }
+
+  /**
+   * Hodim terminal/merchant kodini kiritayotganda "bazada mavjud" belgisini ko'rsatish uchun
+   * (AGENTS.md 1B). Kod master jadvalda bo'lsa, unga bog'langan o'tkazmalar sonini qaytaradi.
+   */
+  async lookupTerminalOrMerchant(
+    kind: 'terminal' | 'merchant',
+    rawCode: string,
+    excludeApplicationId?: string,
+  ): Promise<{
+    found: boolean;
+    code: string | null;
+    transfersCount: number;
+    applicationsCount: number;
+  }> {
+    const code = normalizeTerminalMerchantCode(rawCode);
+    if (!code || code.length < 3) {
+      return { found: false, code, transfersCount: 0, applicationsCount: 0 };
+    }
+    const manager = this.transferRepo.manager;
+    const entity =
+      kind === 'terminal'
+        ? await manager.getRepository(PaymentTerminal).findOne({ where: { code } })
+        : await manager.getRepository(Merchant).findOne({ where: { code } });
+    if (!entity) return { found: false, code, transfersCount: 0, applicationsCount: 0 };
+
+    const fk = kind === 'terminal' ? 'payment_terminal_id' : 'merchant_id';
+    const qb = this.transferRepo
+      .createQueryBuilder('transfer')
+      .select('COUNT(transfer.id)', 'transfers')
+      .addSelect('COUNT(DISTINCT transfer.application_id)', 'apps')
+      .where(`transfer.${fk} = :id`, { id: entity.id });
+    if (excludeApplicationId) {
+      qb.andWhere('(transfer.application_id IS NULL OR transfer.application_id <> :excludeId)', {
+        excludeId: excludeApplicationId,
+      });
+    }
+    const raw = await qb.getRawOne<{ transfers?: string; apps?: string }>();
+    const transfersCount = Number(raw?.transfers ?? 0);
+    return {
+      found: transfersCount > 0,
+      code,
+      transfersCount,
+      applicationsCount: Number(raw?.apps ?? 0),
+    };
   }
 
   async findAll(

@@ -247,9 +247,11 @@ describe('TransfersService', () => {
       expect(qb.andWhere).toHaveBeenCalledWith('transfer.transaction_id ILIKE :txId', {
         txId: '%ID\\_1\\%%',
       });
-      expect(qb.andWhere).toHaveBeenCalledWith('transfer.transaction_id ILIKE :q', {
-        q: '%TX\\_99\\%%',
-      });
+      // Erkin qidiruv: tranzaksiya ID + normallashtirilgan terminal/merchant kodi (master jadvallar)
+      expect(qb.andWhere).toHaveBeenCalledWith(
+        '(transfer.transaction_id ILIKE :q OR payment_terminal.code ILIKE :codeQ OR merchant.code ILIKE :codeQ)',
+        { q: '%TX\\_99\\%%', codeQ: '%TX\\_99%' },
+      );
       expect(res.items.map((t) => t.id)).toEqual(['t2', 't1']);
       expect(res.meta.page).toBe(1);
       expect(res.meta.limit).toBe(1);

@@ -98,6 +98,8 @@ export interface CriminalCaseImportResult {
   detectedCreatedCount?: number;
   detectedUpdatedCount?: number;
   createdDetectedIds?: string[];
+  /** Bir xil stat ID boshqa jadvalda (jinoyat ishi ↔ aniqlangan jinoyat) mavjudligi sababli o'tkazilgan qatorlar */
+  crossTableConflictCount?: number;
   caseNumberChangedCount: number;
   skippedCount: number;
   errorCount: number;
@@ -401,6 +403,7 @@ export class CriminalCasesImportService {
       detectedCreatedCount: 0,
       detectedUpdatedCount: 0,
       createdDetectedIds: [],
+      crossTableConflictCount: 0,
       caseNumberChangedCount: 0,
       skippedCount: 0,
       errorCount: 0,
@@ -659,14 +662,55 @@ export class CriminalCasesImportService {
 
         // Agar foydalanuvchi ushbu moddani "Aniqlangan jinoyatlar"ga o'tkazishni belgilagan bo'lsa
         const rowArticleKey = normalizeArticleFilterKey(crimeArticleRaw);
-        if (detectedArticleSet.has(rowArticleKey) && this.detectedCrimeRepo) {
+        const routeToDetected = detectedArticleSet.has(rowArticleKey) && !!this.detectedCrimeRepo;
+
+        // Bitta stat yozuvi ikkala jadvalda (jinoyat ishi va aniqlangan jinoyat) turmasligi shart.
+        // Ko'chirish (eski yozuvni o'chirish) bog'langan arizalar/o'tkazmalar sababli xavfli, shuning
+        // uchun qator o'tkazib yuboriladi va hodimga aniq sabab ko'rsatiladi.
+        if (routeToDetected && existing) {
+          this.pushCrossTableConflict(
+            result,
+            r,
+            externalStatId,
+            `Bu yozuv avval «Jinoyat ishlari»ga import qilingan (J.I.: ${existing.case_number || '—'}). Ikki jadvalda dublikat bo‘lmasligi uchun o‘tkazib yuborildi.`,
+          );
+          continue;
+        }
+        if (!routeToDetected && !existing && externalStatId && this.detectedCrimeRepo) {
+          const detectedTwin = await this.detectedCrimeRepo.findOne({
+            where: { external_stat_id: externalStatId, is_deleted: false },
+            select: { id: true, case_number: true },
+          });
+          if (detectedTwin) {
+            this.pushCrossTableConflict(
+              result,
+              r,
+              externalStatId,
+              `Bu yozuv avval «Aniqlangan jinoyatlar»ga import qilingan (J.I.: ${detectedTwin.case_number || '—'}). Ikki jadvalda dublikat bo‘lmasligi uchun o‘tkazib yuborildi.`,
+            );
+            continue;
+          }
+        }
+
+        if (routeToDetected && this.detectedCrimeRepo) {
+          // Mavjud yozuvni jinoyat ishlari bilan bir xil qoida bo'yicha qidirish: stat ID berilgan
+          // bo'lsa, J.I. raqami orqali faqat stat ID siz (qo'lda kiritilgan) yozuvga bog'lanadi —
+          // bitta J.I. raqami ostidagi boshqa epizodni ustidan yozib yubormaslik uchun.
           let existingDetected: DetectedCrime | null = null;
           if (externalStatId) {
             existingDetected = await this.detectedCrimeRepo.findOne({
               where: { external_stat_id: externalStatId, is_deleted: false },
             });
-          }
-          if (!existingDetected && caseNumber) {
+            if (!existingDetected && caseNumber) {
+              existingDetected = await this.detectedCrimeRepo.findOne({
+                where: {
+                  case_number: ILike(escapeLikePattern(caseNumber)),
+                  external_stat_id: IsNull(),
+                  is_deleted: false,
+                },
+              });
+            }
+          } else if (caseNumber) {
             existingDetected = await this.detectedCrimeRepo.findOne({
               where: { case_number: ILike(escapeLikePattern(caseNumber)), is_deleted: false },
             });
@@ -686,7 +730,8 @@ export class CriminalCasesImportService {
             case_number: caseNumber || existingDetected?.case_number || null,
             title: detectedTitle,
             description: fabulaRaw || existingDetected?.description || null,
-            detected_at: initiatedAt || registeredAt || committedAt || existingDetected?.detected_at || now,
+            detected_at:
+              initiatedAt || registeredAt || committedAt || existingDetected?.detected_at || now,
             committed_at: committedAt,
             committed_time_note: getStr('committed_time_note'),
             registered_at: registeredAt,
@@ -835,20 +880,21 @@ export class CriminalCasesImportService {
           external_stat_id: externalStatId,
           message,
         });
-      }
-
-      processedCount++;
-      if (onProgress && (processedCount % 10 === 0 || processedCount === expectedTotalRows)) {
-        onProgress({
-          phaseLabel: `Bazaga yozilmoqda: ${processedCount} / ${expectedTotalRows} qator`,
-          totalRows: expectedTotalRows,
-          processedRows: processedCount,
-          createdCount: result.createdCount,
-          updatedCount: result.updatedCount,
-          skippedCount: result.skippedCount,
-          errorCount: result.errorCount,
-          caseNumberChangedCount: result.caseNumberChangedCount,
-        });
+      } finally {
+        // `continue` (o'tkazib yuborilgan / aniqlanganga yo'naltirilgan qator) ham progressda hisoblanadi
+        processedCount++;
+        if (onProgress && (processedCount % 10 === 0 || processedCount === expectedTotalRows)) {
+          onProgress({
+            phaseLabel: `Bazaga yozilmoqda: ${processedCount} / ${expectedTotalRows} qator`,
+            totalRows: expectedTotalRows,
+            processedRows: processedCount,
+            createdCount: result.createdCount,
+            updatedCount: result.updatedCount,
+            skippedCount: result.skippedCount,
+            errorCount: result.errorCount,
+            caseNumberChangedCount: result.caseNumberChangedCount,
+          });
+        }
       }
     }
 
@@ -868,6 +914,19 @@ export class CriminalCasesImportService {
     }
 
     return result;
+  }
+
+  private pushCrossTableConflict(
+    result: CriminalCaseImportResult,
+    rowNumber: number,
+    externalStatId: string | null,
+    message: string,
+  ): void {
+    result.skippedCount++;
+    result.crossTableConflictCount = (result.crossTableConflictCount ?? 0) + 1;
+    if (result.errors.length < 100) {
+      result.errors.push({ rowNumber, external_stat_id: externalStatId || null, message });
+    }
   }
 
   private detectHeaderRow(sheet: ExcelJS.Worksheet): {

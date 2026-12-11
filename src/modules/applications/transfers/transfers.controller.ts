@@ -110,6 +110,19 @@ export class TransfersController {
     );
   }
 
+  @Get('codes/lookup')
+  lookupTerminalOrMerchant(
+    @Query('kind') kind?: string,
+    @Query('code') code?: string,
+    @Query('exclude_application_id') excludeApplicationId?: string,
+  ) {
+    return this.transfersService.lookupTerminalOrMerchant(
+      kind === 'merchant' ? 'merchant' : 'terminal',
+      code || '',
+      excludeApplicationId?.trim() || undefined,
+    );
+  }
+
   @Get(':id')
   findOne(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() currentUser?: JwtAccessPayload) {
     return this.transfersService.findOne(id, currentUser);

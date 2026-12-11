@@ -1,4 +1,5 @@
 import {
+  AfterLoad,
   BeforeInsert,
   BeforeUpdate,
   Column,
@@ -13,13 +14,15 @@ import { BaseEntity } from '../../../common/database/base.entity';
 import { nullableNumericTransformer } from '../../../common/database/numeric.transformer';
 import { TransferDestinationType } from '../../../common/enums/transfer-destination-type.enum';
 import { TransferStatus } from '../../../common/enums/transfer-status.enum';
-import { DigitalIdentifierEntity } from '../../intelligence/entities/digital-identifier.entity';
-import type { Application } from '../application.entity';
 import type { CriminalCase } from '../../criminal-cases/entities/criminal-case.entity';
 import type { DetectedCrime } from '../../detected-crimes/entities/detected-crime.entity';
+import { DigitalIdentifierEntity } from '../../intelligence/entities/digital-identifier.entity';
+import type { Application } from '../application.entity';
 import { Card } from './cards/card.entity';
 import { TransferCustomField } from './custom-fields/transfer-custom-field.entity';
+import { Merchant } from './merchants/merchant.entity';
 import { PaymentProvider } from './payment_providers/payment_provider.entity';
+import { PaymentTerminal } from './terminals/payment-terminal.entity';
 
 @Entity('transfers')
 @Index('IDX_transfers_application_id', ['application_id'])
@@ -32,7 +35,7 @@ import { PaymentProvider } from './payment_providers/payment_provider.entity';
 @Index('IDX_transfers_receiver_identifier_id', ['receiver_identifier_id'])
 @Index('IDX_transfers_is_transit', ['is_transit'])
 @Index('IDX_transfers_parent_transfer_id', ['parent_transfer_id'])
-@Index('IDX_transfers_terminal_id', ['terminal_id'])
+@Index('IDX_transfers_payment_terminal_id', ['payment_terminal_id'])
 @Index('IDX_transfers_merchant_id', ['merchant_id'])
 @Index('IDX_transfers_criminal_case_id', ['criminal_case_id'])
 @Index('IDX_transfers_detected_crime_id', ['detected_crime_id'])
@@ -46,21 +49,38 @@ export class Transfer extends BaseEntity {
   })
   transaction_id: string | null;
 
-  @Column({
-    name: 'terminal_id',
-    type: 'varchar',
-    length: 64,
-    nullable: true,
-  })
-  terminal_id: string | null;
+  @Column({ name: 'payment_terminal_id', type: 'uuid', nullable: true })
+  payment_terminal_id: string | null;
 
-  @Column({
-    name: 'merchant_id',
-    type: 'varchar',
-    length: 64,
+  /** Kichik master jadval: detail javoblarida `terminal_code` ni berish uchun eager yuklanadi */
+  @ManyToOne(() => PaymentTerminal, (t) => t.transfers, {
     nullable: true,
+    onDelete: 'SET NULL',
+    eager: true,
   })
+  @JoinColumn({ name: 'payment_terminal_id' })
+  payment_terminal: PaymentTerminal | null;
+
+  @Column({ name: 'merchant_id', type: 'uuid', nullable: true })
   merchant_id: string | null;
+
+  @ManyToOne(() => Merchant, (m) => m.transfers, {
+    nullable: true,
+    onDelete: 'SET NULL',
+    eager: true,
+  })
+  @JoinColumn({ name: 'merchant_id' })
+  merchant: Merchant | null;
+
+  /** API javobi uchun qulay maydonlar (bazada saqlanmaydi, master jadvaldan olinadi) */
+  terminal_code?: string | null;
+  merchant_code?: string | null;
+
+  @AfterLoad()
+  exposeTerminalMerchantCodes() {
+    this.terminal_code = this.payment_terminal?.code ?? null;
+    this.merchant_code = this.merchant?.code ?? null;
+  }
 
   @Column({
     name: 'amount',

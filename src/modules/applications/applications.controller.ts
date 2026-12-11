@@ -207,6 +207,28 @@ export class ApplicationsController {
     );
   }
 
+  /**
+   * Faqat xarita uchun yengil javob (tuman/mahalla kesimi). To'liq `statistics` bilan bir xil
+   * server keshidan foydalanadi, lekin timeline, providerlar, oxirgi arizalar kabi og'ir
+   * bo'limlarni qaytarmaydi.
+   */
+  @Get('map-stats')
+  getMapStats(
+    @Query('period') period?: string,
+    @Query('startDate') startDate?: string,
+    @Query('endDate') endDate?: string,
+    @Query('crime_method_id') crimeMethodId?: string,
+    @CurrentUser() currentUser?: JwtAccessPayload,
+  ) {
+    return this.applicationsService.getMapStats(
+      period,
+      startDate,
+      endDate,
+      currentUser,
+      parseOptionalTrimmed(crimeMethodId),
+    );
+  }
+
   private buildDistrictReportFilters(query: {
     min_amount?: string;
     max_amount?: string;

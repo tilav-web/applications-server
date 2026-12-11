@@ -60,11 +60,11 @@ export class CreateTransferDto {
 
   @IsOptional()
   @IsString()
-  terminal_id?: string;
+  terminal_code?: string;
 
   @IsOptional()
   @IsString()
-  merchant_id?: string;
+  merchant_code?: string;
 
   @IsOptional()
   @Type(() => Number)

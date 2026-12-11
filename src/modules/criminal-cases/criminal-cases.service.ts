@@ -7,7 +7,7 @@ import {
   Optional,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { In, IsNull, Repository, type SelectQueryBuilder } from 'typeorm';
+import { type EntityManager, In, IsNull, Repository, type SelectQueryBuilder } from 'typeorm';
 
 import { Role } from '../../common/enums/role.enum';
 import type { JwtAccessPayload } from '../../common/types/jwt-payload.interface';
@@ -28,8 +28,8 @@ import {
 } from '../../common/utils/report-filter.util';
 import { cyrillicToLatinNormalized } from '../../common/utils/uzbek-latin.util';
 import { Application, type SuspectTreeNode } from '../applications/application.entity';
-import { ApplicationsResolverService } from '../applications/applications-resolver.service';
 import { ApplicationStatusHistory } from '../applications/application-status-history.entity';
+import { ApplicationsResolverService } from '../applications/applications-resolver.service';
 import { Crime } from '../applications/crimes/crime.entity';
 import { District } from '../applications/districts/district.entity';
 import { Neighborhood } from '../applications/neighborhoods/neighborhood.entity';
@@ -700,9 +700,7 @@ export class CriminalCasesService {
       is_solved: Boolean(dto.is_solved),
       solved_raw: dto.solved_raw?.trim() || (dto.is_solved ? 'Ҳа' : 'Йўқ'),
       officer_notes: dto.officer_notes?.trim() || null,
-      suspect_tree: Array.isArray(dto.suspect_tree)
-        ? (dto.suspect_tree as unknown as SuspectTreeNode[])
-        : [],
+      suspect_tree: Array.isArray(dto.suspect_tree) ? dto.suspect_tree : [],
       created_by_id: actor?.id || null,
       updated_by_id: actor?.id || null,
       fabula_search_latin: buildCriminalCaseSearchLatin({
@@ -720,22 +718,13 @@ export class CriminalCasesService {
       }),
     });
 
-    const saved = await this.criminalCaseRepo.save(entity);
-    if (
-      this.resolverService &&
-      (dto.transfers !== undefined || dto.damages !== undefined)
-    ) {
-      await this.criminalCaseRepo.manager.transaction(async (manager) => {
-        await this.resolverService!.syncEntityTransfersAndDamages(
-          manager,
-          { criminalCaseId: saved.id },
-          {
-            transfers: Array.isArray(dto.transfers) ? dto.transfers : undefined,
-            damages: Array.isArray(dto.damages) ? dto.damages : undefined,
-          },
-        );
-      });
-    }
+    // Jinoyat ishi va uning o'tkazma/zararlari bitta tranzaksiyada: sinxronlash xato bersa,
+    // ish ham saqlanmaydi (yarim saqlangan holat qolmaydi).
+    const saved = await this.criminalCaseRepo.manager.transaction(async (manager) => {
+      const savedCase = await manager.getRepository(CriminalCase).save(entity);
+      await this.syncEvidenceInTransaction(manager, savedCase.id, dto);
+      return savedCase;
+    });
     return this.findOne(saved.id, currentUser);
   }
 
@@ -894,35 +883,39 @@ export class CriminalCasesService {
     delete rawExisting.transfers;
     delete rawExisting.damages;
 
-    await this.criminalCaseRepo.save(existing);
+    await this.criminalCaseRepo.manager.transaction(async (manager) => {
+      await manager.getRepository(CriminalCase).save(existing);
+      await this.syncEvidenceInTransaction(manager, id, dto);
 
-    if (
-      this.resolverService &&
-      (dto.transfers !== undefined || dto.damages !== undefined)
-    ) {
-      await this.criminalCaseRepo.manager.transaction(async (manager) => {
-        await this.resolverService!.syncEntityTransfersAndDamages(
-          manager,
-          { criminalCaseId: id },
-          {
-            transfers: Array.isArray(dto.transfers) ? dto.transfers : undefined,
-            damages: Array.isArray(dto.damages) ? dto.damages : undefined,
-          },
-        );
-      });
-    }
-
-    if (oldCaseNumber && newCaseNumber) {
-      await this.applicationRepo
-        .createQueryBuilder()
-        .update(Application)
-        .set({ decision_number: newCaseNumber })
-        .where('criminal_case_id = :ccId', { ccId: id })
-        .andWhere('decision_number = :oldNum', { oldNum: oldCaseNumber })
-        .execute();
-    }
+      if (oldCaseNumber && newCaseNumber) {
+        await manager
+          .createQueryBuilder()
+          .update(Application)
+          .set({ decision_number: newCaseNumber })
+          .where('criminal_case_id = :ccId', { ccId: id })
+          .andWhere('decision_number = :oldNum', { oldNum: oldCaseNumber })
+          .execute();
+      }
+    });
 
     return this.findOne(id, currentUser);
+  }
+
+  private async syncEvidenceInTransaction(
+    manager: EntityManager,
+    criminalCaseId: string,
+    dto: Pick<CreateCriminalCaseDto, 'transfers' | 'damages'>,
+  ): Promise<void> {
+    if (!this.resolverService) return;
+    if (dto.transfers === undefined && dto.damages === undefined) return;
+    await this.resolverService.syncEntityTransfersAndDamages(
+      manager,
+      { criminalCaseId },
+      {
+        transfers: Array.isArray(dto.transfers) ? dto.transfers : undefined,
+        damages: Array.isArray(dto.damages) ? dto.damages : undefined,
+      },
+    );
   }
 
   async remove(id: string, currentUser?: JwtAccessPayload): Promise<{ success: boolean }> {

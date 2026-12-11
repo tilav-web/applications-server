@@ -39,8 +39,8 @@ import {
 } from '../../common/utils/normalization.util';
 import { parseUuidFilterList } from '../../common/utils/report-filter.util';
 import { cyrillicToLatinNormalized } from '../../common/utils/uzbek-latin.util';
-import { ApplicationsResolverService } from '../applications/applications-resolver.service';
 import type { SuspectTreeNode } from '../applications/application.entity';
+import { ApplicationsResolverService } from '../applications/applications-resolver.service';
 import { Citizen } from '../applications/citizens/citizen.entity';
 import { District } from '../applications/districts/district.entity';
 import {
@@ -586,10 +586,7 @@ export class DetectedCrimesService {
           await this.syncEvidences(saved.id, dto.evidences, manager);
         }
 
-        if (
-          this.resolverService &&
-          (dto.transfers !== undefined || dto.damages !== undefined)
-        ) {
+        if (this.resolverService && (dto.transfers !== undefined || dto.damages !== undefined)) {
           await this.resolverService.syncEntityTransfersAndDamages(
             manager,
             { detectedCrimeId: saved.id },
@@ -730,7 +727,10 @@ export class DetectedCrimesService {
         .skip(skip)
         .take(limit);
     } else {
-      qb.orderBy('dc.detected_at', 'DESC').addOrderBy('dc.created_at', 'DESC').skip(skip).take(limit);
+      qb.orderBy('dc.detected_at', 'DESC')
+        .addOrderBy('dc.created_at', 'DESC')
+        .skip(skip)
+        .take(limit);
     }
 
     const [items, total] = await qb.getManyAndCount();
@@ -967,6 +967,13 @@ export class DetectedCrimesService {
     if (fields.detected_by_id !== undefined) {
       item.detected_by_id = fields.detected_by_id || null;
     }
+
+    // findOne() transfers/damages relationlarini ham yuklaydi. Ular save() orqali emas, faqat
+    // syncEntityTransfersAndDamages orqali boshqariladi — aks holda TypeORM OneToMany relationni
+    // qayta yozishga (FK ni nullify qilishga) urinishi mumkin.
+    const rawItem = item as unknown as Record<string, unknown>;
+    delete rawItem.transfers;
+    delete rawItem.damages;
 
     try {
       await this.repo.manager.transaction(async (manager) => {

@@ -910,7 +910,10 @@ export class ApplicationsService {
     const sortExpr = sortExprMap[normalizedSortBy] ?? null;
 
     if (!sortExpr) {
-      qb.orderBy('app.created_at', normalizedSortBy === 'created_at' ? normalizedSortOrder : 'DESC');
+      qb.orderBy(
+        'app.created_at',
+        normalizedSortBy === 'created_at' ? normalizedSortOrder : 'DESC',
+      );
     }
     return { qb, allowedDistrictIds, sortExpr, sortDir: normalizedSortOrder };
   }
@@ -2319,6 +2322,27 @@ export class ApplicationsService {
       currentUser,
       crimeMethodId,
     );
+  }
+
+  async getMapStats(
+    period = 'month',
+    startDate?: string,
+    endDate?: string,
+    currentUser?: JwtAccessPayload,
+    crimeMethodId?: string,
+  ) {
+    const stats = await this.statisticsService.getStatistics(
+      period,
+      startDate,
+      endDate,
+      currentUser,
+      crimeMethodId,
+    );
+    return {
+      byDistrict: stats.byDistrict,
+      byNeighborhood: stats.byNeighborhood,
+      scopedDistrictNames: stats.scopedDistrictNames,
+    };
   }
 
   async getNeighborhoodApplications(

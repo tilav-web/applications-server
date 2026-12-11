@@ -12,6 +12,92 @@ import {
 import { CriminalCasesImportService } from './criminal-cases-import.service';
 import type { CriminalCase } from './entities/criminal-case.entity';
 
+const makeWorkbookBuffer = async (caseNum: string, cardStatus: string, externalId = 5877663) => {
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet('Sheet');
+  ws.addRow(['Ҳисобга олинган жиноятлар рўйхати']);
+  ws.addRow([]);
+  ws.addRow([]);
+  ws.addRow([]);
+  ws.addRow([
+    'id',
+    'Ҳисоб',
+    'ЖИ рақами',
+    'ЖК 25 м.',
+    'ЖК моддаси',
+    'қисми',
+    'банди',
+    'Содир этилган вақти',
+    'Қўзғатиш ёки рад этиш (б/в)',
+    'Қўзғатилган вақти',
+    'Рўйхатга олинган сана',
+    'Вилоят',
+    'туман',
+    'махалла',
+    'Карточка статуси',
+    'Тергов натижаси',
+    'Тавсифи',
+    'Таснифи',
+    'Орган',
+    'Кимнинг иш юритувида ФИШ',
+    'Жиноят матни',
+    'Сектор',
+    'Маҳалла ҳудудида',
+    'Жамоат жойи',
+    'Махсус',
+    'Миллий гвардия ҳудуд тури',
+    'Миллий гвардия ҳудуд номи',
+    'Махсус объект ёки ЖИЭМ ҳудудида',
+    'ИИБ ',
+    'Кибер ',
+    'Бозор ҳудуди ',
+    'Кибер жиноят тумани',
+    'ИИО',
+    'Қўзғатишни рад қилган орган',
+    'Cодир этилган соати',
+    'Жиноят фош этилганми',
+  ]);
+  ws.addRow([
+    externalId,
+    'Асосий',
+    caseNum,
+    null,
+    '168-модда',
+    '3-қисми',
+    'г',
+    '16.05.2026',
+    'Жиноят иши қўзғатилган',
+    '12.06.2026',
+    '12.06.2026 22:00:30',
+    'Қашқадарё вилояти',
+    'Косон тумани',
+    'Казокли МФЙ',
+    cardStatus,
+    null,
+    'Оғир',
+    'Ахборот технологияларидан фойдаланиб содир этилган',
+    'Косон тумани ИИБ Тергов бўлинмаси',
+    'Суриштирувчи TILOVMURODOVA DINORA NUSRAT QIZI',
+    'Фуқаро Тилововнинг 8600 0417 2046 8516 картасидан пул ечилган',
+    2,
+    'Ҳа',
+    null,
+    null,
+    null,
+    null,
+    null,
+    'Ҳа',
+    'Ҳа',
+    null,
+    'Қарши шаҳри',
+    'Ҳа',
+    null,
+    'Тунда',
+    'Йўқ',
+  ]);
+  return Buffer.from(await wb.xlsx.writeBuffer());
+};
+
 describe('CriminalCasesImportService & Utils', () => {
   it('extracts unique 16-digit card numbers from fabula text without duplicates', () => {
     const fabula =
@@ -174,6 +260,35 @@ describe('CriminalCasesImportService & Utils', () => {
       ),
     };
 
+    const storedDetected: Array<{
+      id: string;
+      external_stat_id: string | null;
+      case_number: string | null;
+      is_deleted: boolean;
+    }> = [];
+    const detectedCrimeRepo = {
+      findOne: jest.fn(({ where }: { where: Record<string, unknown> }) => {
+        const ext = where.external_stat_id;
+        if (typeof ext === 'string') {
+          return Promise.resolve(
+            storedDetected.find((d) => d.external_stat_id === ext && !d.is_deleted) || null,
+          );
+        }
+        return Promise.resolve(null);
+      }),
+      create: jest.fn((data: Record<string, unknown>) => ({
+        id: `dc-${seq++}`,
+        is_deleted: false,
+        ...data,
+      })),
+      save: jest.fn((entity: (typeof storedDetected)[number]) => {
+        const idx = storedDetected.findIndex((d) => d.id === entity.id);
+        if (idx >= 0) storedDetected[idx] = { ...entity };
+        else storedDetected.push({ ...entity });
+        return Promise.resolve(entity);
+      }),
+    };
+
     const service = new CriminalCasesImportService(
       criminalCaseRepo as never,
       applicationRepo as never,
@@ -183,99 +298,22 @@ describe('CriminalCasesImportService & Utils', () => {
       userRepo as never,
       organsService as never,
       investigatorsService as never,
+      undefined,
+      detectedCrimeRepo as never,
     );
 
-    return { service, storedCases, storedDistricts, storedCrimes, syncedUpdates };
+    return {
+      service,
+      storedCases,
+      storedDetected,
+      storedDistricts,
+      storedCrimes,
+      syncedUpdates,
+    };
   }
 
   it('upserts by external_stat_id, archives temporary ID -> official case_number, preserves verbatim fabula, and syncs linked applications', async () => {
     const { service, storedCases, syncedUpdates } = createHarness();
-
-    const makeWorkbookBuffer = async (caseNum: string, cardStatus: string) => {
-      const wb = new ExcelJS.Workbook();
-      const ws = wb.addWorksheet('Sheet');
-      ws.addRow(['Ҳисобга олинган жиноятлар рўйхати']);
-      ws.addRow([]);
-      ws.addRow([]);
-      ws.addRow([]);
-      ws.addRow([
-        'id',
-        'Ҳисоб',
-        'ЖИ рақами',
-        'ЖК 25 м.',
-        'ЖК моддаси',
-        'қисми',
-        'банди',
-        'Содир этилган вақти',
-        'Қўзғатиш ёки рад этиш (б/в)',
-        'Қўзғатилган вақти',
-        'Рўйхатга олинган сана',
-        'Вилоят',
-        'туман',
-        'махалла',
-        'Карточка статуси',
-        'Тергов натижаси',
-        'Тавсифи',
-        'Таснифи',
-        'Орган',
-        'Кимнинг иш юритувида ФИШ',
-        'Жиноят матни',
-        'Сектор',
-        'Маҳалла ҳудудида',
-        'Жамоат жойи',
-        'Махсус',
-        'Миллий гвардия ҳудуд тури',
-        'Миллий гвардия ҳудуд номи',
-        'Махсус объект ёки ЖИЭМ ҳудудида',
-        'ИИБ ',
-        'Кибер ',
-        'Бозор ҳудуди ',
-        'Кибер жиноят тумани',
-        'ИИО',
-        'Қўзғатишни рад қилган орган',
-        'Cодир этилган соати',
-        'Жиноят фош этилганми',
-      ]);
-      ws.addRow([
-        5877663,
-        'Асосий',
-        caseNum,
-        null,
-        '168-модда',
-        '3-қисми',
-        'г',
-        '16.05.2026',
-        'Жиноят иши қўзғатилган',
-        '12.06.2026',
-        '12.06.2026 22:00:30',
-        'Қашқадарё вилояти',
-        'Косон тумани',
-        'Казокли МФЙ',
-        cardStatus,
-        null,
-        'Оғир',
-        'Ахборот технологияларидан фойдаланиб содир этилган',
-        'Косон тумани ИИБ Тергов бўлинмаси',
-        'Суриштирувчи TILOVMURODOVA DINORA NUSRAT QIZI',
-        'Фуқаро Тилововнинг 8600 0417 2046 8516 картасидан пул ечилган',
-        2,
-        'Ҳа',
-        null,
-        null,
-        null,
-        null,
-        null,
-        'Ҳа',
-        'Ҳа',
-        null,
-        'Қарши шаҳри',
-        'Ҳа',
-        null,
-        'Тунда',
-        'Йўқ',
-      ]);
-      return Buffer.from(await wb.xlsx.writeBuffer());
-    };
 
     // 1-import: vaqtinchalik ID998649 bilan
     const buf1 = await makeWorkbookBuffer('ID998649', 'Янги');
@@ -362,5 +400,65 @@ describe('CriminalCasesImportService & Utils', () => {
     expect(res.updatedCount).toBe(0);
     expect(storedCases).toHaveLength(2);
     expect(storedCases.map((c) => c.external_stat_id)).toEqual(['5877663', '5877664']);
+  });
+
+  describe('article routing to detected crimes (no cross-table duplicates)', () => {
+    const ARTICLE_KEY = '168-modda';
+
+    it('routes selected article rows to detected crimes and counts them in progress', async () => {
+      const { service, storedCases, storedDetected } = createHarness();
+      const progress: number[] = [];
+      const res = await service.importExcel(
+        await makeWorkbookBuffer('ID1', 'Янги', 111),
+        { sub: 'auth-1' } as never,
+        (p) => progress.push(p.processedRows),
+        { detectedArticles: [ARTICLE_KEY] },
+      );
+      expect(res.detectedCreatedCount).toBe(1);
+      expect(res.createdDetectedIds).toHaveLength(1);
+      expect(storedDetected).toHaveLength(1);
+      expect(storedCases).toHaveLength(0);
+      // `continue` bilan o'tilgan qator ham progressda hisoblanadi
+      expect(progress).toContain(1);
+    });
+
+    it('skips routing when the same stat ID already exists as a criminal case', async () => {
+      const { service, storedCases, storedDetected } = createHarness();
+      await service.importExcel(await makeWorkbookBuffer('ID1', 'Янги', 222), {
+        sub: 'auth-1',
+      } as never);
+      expect(storedCases).toHaveLength(1);
+
+      const res = await service.importExcel(
+        await makeWorkbookBuffer('ID1', 'Янги', 222),
+        { sub: 'auth-1' } as never,
+        undefined,
+        { detectedArticles: [ARTICLE_KEY] },
+      );
+      expect(storedDetected).toHaveLength(0);
+      expect(storedCases).toHaveLength(1);
+      expect(res.crossTableConflictCount).toBe(1);
+      expect(res.skippedCount).toBe(1);
+      expect(res.errors[0].message).toContain('Jinoyat ishlari');
+    });
+
+    it('does not create a criminal case for a stat ID already routed to detected crimes', async () => {
+      const { service, storedCases, storedDetected } = createHarness();
+      await service.importExcel(
+        await makeWorkbookBuffer('ID1', 'Янги', 333),
+        { sub: 'auth-1' } as never,
+        undefined,
+        { detectedArticles: [ARTICLE_KEY] },
+      );
+      expect(storedDetected).toHaveLength(1);
+
+      const res = await service.importExcel(await makeWorkbookBuffer('ID1', 'Янги', 333), {
+        sub: 'auth-1',
+      } as never);
+      expect(storedCases).toHaveLength(0);
+      expect(res.createdCount).toBe(0);
+      expect(res.crossTableConflictCount).toBe(1);
+      expect(res.errors[0].message).toContain('Aniqlangan jinoyatlar');
+    });
   });
 });

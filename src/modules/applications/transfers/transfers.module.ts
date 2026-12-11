@@ -6,13 +6,22 @@ import { DigitalIdentifierEntity } from '../../intelligence/entities/digital-ide
 import { User } from '../../users/user.entity';
 import { TransferCustomField } from './custom-fields/transfer-custom-field.entity';
 import { TransfersExcelService } from './export/transfers-excel.service';
+import { Merchant } from './merchants/merchant.entity';
+import { PaymentTerminal } from './terminals/payment-terminal.entity';
 import { Transfer } from './transfer.entity';
 import { TransfersController } from './transfers.controller';
 import { TransfersService } from './transfers.service';
 
 @Module({
   imports: [
-    TypeOrmModule.forFeature([Transfer, TransferCustomField, DigitalIdentifierEntity, User]),
+    TypeOrmModule.forFeature([
+      Transfer,
+      TransferCustomField,
+      DigitalIdentifierEntity,
+      User,
+      PaymentTerminal,
+      Merchant,
+    ]),
     AuthModule,
   ],
   controllers: [TransfersController],

@@ -27,6 +27,7 @@ import {
   normalizePinfl,
   normalizeUzPhone,
 } from '../../common/utils/normalization.util';
+import { normalizeTerminalMerchantCode } from '../../common/utils/terminal-merchant-code.util';
 import { cyrillicToLatinNormalized } from '../../common/utils/uzbek-latin.util';
 import { DigitalIdentifierEntity } from '../intelligence/entities/digital-identifier.entity';
 import { PhoneEntity } from '../intelligence/entities/phone.entity';
@@ -39,8 +40,8 @@ import {
 import { Application } from './application.entity';
 import { Citizen } from './citizens/citizen.entity';
 import { Crime } from './crimes/crime.entity';
-import { ApplicationDamage } from './damages/application-damage.entity';
 import { ApplicationCustomField } from './custom-fields/application-custom-field.entity';
+import { ApplicationDamage } from './damages/application-damage.entity';
 import { District } from './districts/district.entity';
 import type { CreateApplicationDto } from './dto/create-application.dto';
 import type { UpdateApplicationDto } from './dto/update-application.dto';
@@ -50,7 +51,9 @@ import { Bank } from './transfers/banks/bank.entity';
 import { Card } from './transfers/cards/card.entity';
 import { CardPhone, type CardPhoneLinkType } from './transfers/cards/card-phone.entity';
 import { TransferCustomField } from './transfers/custom-fields/transfer-custom-field.entity';
+import { Merchant } from './transfers/merchants/merchant.entity';
 import { PaymentProvider } from './transfers/payment_providers/payment_provider.entity';
+import { PaymentTerminal } from './transfers/terminals/payment-terminal.entity';
 import { Transfer } from './transfers/transfer.entity';
 import { WorkplacesService } from './workplaces/workplaces.service';
 
@@ -170,7 +173,10 @@ export class ApplicationsResolverService {
 
       const removedIds = existingIds.filter((id) => !keptIds.includes(id));
       if (removedIds.length > 0) {
-        await transferRepo.update({ id: In(removedIds) }, ownerWhere.criminal_case_id ? { criminal_case_id: null } : { detected_crime_id: null });
+        await transferRepo.update(
+          { id: In(removedIds) },
+          ownerWhere.criminal_case_id ? { criminal_case_id: null } : { detected_crime_id: null },
+        );
       }
     }
 
@@ -365,6 +371,29 @@ export class ApplicationsResolverService {
       );
     }
     return prov.id;
+  }
+
+  /**
+   * POS-terminal / merchant kodini master jadvaldan topadi, yo'q bo'lsa 1 marta yaratadi.
+   * Kod `normalizeTerminalMerchantCode()` bilan tozalanadi, shuning uchun "ab 1234" va "AB1234"
+   * bitta yozuvga bog'lanadi.
+   */
+  private async findOrCreateCodeEntityId<T extends PaymentTerminal | Merchant>(
+    repo: Repository<T>,
+    rawCode: string | null,
+  ): Promise<string | null> {
+    const code = normalizeTerminalMerchantCode(rawCode);
+    if (!code) return null;
+    const findExisting = () => repo.findOne({ where: { code } as never });
+    let item = await findExisting();
+    if (!item) {
+      item = await insertOrRecoverUnique(
+        repo,
+        () => repo.save(repo.create({ code } as never) as unknown as T),
+        findExisting,
+      );
+    }
+    return item.id;
   }
 
   private async findOrCreateCrimeId(
@@ -1067,14 +1096,21 @@ export class ApplicationsResolverService {
       typeof tData.transaction_id === 'string' && tData.transaction_id.trim()
         ? tData.transaction_id.trim()
         : null;
-    const terminalId =
-      typeof tData.terminal_id === 'string' && tData.terminal_id.trim()
-        ? tData.terminal_id.trim()
-        : null;
-    const merchantId =
-      typeof tData.merchant_id === 'string' && tData.merchant_id.trim()
-        ? tData.merchant_id.trim()
-        : null;
+    // Terminal / merchant kodlari master jadvallarga (payment_terminals, merchants) bog'lanadi
+    const hasTerminalInput = tData.terminal_code !== undefined;
+    const hasMerchantInput = tData.merchant_code !== undefined;
+    const paymentTerminalId = hasTerminalInput
+      ? await this.findOrCreateCodeEntityId(
+          manager.getRepository(PaymentTerminal),
+          typeof tData.terminal_code === 'string' ? tData.terminal_code : null,
+        )
+      : null;
+    const merchantRefId = hasMerchantInput
+      ? await this.findOrCreateCodeEntityId(
+          manager.getRepository(Merchant),
+          typeof tData.merchant_code === 'string' ? tData.merchant_code : null,
+        )
+      : null;
 
     let providerId =
       typeof tData.payment_provider_id === 'string' && tData.payment_provider_id.trim()
@@ -1322,11 +1358,16 @@ export class ApplicationsResolverService {
           }
           existingTransfer.transaction_id = transactionId;
         }
-        if (tData.terminal_id !== undefined) {
-          existingTransfer.terminal_id = terminalId;
+        // Eager yuklangan relation obyekti FK ustunidan ustun turadi, shuning uchun ikkalasini ham yangilaymiz
+        if (hasTerminalInput) {
+          existingTransfer.payment_terminal_id = paymentTerminalId;
+          existingTransfer.payment_terminal = paymentTerminalId
+            ? ({ id: paymentTerminalId } as PaymentTerminal)
+            : null;
         }
-        if (tData.merchant_id !== undefined) {
-          existingTransfer.merchant_id = merchantId;
+        if (hasMerchantInput) {
+          existingTransfer.merchant_id = merchantRefId;
+          existingTransfer.merchant = merchantRefId ? ({ id: merchantRefId } as Merchant) : null;
         }
         if (opts.applicationId && !existingTransfer.application_id) {
           existingTransfer.application_id = opts.applicationId;
@@ -1396,8 +1437,8 @@ export class ApplicationsResolverService {
 
     const createdTransfer = transferRepo.create({
       transaction_id: transactionId,
-      terminal_id: terminalId,
-      merchant_id: merchantId,
+      payment_terminal_id: paymentTerminalId,
+      merchant_id: merchantRefId,
       amount: parsedAmount,
       currency,
       payment_provider_id: providerId,

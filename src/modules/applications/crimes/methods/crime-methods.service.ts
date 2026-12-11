@@ -11,6 +11,10 @@ import { ILike, In, Repository } from 'typeorm';
 import { assertNoDependencies } from '../../../../common/database/dependency-guard.util';
 import type { PaginatedResult } from '../../../../common/interfaces/pagination.interface';
 import {
+  classifyCrimeCategory,
+  type CrimeCategoryKey,
+} from '../../../../common/utils/crime-category.util';
+import {
   buildDualScriptLikeParam,
   normalizeForDualScriptSearch,
   sqlDualScriptLike,
@@ -526,7 +530,28 @@ export class CrimeMethodsService implements OnApplicationBootstrap {
     };
   }
 
-  async findAllActive(crimeId?: string): Promise<CrimeMethod[]> {
+  /**
+   * Usul qaysi xarita toifasiga (firibgarlik / o'g'rilik / boshqa) tegishli ekanini aniqlaydi.
+   * Statistikadagi hisoblagichlar bilan bir xil bo'lishi uchun yagona `classifyCrimeCategory` ishlatiladi.
+   * Jinoyat turiga biriktirilmagan umumiy usul barcha toifalarda ko'rinadi.
+   */
+  static resolveCrimeCategories(
+    item: Pick<CrimeMethod, 'crimes' | 'group_name' | 'name'>,
+  ): CrimeCategoryKey[] {
+    if (Array.isArray(item.crimes) && item.crimes.length > 0) {
+      const set = new Set<CrimeCategoryKey>();
+      for (const crime of item.crimes) {
+        set.add(classifyCrimeCategory(crime.article, crime.title));
+      }
+      return Array.from(set);
+    }
+    const byName = classifyCrimeCategory(item.group_name, item.name);
+    return byName === 'other' ? ['fraud', 'theft', 'other'] : [byName];
+  }
+
+  async findAllActive(
+    crimeId?: string,
+  ): Promise<Array<CrimeMethod & { crime_categories: CrimeCategoryKey[] }>> {
     const qb = this.repo
       .createQueryBuilder('cm')
       .leftJoinAndSelect('cm.crimes', 'crime')
@@ -555,7 +580,11 @@ export class CrimeMethodsService implements OnApplicationBootstrap {
     }
 
     const items = await qb.getMany();
-    return items.map((it) => this.sortMethodFields(it));
+    return items.map((it) =>
+      Object.assign(this.sortMethodFields(it), {
+        crime_categories: CrimeMethodsService.resolveCrimeCategories(it),
+      }),
+    );
   }
 
   async findOne(id: string): Promise<CrimeMethod> {
