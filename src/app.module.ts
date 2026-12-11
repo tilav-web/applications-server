@@ -6,6 +6,7 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 
 import { AppThrottlerGuard } from './common/guards/app-throttler.guard';
 import { AgentModule } from './modules/agent/agent.module';
+import { AnalyticalReportModule } from './modules/analytical-report/analytical-report.module';
 import { ApplicationsModule } from './modules/applications/applications.module';
 import { AuditInterceptor } from './modules/audit/audit.interceptor';
 import { AuditModule } from './modules/audit/audit.module';
@@ -85,6 +86,7 @@ import { UsersModule } from './modules/users/users.module';
     NotificationsModule,
     UsersModule,
     ApplicationsModule,
+    AnalyticalReportModule,
     CriminalCasesModule,
     DetectedCrimesModule,
     ExtensionsModule,
