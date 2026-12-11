@@ -2310,8 +2310,15 @@ export class ApplicationsService {
     startDate?: string,
     endDate?: string,
     currentUser?: JwtAccessPayload,
+    crimeMethodId?: string,
   ) {
-    return this.statisticsService.getStatistics(period, startDate, endDate, currentUser);
+    return this.statisticsService.getStatistics(
+      period,
+      startDate,
+      endDate,
+      currentUser,
+      crimeMethodId,
+    );
   }
 
   async getNeighborhoodApplications(
@@ -2321,6 +2328,7 @@ export class ApplicationsService {
       startDate?: string;
       endDate?: string;
       crimeCategory?: string;
+      crimeMethodId?: string;
     },
     currentUser?: JwtAccessPayload,
   ) {

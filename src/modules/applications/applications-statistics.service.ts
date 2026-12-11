@@ -320,18 +320,32 @@ export class ApplicationsStatisticsService {
     startDate?: string,
     endDate?: string,
     currentUser?: JwtAccessPayload,
+    crimeMethodId?: string,
   ) {
+    const normalizedMethodId = crimeMethodId?.trim() || undefined;
     const assignedDistrictIds = await getAllowedDistrictIds(this.userRepo, currentUser);
     if (!this.statsCache) {
-      return this.computeStatistics(period, startDate, endDate, assignedDistrictIds);
+      return this.computeStatistics(
+        period,
+        startDate,
+        endDate,
+        assignedDistrictIds,
+        normalizedMethodId,
+      );
     }
     return this.statsCache.getOrCompute({
       domains: ['applications'],
       endpoint: 'apps-statistics',
       scopeKey: this.statsCache.buildScopeKey(assignedDistrictIds),
-      params: { period, startDate: startDate || null, endDate: endDate || null },
+      params: {
+        period,
+        startDate: startDate || null,
+        endDate: endDate || null,
+        crimeMethodId: normalizedMethodId || null,
+      },
       includeDayBucket: period !== 'custom',
-      compute: () => this.computeStatistics(period, startDate, endDate, assignedDistrictIds),
+      compute: () =>
+        this.computeStatistics(period, startDate, endDate, assignedDistrictIds, normalizedMethodId),
     });
   }
 
@@ -340,6 +354,7 @@ export class ApplicationsStatisticsService {
     startDate?: string,
     endDate?: string,
     assignedDistrictIds: string[] | null = null,
+    crimeMethodId?: string,
   ) {
     const { start, end, durationMs } = this.resolveDateRange(period, startDate, endDate);
     const prevStart = new Date(start.getTime() - durationMs);
@@ -367,6 +382,10 @@ export class ApplicationsStatisticsService {
       } else {
         appsQb.andWhere('1 = 0');
       }
+    }
+
+    if (crimeMethodId) {
+      appsQb.andWhere('app.crime_method_id = :crimeMethodId', { crimeMethodId });
     }
 
     const applications = await appsQb
@@ -2007,6 +2026,7 @@ export class ApplicationsStatisticsService {
       startDate?: string;
       endDate?: string;
       crimeCategory?: string;
+      crimeMethodId?: string;
     } = {},
     currentUser?: JwtAccessPayload,
   ) {
@@ -2059,6 +2079,12 @@ export class ApplicationsStatisticsService {
     if (assignedDistrictIds !== null) {
       qb.andWhere('app.district_id IN (:...userDistricts)', {
         userDistricts: assignedDistrictIds,
+      });
+    }
+
+    if (params.crimeMethodId) {
+      qb.andWhere('app.crime_method_id = :crimeMethodId', {
+        crimeMethodId: params.crimeMethodId,
       });
     }
 

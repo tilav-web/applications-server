@@ -899,13 +899,15 @@ export class CriminalCasesStatisticsService {
   }
 
   async getMapStats(
-    params: { period?: string; startDate?: string; endDate?: string },
+    params: { period?: string; startDate?: string; endDate?: string; crimeMethodId?: string },
     currentUser?: JwtAccessPayload,
   ): Promise<CriminalCaseMapStatsResponse> {
     const period = params.period || 'month';
+    const normalizedMethodId = params.crimeMethodId?.trim() || undefined;
+    const nextParams = { ...params, crimeMethodId: normalizedMethodId };
     const assignedDistrictIds = await getAllowedDistrictIds(this.userRepo, currentUser);
     if (!this.statsCache) {
-      return this.computeMapStats(params, assignedDistrictIds);
+      return this.computeMapStats(nextParams, assignedDistrictIds);
     }
     return this.statsCache.getOrCompute({
       domains: ['criminal_cases'],
@@ -915,14 +917,15 @@ export class CriminalCasesStatisticsService {
         period,
         startDate: params.startDate || null,
         endDate: params.endDate || null,
+        crimeMethodId: normalizedMethodId || null,
       },
       includeDayBucket: period !== 'custom',
-      compute: () => this.computeMapStats(params, assignedDistrictIds),
+      compute: () => this.computeMapStats(nextParams, assignedDistrictIds),
     });
   }
 
   private async computeMapStats(
-    params: { period?: string; startDate?: string; endDate?: string },
+    params: { period?: string; startDate?: string; endDate?: string; crimeMethodId?: string },
     assignedDistrictIds: string[] | null,
   ): Promise<CriminalCaseMapStatsResponse> {
     const period = params.period || 'month';
@@ -956,6 +959,12 @@ export class CriminalCasesStatisticsService {
         'COALESCE(cc.initiated_at, cc.registered_at, cc.created_at) BETWEEN :start AND :end',
         { start, end },
       );
+    }
+
+    if (params.crimeMethodId) {
+      ccQb.andWhere('cc.crime_method_id = :crimeMethodId', {
+        crimeMethodId: params.crimeMethodId,
+      });
     }
 
     if (assignedDistrictIds !== null) {
@@ -1131,6 +1140,7 @@ export class CriminalCasesStatisticsService {
       startDate?: string;
       endDate?: string;
       crimeCategory?: string;
+      crimeMethodId?: string;
     } = {},
     currentUser?: JwtAccessPayload,
   ) {
@@ -1176,6 +1186,12 @@ export class CriminalCasesStatisticsService {
         '(cc.district_id IN (:...userDistricts) OR cc.cyber_district_id IN (:...userDistricts))',
         { userDistricts: assignedDistrictIds },
       );
+    }
+
+    if (params.crimeMethodId) {
+      qb.andWhere('cc.crime_method_id = :crimeMethodId', {
+        crimeMethodId: params.crimeMethodId,
+      });
     }
 
     const rows = await qb.getRawMany<{

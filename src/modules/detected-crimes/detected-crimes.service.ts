@@ -1297,7 +1297,7 @@ export class DetectedCrimesService {
   }
 
   async getMapStats(
-    params: { period?: string; startDate?: string; endDate?: string },
+    params: { period?: string; startDate?: string; endDate?: string; crimeMethodId?: string },
     currentUser?: JwtAccessPayload,
   ) {
     let assignedDistrictIds: string[] | null = null;
@@ -1307,8 +1307,10 @@ export class DetectedCrimesService {
     }
 
     const period = params.period || 'month';
+    const normalizedMethodId = params.crimeMethodId?.trim() || undefined;
+    const nextParams = { ...params, crimeMethodId: normalizedMethodId };
     if (!this.statsCache) {
-      return this.computeMapStats(params, assignedDistrictIds);
+      return this.computeMapStats(nextParams, assignedDistrictIds);
     }
     return this.statsCache.getOrCompute({
       domains: ['detected_crimes'],
@@ -1318,14 +1320,15 @@ export class DetectedCrimesService {
         period,
         startDate: params.startDate || null,
         endDate: params.endDate || null,
+        crimeMethodId: normalizedMethodId || null,
       },
       includeDayBucket: period !== 'custom',
-      compute: () => this.computeMapStats(params, assignedDistrictIds),
+      compute: () => this.computeMapStats(nextParams, assignedDistrictIds),
     });
   }
 
   private async computeMapStats(
-    params: { period?: string; startDate?: string; endDate?: string },
+    params: { period?: string; startDate?: string; endDate?: string; crimeMethodId?: string },
     assignedDistrictIds: string[] | null,
   ) {
     const qb = this.repo
@@ -1371,6 +1374,12 @@ export class DetectedCrimesService {
       } else {
         qb.andWhere('1 = 0');
       }
+    }
+
+    if (params.crimeMethodId) {
+      qb.andWhere('dc.crime_method_id = :crimeMethodId', {
+        crimeMethodId: params.crimeMethodId,
+      });
     }
 
     const now = new Date();
@@ -1558,6 +1567,7 @@ export class DetectedCrimesService {
       startDate?: string;
       endDate?: string;
       crimeCategory?: string;
+      crimeMethodId?: string;
     } = {},
     currentUser?: JwtAccessPayload,
   ) {
@@ -1606,6 +1616,12 @@ export class DetectedCrimesService {
       } else {
         return [];
       }
+    }
+
+    if (params.crimeMethodId) {
+      qb.andWhere('dc.crime_method_id = :crimeMethodId', {
+        crimeMethodId: params.crimeMethodId,
+      });
     }
 
     const now = new Date();

@@ -195,9 +195,16 @@ export class ApplicationsController {
     @Query('period') period?: string,
     @Query('startDate') startDate?: string,
     @Query('endDate') endDate?: string,
+    @Query('crime_method_id') crimeMethodId?: string,
     @CurrentUser() currentUser?: JwtAccessPayload,
   ) {
-    return this.applicationsService.getStatistics(period, startDate, endDate, currentUser);
+    return this.applicationsService.getStatistics(
+      period,
+      startDate,
+      endDate,
+      currentUser,
+      parseOptionalTrimmed(crimeMethodId),
+    );
   }
 
   private buildDistrictReportFilters(query: {
@@ -320,11 +327,18 @@ export class ApplicationsController {
     @Query('startDate') startDate?: string,
     @Query('endDate') endDate?: string,
     @Query('crime_category') crimeCategory?: string,
+    @Query('crime_method_id') crimeMethodId?: string,
     @CurrentUser() currentUser?: JwtAccessPayload,
   ) {
     return this.applicationsService.getNeighborhoodApplications(
       neighborhoodId,
-      { period, startDate, endDate, crimeCategory },
+      {
+        period,
+        startDate,
+        endDate,
+        crimeCategory,
+        crimeMethodId: parseOptionalTrimmed(crimeMethodId),
+      },
       currentUser,
     );
   }

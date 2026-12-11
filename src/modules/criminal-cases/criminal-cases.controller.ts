@@ -191,9 +191,13 @@ export class CriminalCasesController {
     @Query('period') period?: string,
     @Query('startDate') startDate?: string,
     @Query('endDate') endDate?: string,
+    @Query('crime_method_id') crimeMethodId?: string,
     @CurrentUser() currentUser?: JwtAccessPayload,
   ) {
-    return this.statisticsService.getMapStats({ period, startDate, endDate }, currentUser);
+    return this.statisticsService.getMapStats(
+      { period, startDate, endDate, crimeMethodId: parseOptionalTrimmed(crimeMethodId) },
+      currentUser,
+    );
   }
 
   @Get('by-neighborhood/:neighborhoodId')
@@ -203,11 +207,18 @@ export class CriminalCasesController {
     @Query('startDate') startDate?: string,
     @Query('endDate') endDate?: string,
     @Query('crime_category') crimeCategory?: string,
+    @Query('crime_method_id') crimeMethodId?: string,
     @CurrentUser() currentUser?: JwtAccessPayload,
   ) {
     return this.statisticsService.getNeighborhoodCases(
       neighborhoodId,
-      { period, startDate, endDate, crimeCategory },
+      {
+        period,
+        startDate,
+        endDate,
+        crimeCategory,
+        crimeMethodId: parseOptionalTrimmed(crimeMethodId),
+      },
       currentUser,
     );
   }
