@@ -156,6 +156,22 @@ describe('analytical-report util', () => {
     expect(texts.some((t) => t.includes('6 691 та мурожаат келиб тушган.'))).toBe(true);
   });
 
+  it('raqamlar, tushunchalar va qavsdagi izohlarni rang bilan belgilaydi', () => {
+    const paras = buildAnalyticalReportParagraphs(sample(), NOW);
+    for (const p of paras) {
+      expect(p.segments.map((s) => s.text).join('')).toBe(p.text);
+      expect(p.text).not.toMatch(/[\uE000\uE001]/);
+    }
+    const apps = paras.find((p) => p.text.includes('та мурожаат'))!;
+    const tones = (t: string) => apps.segments.find((s) => s.text === t)?.tone;
+    expect(tones(formatCount(6691))).toBe('num');
+    expect(tones('мурожаат')).toBe('key');
+    expect(tones(`(${formatCount(7327)}/${formatCount(6691)})`)).toBe('note');
+    expect(tones('камайган')).toBe('down');
+    const manual = paras.find((p) => p.text === '1-qator')!;
+    expect(manual.segments[0]).toEqual({ text: '1', tone: 'num' });
+  });
+
   it('haqiqiy DOCX (zip) qaytaradi', async () => {
     const buf = await buildAnalyticalReportDocx(sample(), NOW);
     expect(buf.subarray(0, 2).toString()).toBe('PK');

@@ -189,14 +189,83 @@ export function shiftIsoYear(iso: string, deltaYears: number): string {
 }
 
 /* ------------------------------------------------------------------ */
+/* Rangli belgilash (namunadagi kabi: raqamlar qizil, tushunchalar     */
+/* ko'k, qavs ichidagi solishtirishlar binafsha kursiv)                */
+/* ------------------------------------------------------------------ */
+
+export type ReportTone = 'num' | 'key' | 'note' | 'up' | 'down' | 'navy';
+
+const MARK_START = '\uE000';
+const MARK_END = '\uE001';
+const TONE_CODES: Record<ReportTone, string> = {
+  num: 'n',
+  key: 'k',
+  note: 'p',
+  up: 'u',
+  down: 'd',
+  navy: 'v',
+};
+const CODE_TONES = Object.fromEntries(
+  Object.entries(TONE_CODES).map(([tone, code]) => [code, tone as ReportTone]),
+) as Record<string, ReportTone>;
+
+const markAs =
+  (tone: ReportTone) =>
+  (value: string | number): string =>
+    `${MARK_START}${TONE_CODES[tone]}${value}${MARK_END}`;
+
+/** Raqam / miqdor — to'q qizil */
+const num = markAs('num');
+/** Asosiy tushuncha (tuman, jinoyat turi, usul, yosh) — ko'k */
+const key = markAs('key');
+/** Qavs ichidagi solishtirish yoki modda — binafsha, kursiv, kichikroq */
+const note = markAs('note');
+/** Ta'kid — to'q ko'k */
+const navy = markAs('navy');
+const trend = (verb: string) => (verb === 'ошган' ? markAs('up')(verb) : markAs('down')(verb));
+
+export interface ReportSegment {
+  text: string;
+  tone?: ReportTone;
+}
+
+const MARK_RE = /\uE000([a-z])([^\uE000\uE001]*)\uE001/g;
+
+function stripMarks(s: string): string {
+  return s.replace(MARK_RE, '$2');
+}
+
+export function parseMarkedText(s: string): ReportSegment[] {
+  const out: ReportSegment[] = [];
+  let last = 0;
+  for (const m of s.matchAll(MARK_RE)) {
+    const idx = m.index ?? 0;
+    if (idx > last) out.push({ text: s.slice(last, idx) });
+    if (m[2]) out.push({ text: m[2], tone: CODE_TONES[m[1]] });
+    last = idx + m[0].length;
+  }
+  if (last < s.length) out.push({ text: s.slice(last) });
+  return out;
+}
+
+/** Hodim kiritgan matnda raqamlarni avtomatik qizil qiladi. */
+function markNumbers(line: string): string {
+  return line.replace(/[\uE000\uE001]/g, '').replace(/\d+(?:[.,/\s]\d+)*/g, (m) => num(m));
+}
+
+/* ------------------------------------------------------------------ */
 /* Matn tuzish                                                         */
 /* ------------------------------------------------------------------ */
 
-export type ReportParagraphKind = 'title' | 'greeting' | 'body' | 'heading' | 'bullet' | 'closing';
+export type ReportParagraphKind =
+  'title' | 'subtitle' | 'greeting' | 'body' | 'heading' | 'bullet' | 'closing';
 
 export interface ReportParagraph {
   kind: ReportParagraphKind;
+  /** Belgilarsiz toza matn */
   text: string;
+  /** Rangli bo'laklar (DOCX uchun) */
+  segments: ReportSegment[];
 }
 
 function changePhrase(prev: number, cur: number): { diff: string; pct: string; verb: string } {
@@ -247,23 +316,31 @@ const nonEmptyLines = (text: string) =>
     .map((l) => l.trim())
     .filter(Boolean);
 
+/** Moddani qavs ichidan ajratadi: "Ҳақорат қилиш (140-м)" → ["Ҳақорат қилиш", "(140-м)"] */
+function splitArticleLabel(label: string): [string, string | null] {
+  const m = /^(.*?)\s*(\([^()]*\))\s*$/.exec(label);
+  return m ? [m[1], m[2]] : [label, null];
+}
+
 export function buildAnalyticalReportParagraphs(
   data: AnalyticalReportData,
   now = new Date(),
 ): ReportParagraph[] {
   const p = buildPeriodPhrases(data.startDate, data.endDate, now);
   const out: ReportParagraph[] = [];
-  const body = (text: string) => out.push({ kind: 'body', text });
+  const add = (kind: ReportParagraphKind, marked: string) =>
+    out.push({ kind, text: stripMarks(marked), segments: parseMarkedText(marked) });
+  const body = (marked: string) => add('body', marked);
 
-  out.push({
-    kind: 'title',
-    text: `Қашқадарё вилоятида ${p.during} содир этилган ахборот технологиялари соҳасидаги жиноятлар аҳволи юзасидан`,
-  });
-  out.push({ kind: 'title', text: 'Т А Ҳ Л И Л И Й   М А Ъ Л У М О Т' });
-  out.push({ kind: 'greeting', text: 'Ассалому алайкум' });
-  out.push({ kind: 'greeting', text: 'Ҳурматли Вазирим!' });
+  add(
+    'title',
+    `Қашқадарё вилоятида ${num(p.during)} содир этилган ахборот технологиялари соҳасидаги жиноятлар аҳволи юзасидан`,
+  );
+  add('subtitle', 'Т А Ҳ Л И Л И Й   М А Ъ Л У М О Т');
+  add('greeting', 'Ассалому алайкум');
+  add('greeting', 'Ҳурматли Вазирим!');
   body(
-    'Бугунги кунда кибермаконда юзага келаётган таҳдидлар, фуқароларнинг молиявий манфаатларига қаратилган тажовузлар ва фирибгарликнинг янги усуллари ушбу турдаги жиноятларнинг олдини олиш ҳамда уларга қарши курашиш борасида ишларни янги босқичга олиб чиқишни тақозо этмоқда.',
+    `Бугунги кунда ${key('кибермаконда')} юзага келаётган таҳдидлар, фуқароларнинг молиявий манфаатларига қаратилган тажовузлар ва ${num('фирибгарликнинг янги усуллари')} ушбу турдаги жиноятларнинг олдини олиш ҳамда уларга қарши курашиш борасида ишларни ${navy('янги босқичга')} олиб чиқишни тақозо этмоқда.`,
   );
 
   // Murojaatlar
@@ -271,23 +348,23 @@ export function buildAnalyticalReportParagraphs(
   if (apps.prevTotal > 0) {
     const c = changePhrase(apps.prevTotal, apps.total);
     body(
-      `${capitalize(p.resultOf)} ахборот технологиялари соҳасидаги жиноий ҳолатлар билан боғлиқ ${formatCount(apps.total)} та мурожаат (${formatCount(apps.prevTotal)}/${formatCount(apps.total)}) келиб тушиб, ${c.diff} тага ёки ${c.pct} фоизга ${c.verb}.`,
+      `${capitalize(p.resultOf)} ахборот технологиялари соҳасидаги жиноий ҳолатлар билан боғлиқ ${num(formatCount(apps.total))} та ${key('мурожаат')} ${note(`(${formatCount(apps.prevTotal)}/${formatCount(apps.total)})`)} келиб тушиб, ${num(c.diff)} тага ёки ${num(c.pct)} фоизга ${trend(c.verb)}.`,
     );
   } else {
     body(
-      `${capitalize(p.resultOf)} ахборот технологиялари соҳасидаги жиноий ҳолатлар билан боғлиқ ${formatCount(apps.total)} та мурожаат келиб тушган.`,
+      `${capitalize(p.resultOf)} ахборот технологиялари соҳасидаги жиноий ҳолатлар билан боғлиқ ${num(formatCount(apps.total))} та ${key('мурожаат')} келиб тушган.`,
     );
   }
   if (apps.repeat > 0) {
     body(
-      `Келиб тушган мурожаатларнинг ${formatCount(apps.repeat)} таси ёки ${formatPercent(apps.repeat, apps.total)} фоизи такрорий.`,
+      `Келиб тушган мурожаатларнинг ${num(formatCount(apps.repeat))} таси ёки ${num(formatPercent(apps.repeat, apps.total))} фоизи ${num('такрорий')}.`,
     );
   }
   const districts = apps.topDistricts.filter((d) => d.count > 0);
   if (districts.length > 0) {
     body(
       `Мурожаатларнинг ҳудудлар кесимидаги асосий қисми ${districts
-        .map((d) => `${d.label} (${formatCount(d.count)} та)`)
+        .map((d) => `${key(d.label)} ${note(`(${formatCount(d.count)} та)`)}`)
         .join(', ')} ҳиссасига тўғри келади.`,
     );
   }
@@ -297,29 +374,31 @@ export function buildAnalyticalReportParagraphs(
   if (crimes.prevTotal > 0) {
     const c = changePhrase(crimes.prevTotal, crimes.total);
     body(
-      `${capitalize(p.within)} вилоят ҳудудида Ахборот технологиялари соҳасида ${formatCount(crimes.total)} та жиноят қайд этилиб, ўтган йилга нисбатан ${c.diff} тага (${formatCount(crimes.prevTotal)}/${formatCount(crimes.total)}) ${c.verb}.`,
+      `${capitalize(p.within)} вилоят ҳудудида Ахборот технологиялари соҳасида ${num(`${formatCount(crimes.total)} та`)} жиноят қайд этилиб, ўтган йилга нисбатан ${num(`${c.diff} тага`)} ${note(`(${formatCount(crimes.prevTotal)}/${formatCount(crimes.total)})`)} ${trend(c.verb)}.`,
     );
   } else {
     body(
-      `${capitalize(p.within)} вилоят ҳудудида Ахборот технологиялари соҳасида ${formatCount(crimes.total)} та жиноят қайд этилган.`,
+      `${capitalize(p.within)} вилоят ҳудудида Ахборот технологиялари соҳасида ${num(`${formatCount(crimes.total)} та`)} жиноят қайд этилган.`,
     );
   }
   if (crimes.total > 0) {
     body(
-      `Жиноят турлари кесимида, жами кибержиноятларнинг ${formatPercent(crimes.theft, crimes.total)} фоизи ёки ${formatCount(crimes.theft)} таси ўғирлик, ${formatPercent(crimes.fraud, crimes.total)} фоизи ёки ${formatCount(crimes.fraud)} таси фирибгарлик жиноятларни ташкил этмоқда.`,
+      `${key('Жиноят турлари')} кесимида, жами кибержиноятларнинг ${num(formatPercent(crimes.theft, crimes.total))} фоизи ёки ${num(formatCount(crimes.theft))} таси ${key('ўғирлик')}, ${num(formatPercent(crimes.fraud, crimes.total))} фоизи ёки ${num(formatCount(crimes.fraud))} таси ${key('фирибгарлик')} жиноятларни ташкил этмоқда.`,
     );
     const others = crimes.otherArticles
       .filter((a) => a.count > 0)
-      .map(
-        (a) =>
-          `${formatCount(a.count)} таси ёки ${formatPercent(a.count, crimes.total)} фоизи ${a.label}`,
-      );
+      .map((a) => {
+        const [name, article] = splitArticleLabel(a.label);
+        return `${num(formatCount(a.count))} таси ёки ${num(formatPercent(a.count, crimes.total))} фоизи ${name}${article ? ` ${note(article)}` : ''}`;
+      });
     if (others.length > 0 || crimes.otherRest > 0) {
       const rest =
-        crimes.otherRest > 0 ? `${formatCount(crimes.otherRest)} та бошқа АТС жиноятларини` : '';
+        crimes.otherRest > 0
+          ? `${num(formatCount(crimes.otherRest))} та бошқа АТС жиноятларини`
+          : '';
       const parts = [...others];
       body(
-        `Бундан ташқари, ${parts.join(', ')}${parts.length > 0 && rest ? ', ' : ''}${rest} ташкил қилади.`,
+        `${key('Бундан ташқари,')} ${parts.join(', ')}${parts.length > 0 && rest ? ', ' : ''}${rest} ташкил қилади.`,
       );
     }
   }
@@ -328,25 +407,27 @@ export function buildAnalyticalReportParagraphs(
   const methods = data.methods.filter((m) => m.count > 0);
   if (methods.length > 0 || data.methodsOther > 0) {
     body(
-      'Шунингдек, келиб тушган мурожаатлар таҳлили асосида содир этилган жиноятларнинг усуллари ўрганилганда,',
+      num(
+        'Шунингдек, келиб тушган мурожаатлар таҳлили асосида содир этилган жиноятларнинг усуллари ўрганилганда,',
+      ),
     );
     for (const m of methods) {
-      out.push({ kind: 'bullet', text: `– ${formatCount(m.count)} таси ${m.label};` });
+      add('bullet', `– ${num(formatCount(m.count))} таси ${key(m.label)};`);
     }
     if (data.methodsOther > 0) {
-      out.push({
-        kind: 'bullet',
-        text: `– ${formatCount(data.methodsOther)} таси бошқа турдаги усулларга тўғри келган.`,
-      });
+      add(
+        'bullet',
+        `– ${num(formatCount(data.methodsOther))} таси бошқа турдаги усулларга тўғри келган.`,
+      );
     }
   }
 
   // Fosh etish
-  out.push({ kind: 'heading', text: 'Фош этиш йўналиши' });
+  add('heading', 'Фош этиш йўналиши');
   body(
     data.solved.ic !== null && data.solved.ic !== undefined
-      ? `${p.shortResult} ${formatCount(data.solved.operative)} та (оператив) жиноят фош этилган бўлса, ИЦ ҳисоботига кўра бу кўрсатгич ${formatCount(data.solved.ic)} тани ташкил этмоқда.`
-      : `${p.shortResult} ${formatCount(data.solved.operative)} та (оператив) жиноят фош этилган.`,
+      ? `${p.shortResult} ${num(`${formatCount(data.solved.operative)} та`)} ${note('(оператив)')} жиноят фош этилган бўлса, ${navy('ИЦ ҳисоботига')} кўра бу кўрсатгич ${num(formatCount(data.solved.ic))} тани ташкил этмоқда.`
+      : `${p.shortResult} ${num(`${formatCount(data.solved.operative)} та`)} ${note('(оператив)')} жиноят фош этилган.`,
   );
 
   // Zarar
@@ -354,16 +435,13 @@ export function buildAnalyticalReportParagraphs(
     data.damage.recovered !== null &&
     data.damage.recovered !== undefined &&
     data.damage.recovered > 0;
-  out.push({
-    kind: 'heading',
-    text: hasRecovered ? 'Етказилган ва қопланган зарар' : 'Етказилган зарар',
-  });
+  add('heading', hasRecovered ? 'Етказилган ва қопланган зарар' : 'Етказилган зарар');
   body(
-    `Қашқадарёда ${p.short} содир этилган кибержиноятлар натижасида фуқароларга ${formatMoneyUzs(data.damage.total)} моддий зарар етказилган.`,
+    `Қашқадарёда ${p.short} содир этилган кибержиноятлар натижасида фуқароларга ${num(formatMoneyUzs(data.damage.total))} ${num('моддий зарар')} етказилган.`,
   );
   if (hasRecovered && data.damage.recovered) {
     body(
-      `Ўтказилган терговга қадар текширув ва тергов ҳаракатлари натижасида етказилган зарарнинг ${formatPercent(data.damage.recovered, data.damage.total)} фоизи, яъни ${formatMoneyUzs(data.damage.recovered)} қопланган.`,
+      `Ўтказилган терговга қадар текширув ва тергов ҳаракатлари натижасида етказилган зарарнинг ${num(formatPercent(data.damage.recovered, data.damage.total))} фоизи, яъни ${num(formatMoneyUzs(data.damage.recovered))} ${key('қопланган')}.`,
     );
   }
 
@@ -371,11 +449,13 @@ export function buildAnalyticalReportParagraphs(
   const age = data.victimsAge;
   const dominant = dominantAgeRange(age);
   if (dominant) {
-    out.push({ kind: 'heading', text: 'Кибержиноятдан жабрланганлар' });
+    add('heading', 'Кибержиноятдан жабрланганлар');
     body(
-      `Мурожаатлар таҳлилига кўра, кибержиноятдан жабрланган аҳолининг энг катта қисми ${dominant} шахсларни ташкил этади.`,
+      `Мурожаатлар таҳлилига кўра, ${navy('кибержиноятдан жабрланган')} аҳолининг ${num('энг катта қисми')} ${key(dominant)} шахсларни ташкил этади.`,
     );
-    const parts = AGE_GROUPS.map((g) => `${formatCount(age[g.key])} нафари ${g.label}`);
+    const parts = AGE_GROUPS.map(
+      (g) => `${num(formatCount(age[g.key]))} ${navy('нафари')} ${key(g.label)}`,
+    );
     body(
       `Хусусан, ${p.within} жабрланган фуқароларнинг ${parts.slice(0, -1).join(', ')} ва ${parts[parts.length - 1]} шахсларни ташкил этади.`,
     );
@@ -383,20 +463,20 @@ export function buildAnalyticalReportParagraphs(
 
   const investigation = nonEmptyLines(data.investigationText);
   if (investigation.length > 0) {
-    out.push({ kind: 'heading', text: 'Тергов йўналишида' });
-    investigation.forEach(body);
+    add('heading', 'Тергов йўналишида');
+    investigation.forEach((l) => body(markNumbers(l)));
   }
 
   const apk = nonEmptyLines(data.apkText);
   if (apk.length > 0) {
-    out.push({ kind: 'heading', text: 'АПК Қўриқчи иловасига уланиш ҳолати' });
-    apk.forEach(body);
+    add('heading', 'АПК Қўриқчи иловасига уланиш ҳолати');
+    apk.forEach((l) => body(markNumbers(l)));
   }
 
-  out.push({ kind: 'greeting', text: 'Ҳурматли Вазирим!' });
-  nonEmptyLines(data.closingText).forEach(body);
-  out.push({ kind: 'closing', text: 'Эътиборларингиз учун раҳмат.' });
-  out.push({ kind: 'closing', text: 'Маърузам тугади.' });
+  add('greeting', 'Ҳурматли Вазирим!');
+  nonEmptyLines(data.closingText).forEach((l) => body(markNumbers(l)));
+  add('closing', 'Эътиборларингиз учун раҳмат.');
+  add('closing', 'Маърузам тугади.');
   return out;
 }
 
@@ -406,48 +486,92 @@ export function buildAnalyticalReportParagraphs(
 
 const FONT = 'Times New Roman';
 const SIZE = 32; // 16 pt (namunadagi kabi)
+const NOTE_SIZE = 28; // 14 pt — qavs ichidagi izohlar
+
+/** Namunadagi ranglar */
+const COLORS = {
+  red: 'C00000',
+  brightRed: 'FF0000',
+  blue: '0070C0',
+  navy: '002060',
+  purple: '7030A0',
+} as const;
+
+const TONE_STYLE: Record<ReportTone, { color: string; italics?: boolean; size?: number }> = {
+  num: { color: COLORS.red },
+  key: { color: COLORS.blue },
+  note: { color: COLORS.purple, italics: true, size: NOTE_SIZE },
+  up: { color: COLORS.brightRed },
+  down: { color: COLORS.blue },
+  navy: { color: COLORS.navy },
+};
+
+/** Paragraf turi bo'yicha belgilanmagan matn rangi (undefined — qora). */
+const KIND_COLOR: Partial<Record<ReportParagraphKind, string>> = {
+  title: COLORS.navy,
+  subtitle: COLORS.blue,
+  greeting: COLORS.navy,
+  heading: COLORS.red,
+  closing: COLORS.navy,
+};
+
+function toRuns(p: ReportParagraph): TextRun[] {
+  const base = KIND_COLOR[p.kind];
+  return p.segments.map((seg) => {
+    const style = seg.tone ? TONE_STYLE[seg.tone] : undefined;
+    return new TextRun({
+      text: seg.text,
+      bold: true,
+      font: FONT,
+      size: style?.size ?? SIZE,
+      italics: style?.italics,
+      color: style?.color ?? base,
+    });
+  });
+}
 
 function toDocxParagraph(p: ReportParagraph): Paragraph {
-  const run = new TextRun({ text: p.text, bold: true, font: FONT, size: SIZE });
+  const children = toRuns(p);
   switch (p.kind) {
     case 'title':
+    case 'subtitle':
       return new Paragraph({
         alignment: AlignmentType.CENTER,
         spacing: { line: 276 },
-        children: [run],
+        children,
       });
     case 'greeting':
       return new Paragraph({
         alignment: AlignmentType.JUSTIFIED,
         indent: { firstLine: 708 },
         spacing: { before: 120, line: 276 },
-        children: [run],
+        children,
       });
     case 'heading':
       return new Paragraph({
         alignment: AlignmentType.RIGHT,
         spacing: { before: 240, after: 40, line: 276 },
-        children: [run],
+        children,
       });
     case 'closing':
       return new Paragraph({
         alignment: AlignmentType.RIGHT,
         spacing: { before: 40, after: 40, line: 264 },
-        children: [run],
+        children,
       });
     case 'bullet':
       return new Paragraph({
         alignment: AlignmentType.JUSTIFIED,
         indent: { firstLine: 567 },
         spacing: { before: 60, after: 20, line: 276 },
-        children: [run],
+        children,
       });
     default:
       return new Paragraph({
         alignment: AlignmentType.JUSTIFIED,
         indent: { firstLine: 567 },
         spacing: { before: 120, after: 40, line: 288 },
-        children: [run],
+        children,
       });
   }
 }
