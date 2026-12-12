@@ -1,5 +1,6 @@
 import * as crypto from 'node:crypto';
 
+import { recordEntityChange, recordSoftDeleteBatch } from '../audit/audit-change.helper';
 import {
   BadRequestException,
   ConflictException,
@@ -1182,6 +1183,9 @@ export class DetectedCrimesService {
       deleted_at: new Date(),
       deleted_by_id: actorUser?.id || null,
     });
+    await recordSoftDeleteBatch(this.repo.manager, 'detected_crime', [
+      { id: item.id, summary: item.case_number ?? item.title },
+    ]);
     void this.slaQueueService.cancelForDetectedCrime(
       item.id,
       item.deadline_at ? new Date(item.deadline_at).getTime() : undefined,
@@ -1317,6 +1321,12 @@ export class DetectedCrimesService {
         .where('id IN (:...chunk)', { chunk })
         .execute();
     }
+    // QueryBuilder subscriberni chetlab o'tadi: har bir yozuvga alohida SOFT_DELETE
+    await recordSoftDeleteBatch(
+      this.repo.manager,
+      'detected_crime',
+      targetIds.map((id) => ({ id })),
+    );
 
     return { success: true, affected: targetIds.length };
   }
@@ -1350,6 +1360,15 @@ export class DetectedCrimesService {
         .set({ is_solved: Boolean(isSolved) })
         .where('id IN (:...chunk)', { chunk })
         .execute();
+      await recordEntityChange(
+        this.repo.manager,
+        chunk.map((id) => ({
+          entity_type: 'detected_crime',
+          entity_id: id,
+          action: 'UPDATE' as const,
+          changes: { is_solved: { old: null, new: Boolean(isSolved) } },
+        })),
+      );
     }
 
     return { success: true, affected: targetIds.length };

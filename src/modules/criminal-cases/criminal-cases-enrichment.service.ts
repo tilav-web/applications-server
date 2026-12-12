@@ -1,9 +1,11 @@
 import * as crypto from 'node:crypto';
 
-import { ConflictException, Injectable, Logger } from '@nestjs/common';
+import { ConflictException, Injectable, Logger, Optional } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, In, Repository } from 'typeorm';
 
+import { getAuditContext, runInheritingContext } from '../audit/audit-context';
+import { AuditService } from '../audit/audit.service';
 import { CrimeMethod } from '../applications/crimes/methods/crime-method.entity';
 import { Card } from '../applications/transfers/cards/card.entity';
 import { Investigator } from '../detected-crimes/entities/investigator.entity';
@@ -64,6 +66,8 @@ export class CriminalCasesEnrichmentService {
     @InjectRepository(Investigator)
     private readonly investigatorRepo: Repository<Investigator>,
     private readonly dataSource: DataSource,
+    @Optional()
+    private readonly auditService?: AuditService,
   ) {}
 
   async getCrimeMethodCodeMap(): Promise<Map<string, string>> {
@@ -374,7 +378,47 @@ export class CriminalCasesEnrichmentService {
    * - Master `cards` va `phones` jadvallariga M:N bog'lanadi
    * - Copy-paste / ma'lumot sifati anomaliyalari belgilanadi
    */
+  /** HTTP orqali boshlangan, lekin fonda ishlaydigan ish: source=JOB, foydalanuvchi va request_id saqlanadi. */
   async reanalyzeAll(): Promise<ReanalyzeCriminalCasesResult> {
+    return runInheritingContext('JOB', async () => {
+      const startedAt = Date.now();
+      try {
+        const result = await this.reanalyzeAllInner();
+        await this.logReanalyzeSummary('COMPLETED', startedAt, result, null);
+        return result;
+      } catch (err) {
+        await this.logReanalyzeSummary(
+          'FAILED',
+          startedAt,
+          null,
+          err instanceof Error ? err.message : String(err),
+        );
+        throw err;
+      }
+    });
+  }
+
+  private async logReanalyzeSummary(
+    status: 'COMPLETED' | 'FAILED',
+    startedAt: number,
+    result: ReanalyzeCriminalCasesResult | null,
+    error: string | null,
+  ): Promise<void> {
+    if (!this.auditService) return;
+    const ctx = getAuditContext();
+    await this.auditService.logJobSummary({
+      job_type: 'criminal_cases_reanalyze',
+      job_id: ctx?.request_id ?? crypto.randomUUID(),
+      source: 'JOB',
+      status,
+      user: ctx ? { sub: ctx.user_id, username: ctx.username, role: ctx.role } : null,
+      counts: result ? { analyzed: result.totalAnalyzed, cards: result.linkedCardsCount, phones: result.linkedPhonesCount } : {},
+      error,
+      duration_ms: Date.now() - startedAt,
+    });
+  }
+
+  private async reanalyzeAllInner(): Promise<ReanalyzeCriminalCasesResult> {
     if (this.isReanalyzing) {
       throw new ConflictException('Qayta tahlil qilish jarayoni allaqachon ketmoqda');
     }

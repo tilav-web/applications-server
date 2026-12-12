@@ -188,19 +188,89 @@ describe('AuditService', () => {
 
   describe('retention policy & fail-safe archival', () => {
     it('rejects unsupported retention days and allows valid presets', async () => {
-      await expect(service.updateSettings({ audit_retention_days: 15 }, ACTOR)).rejects.toThrow(
-        BadRequestException,
-      );
+      // 365 kundan past (shu jumladan eski 30/90/180 presetlar) rad etiladi
+      for (const bad of [15, 30, 90, 180]) {
+        await expect(service.updateSettings({ audit_retention_days: bad }, ACTOR)).rejects.toThrow(
+          BadRequestException,
+        );
+      }
 
       settingsRepo.find.mockResolvedValue([
-        { key: 'audit_retention_days', value: '180' },
+        { key: 'audit_retention_days', value: '730' },
         { key: 'audit_archive_to_minio', value: 'true' },
       ]);
-      const updated = await service.updateSettings({ audit_retention_days: 180 }, ACTOR);
-      expect(updated.audit_retention_days).toBe(180);
+      const updated = await service.updateSettings({ audit_retention_days: 730 }, ACTOR);
+      expect(updated.audit_retention_days).toBe(730);
       expect(auditRepo.save).toHaveBeenCalledWith(
         expect.objectContaining({ action: 'AUDIT_POLICY_UPDATED' }),
       );
+    });
+
+    it('enforces the 365-day minimum for stored settings (0 stays unlimited) and never cleans sooner', async () => {
+      settingsRepo.find.mockResolvedValue([{ key: 'audit_retention_days', value: '30' }]);
+      expect((await service.getSettings()).audit_retention_days).toBe(365);
+
+      settingsRepo.find.mockResolvedValue([{ key: 'audit_retention_days', value: '0' }]);
+      expect((await service.getSettings()).audit_retention_days).toBe(0);
+      const none = await service.runRetentionCleanup(ACTOR);
+      expect(none.deleted_count).toBe(0);
+      expect(auditRepo.find).not.toHaveBeenCalled();
+
+      settingsRepo.find.mockResolvedValue([
+        { key: 'audit_retention_days', value: '30' },
+        { key: 'audit_archive_to_minio', value: 'false' },
+      ]);
+      auditRepo.find.mockResolvedValue([]);
+      const before = Date.now();
+      await service.runRetentionCleanup(ACTOR);
+      const where = (auditRepo.find.mock.calls[0][0] as { where: { created_at: { _value: Date } } })
+        .where.created_at._value;
+      expect(before - where.getTime()).toBeGreaterThanOrEqual(365 * 24 * 3600 * 1000 - 5000);
+    });
+
+    it('also cleans entity_change_logs with the same rule', async () => {
+      const changeRepo = {
+        find: jest.fn().mockResolvedValue([{ id: 'c-1' }]),
+        delete: jest.fn().mockResolvedValue({ affected: 1 }),
+      };
+      const svc = new AuditService(
+        auditRepo as unknown as Repository<AuditLog>,
+        settingsRepo as unknown as Repository<SystemSetting>,
+        redisService as unknown as RedisService,
+        minioService as unknown as MinioService,
+        configService as unknown as ConfigService,
+        changeRepo as never,
+      );
+      settingsRepo.find.mockResolvedValue([
+        { key: 'audit_retention_days', value: '365' },
+        { key: 'audit_archive_to_minio', value: 'true' },
+      ]);
+      auditRepo.find.mockResolvedValue([]);
+      const res = await svc.runRetentionCleanup(ACTOR);
+      expect(changeRepo.delete).toHaveBeenCalledWith(['c-1']);
+      expect(res.change_logs_deleted_count).toBe(1);
+      expect(res.change_logs_archived_key).toMatch(/^audit-archives\/entity_changes_archive_/);
+    });
+
+    it('loops in 10 000-row batches until nothing older remains, capped at 200 batches', async () => {
+      settingsRepo.find.mockResolvedValue([
+        { key: 'audit_retention_days', value: '365' },
+        { key: 'audit_archive_to_minio', value: 'false' },
+      ]);
+      const full = Array.from({ length: 10000 }, (_, i) => ({ id: 'l' + i }));
+      auditRepo.find
+        .mockResolvedValueOnce(full)
+        .mockResolvedValueOnce(full)
+        .mockResolvedValueOnce([{ id: 'last' }]);
+      const res = await service.runRetentionCleanup(ACTOR);
+      expect(auditRepo.find).toHaveBeenCalledTimes(3);
+      expect(res.deleted_count).toBe(20001);
+
+      auditRepo.find.mockReset();
+      auditRepo.find.mockResolvedValue(full); // hech qachon tugamaydi -> 200 partiyada to'xtaydi
+      const capped = await service.runRetentionCleanup(ACTOR);
+      expect(auditRepo.find).toHaveBeenCalledTimes(200);
+      expect(capped.deleted_count).toBe(200 * 10000);
     });
 
     it('NEVER deletes audit logs when MinIO archival fails (fail-safe data protection)', async () => {

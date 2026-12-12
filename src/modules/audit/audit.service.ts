@@ -5,6 +5,7 @@ import {
   Logger,
   OnModuleDestroy,
   OnModuleInit,
+  Optional,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -32,7 +33,9 @@ import { escapeLikePattern } from '../../common/utils/normalization.util';
 import { normalizePagination } from '../../common/utils/pagination.util';
 import { MinioService } from '../minio/minio.service';
 import { RedisService } from '../redis/redis.service';
+import { getAuditContext, runAsSystem } from './audit-context';
 import { AuditLog, type AuditSeverity } from './audit-log.entity';
+import { EntityChangeLog } from './entity-change-log.entity';
 import { SystemSetting } from './system-setting.entity';
 
 export interface CreateAuditLogInput {
@@ -52,6 +55,8 @@ export interface CreateAuditLogInput {
   is_success: boolean;
   severity?: AuditSeverity;
   duration_ms: number;
+  request_id?: string | null;
+  source?: string | null;
 }
 
 export interface AuditLogQuery {
@@ -62,6 +67,9 @@ export interface AuditLogQuery {
   entity_type?: string;
   severity?: string;
   username?: string;
+  user_id?: string;
+  entity_id?: string;
+  request_id?: string;
   ip?: string;
   is_success?: string;
   date_from?: string;
@@ -78,7 +86,12 @@ export interface CrowdSecDecision {
   scenario?: string;
 }
 
-const ALLOWED_RETENTION_DAYS = new Set([0, 30, 60, 90, 180, 365]);
+/** Minimal saqlash muddati 365 kun (0 = cheksiz). DB trigger ham 365 kundan yangi qatorlarni o'chirishni taqiqlaydi. */
+export const MIN_RETENTION_DAYS = 365;
+export const ALLOWED_RETENTION_DAYS = new Set([0, 365, 730, 1095, 1825]);
+const VIEW_DEDUP_TTL_SECONDS = 600;
+export const CLEANUP_BATCH_SIZE = 10_000;
+export const CLEANUP_MAX_BATCHES = 200;
 const BLOCKED_IP_PREFIX = 'security:blocked_ip:';
 const BLOCKED_IPS_META_KEY = 'security:blocked_ips_meta';
 
@@ -106,13 +119,16 @@ export class AuditService implements OnModuleInit, OnModuleDestroy {
     private readonly redisService: RedisService,
     private readonly minioService: MinioService,
     private readonly configService: ConfigService,
+    @Optional()
+    @InjectRepository(EntityChangeLog)
+    private readonly changeRepo?: Repository<EntityChangeLog>,
   ) {}
 
   onModuleInit(): void {
     // Har 24 soatda muddati o'tgan audit loglarni avtomatik arxivlash va tozalash
     const oneDayMs = 24 * 60 * 60 * 1000;
     this.retentionTimer = setInterval(() => {
-      void this.runScheduledRetentionCleanup();
+      void runAsSystem('SYSTEM_CRON', () => this.runScheduledRetentionCleanup());
     }, oneDayMs);
     this.retentionTimer.unref?.();
   }
@@ -136,6 +152,7 @@ export class AuditService implements OnModuleInit, OnModuleDestroy {
 
   async log(entry: CreateAuditLogInput): Promise<void> {
     try {
+      const ctx = getAuditContext();
       const record = this.auditRepo.create({
         user_id: entry.user_id ?? null,
         username: entry.username ?? null,
@@ -153,6 +170,8 @@ export class AuditService implements OnModuleInit, OnModuleDestroy {
         is_success: entry.is_success,
         severity: entry.severity || 'INFO',
         duration_ms: entry.duration_ms,
+        request_id: (entry.request_id ?? ctx?.request_id ?? null)?.slice(0, 64) ?? null,
+        source: (entry.source ?? ctx?.source ?? 'HTTP').slice(0, 16),
       });
       await this.auditRepo.save(record);
     } catch (err) {
@@ -160,6 +179,76 @@ export class AuditService implements OnModuleInit, OnModuleDestroy {
         `Audit log yozishda xatolik: ${err instanceof Error ? err.message : String(err)}`,
       );
     }
+  }
+
+  /**
+   * Fon ish (import / enrichment) tugaganda BITTA umumlashtiruvchi audit yozuvi.
+   * Qator darajasidagi o'zgarishlar entity_change_logs da shu request_id (= job id) bilan turadi.
+   */
+  async logJobSummary(input: {
+    job_type: string;
+    job_id: string;
+    source: 'IMPORT' | 'JOB';
+    status: 'COMPLETED' | 'FAILED';
+    user?: { sub?: string | null; username?: string | null; role?: string | null } | null;
+    counts?: Record<string, number>;
+    file_name?: string | null;
+    error?: string | null;
+    duration_ms?: number;
+  }): Promise<void> {
+    const ok = input.status === 'COMPLETED';
+    const counts = input.counts ?? {};
+    const parts = Object.entries(counts)
+      .filter(([, v]) => Number(v) > 0)
+      .map(([k, v]) => `${k}: ${v}`);
+    await this.log({
+      user_id: input.user?.sub ?? null,
+      username: input.user?.username ?? null,
+      role: input.user?.role ?? null,
+      action: ok ? 'JOB_COMPLETED' : 'JOB_FAILED',
+      entity_type: input.source === 'IMPORT' ? 'import_job' : 'system',
+      entity_id: input.job_id,
+      summary: `${input.job_type} ${ok ? 'yakunlandi' : 'xatolik bilan to‘xtadi'}${parts.length ? ` (${parts.join(', ')})` : ''}`,
+      details: {
+        job_type: input.job_type,
+        file_name: input.file_name ?? null,
+        ...counts,
+        ...(input.error ? { error: input.error.slice(0, 500) } : {}),
+      },
+      method: 'JOB',
+      path: `/jobs/${input.job_type}`,
+      status_code: ok ? 200 : 500,
+      is_success: ok,
+      severity: ok ? 'INFO' : 'WARNING',
+      duration_ms: input.duration_ms ?? 0,
+      request_id: input.job_id,
+      source: input.source,
+    });
+  }
+
+  /**
+   * VIEW_* hodisalari uchun dublikatni oldini olish: foydalanuvchi+yozuv bo'yicha 10 daqiqada 1 marta.
+   * Redis ishlamasa log yozilmaydi (hajmni past ushlash uchun).
+   */
+  /** AGENT_TOKEN_ISSUED: foydalanuvchi uchun soatiga 1 marta. Redis yo'q/ishlamasa true (baribir yoziladi). */
+  async shouldLogAgentToken(userKey: string): Promise<boolean> {
+    try {
+      if (!this.redisService.getClient?.() || typeof this.redisService.setNx !== 'function') {
+        return true;
+      }
+      return await this.redisService.setNx(`audit:agent_token:${userKey}`, '1', 3600);
+    } catch {
+      return true;
+    }
+  }
+
+  async shouldLogView(userId: string, entityType: string, entityId: string): Promise<boolean> {
+    if (!userId || typeof this.redisService.setNx !== 'function') return false;
+    return this.redisService.setNx(
+      `audit:view:${userId}:${entityType}:${entityId}`,
+      '1',
+      VIEW_DEDUP_TTL_SECONDS,
+    );
   }
 
   /**
@@ -337,6 +426,15 @@ export class AuditService implements OnModuleInit, OnModuleDestroy {
         username: `%${escapeLikePattern(q.username.trim())}%`,
       });
     }
+    if (q.user_id?.trim()) {
+      qb.andWhere('log.user_id = :userId', { userId: q.user_id.trim() });
+    }
+    if (q.entity_id?.trim()) {
+      qb.andWhere('log.entity_id = :entityId', { entityId: q.entity_id.trim() });
+    }
+    if (q.request_id?.trim()) {
+      qb.andWhere('log.request_id = :requestId', { requestId: q.request_id.trim() });
+    }
     if (q.ip?.trim()) {
       qb.andWhere('log.ip ILIKE :ip', { ip: `%${escapeLikePattern(q.ip.trim())}%` });
     }
@@ -444,11 +542,16 @@ export class AuditService implements OnModuleInit, OnModuleDestroy {
   }> {
     const rows = await this.settingsRepo.find();
     const map = new Map(rows.map((r) => [r.key, r.value]));
-    const retentionRaw = Number(map.get('audit_retention_days') ?? '90');
+    const retentionRaw = Number(map.get('audit_retention_days') ?? String(MIN_RETENTION_DAYS));
     const archiveRaw = map.get('audit_archive_to_minio') ?? 'true';
 
     return {
-      audit_retention_days: Number.isFinite(retentionRaw) ? retentionRaw : 90,
+      // 0 = cheksiz; 0 dan katta qiymatlar MIN_RETENTION_DAYS dan past bo'lmaydi (eski 30/60/90 sozlamalar ko'tariladi)
+      audit_retention_days: !Number.isFinite(retentionRaw)
+        ? MIN_RETENTION_DAYS
+        : retentionRaw <= 0
+          ? 0
+          : Math.max(retentionRaw, MIN_RETENTION_DAYS),
       audit_archive_to_minio: archiveRaw === 'true',
     };
   }
@@ -463,7 +566,7 @@ export class AuditService implements OnModuleInit, OnModuleDestroy {
       const days = Number(dto.audit_retention_days);
       if (!ALLOWED_RETENTION_DAYS.has(days)) {
         throw new BadRequestException(
-          'Saqlash muddati faqat 0 (cheksiz), 30, 60, 90, 180 yoki 365 kun bo‘lishi mumkin',
+          'Saqlash muddati faqat 0 (cheksiz), 365, 730, 1095 yoki 1825 kun bo‘lishi mumkin (kamida 365 kun)',
         );
       }
       await this.settingsRepo.save({
@@ -506,45 +609,47 @@ export class AuditService implements OnModuleInit, OnModuleDestroy {
     deleted_count: number;
     archived_key: string | null;
     retention_days: number;
+    change_logs_deleted_count: number;
+    change_logs_archived_key: string | null;
   }> {
     const { audit_retention_days, audit_archive_to_minio } = await this.getSettings();
     if (!audit_retention_days || audit_retention_days <= 0) {
-      return { deleted_count: 0, archived_key: null, retention_days: 0 };
+      return {
+        deleted_count: 0,
+        archived_key: null,
+        retention_days: 0,
+        change_logs_deleted_count: 0,
+        change_logs_archived_key: null,
+      };
     }
 
-    const cutoff = new Date(Date.now() - audit_retention_days * 24 * 60 * 60 * 1000);
-    const oldLogs = await this.auditRepo.find({
-      where: { created_at: LessThan(cutoff) },
-      order: { created_at: 'ASC' },
-      take: 10000,
-    });
+    // Xavfsizlik: hech qachon MIN_RETENTION_DAYS dan yangi yozuvlarni o'chirmaymiz
+    const days = Math.max(audit_retention_days, MIN_RETENTION_DAYS);
+    const cutoff = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
 
-    if (oldLogs.length === 0) {
-      return { deleted_count: 0, archived_key: null, retention_days: audit_retention_days };
-    }
+    const auditResult = await this.cleanupExpired(
+      this.auditRepo as unknown as Repository<{ id: string; created_at: Date }>,
+      cutoff,
+      audit_archive_to_minio,
+      'audit-archives/audit_archive',
+    );
+    const changeResult = this.changeRepo
+      ? await this.cleanupExpired(
+          this.changeRepo as unknown as Repository<{ id: string; created_at: Date }>,
+          cutoff,
+          audit_archive_to_minio,
+          'audit-archives/entity_changes_archive',
+        )
+      : { count: 0, key: null };
 
-    let archivedKey: string | null = null;
-    if (audit_archive_to_minio) {
-      try {
-        const jsonBuf = Buffer.from(JSON.stringify(oldLogs), 'utf8');
-        const gzBuf = await gzipAsync(jsonBuf);
-        const dateTag = toTashkentYmd(new Date());
-        const fileName = `audit_archive_${dateTag}_${Date.now()}.json.gz`;
-        const key = `audit-archives/${fileName}`;
-        await this.minioService.uploadBuffer(gzBuf, key, 'application/gzip', fileName);
-        archivedKey = key;
-      } catch (err) {
-        this.logger.error('Audit loglarni MinIO ga arxivlashda xatolik:', err);
-        throw new BadRequestException(
-          'MinIO ga arxivlash muvaffaqiyatsiz bo‘ldi, loglar xavfsizlik sababli o‘chirilmadi',
-        );
-      }
-    }
-
-    const ids = oldLogs.map((l) => l.id);
-    const DELETE_CHUNK = 500;
-    for (let i = 0; i < ids.length; i += DELETE_CHUNK) {
-      await this.auditRepo.delete(ids.slice(i, i + DELETE_CHUNK));
+    if (auditResult.count === 0 && changeResult.count === 0) {
+      return {
+        deleted_count: 0,
+        archived_key: null,
+        retention_days: days,
+        change_logs_deleted_count: 0,
+        change_logs_archived_key: null,
+      };
     }
 
     await this.log({
@@ -553,11 +658,13 @@ export class AuditService implements OnModuleInit, OnModuleDestroy {
       role: actor?.role ?? 'SYSTEM',
       action: 'AUDIT_CLEANUP',
       entity_type: 'security',
-      summary: `${oldLogs.length} ta eski audit yozuvi tozalandi (${audit_retention_days} kundan eski)`,
+      summary: `${auditResult.count} ta audit va ${changeResult.count} ta o‘zgarish yozuvi tozalandi (${days} kundan eski)`,
       details: {
-        deleted_count: oldLogs.length,
-        retention_days: audit_retention_days,
-        archived_key: archivedKey,
+        deleted_count: auditResult.count,
+        change_logs_deleted_count: changeResult.count,
+        retention_days: days,
+        archived_key: auditResult.key,
+        change_logs_archived_key: changeResult.key,
       },
       method: 'POST',
       path: '/audit/cleanup',
@@ -568,10 +675,62 @@ export class AuditService implements OnModuleInit, OnModuleDestroy {
     });
 
     return {
-      deleted_count: oldLogs.length,
-      archived_key: archivedKey,
-      retention_days: audit_retention_days,
+      deleted_count: auditResult.count,
+      archived_key: auditResult.key,
+      retention_days: days,
+      change_logs_deleted_count: changeResult.count,
+      change_logs_archived_key: changeResult.key,
     };
+  }
+
+  /**
+   * Muddati o'tgan qatorlarni 10 000 talik partiyalarda (MinIO ga arxivlab, keyin) o'chiradi.
+   * Qolmaguncha davom etadi, lekin bir ishga tushirishda ko'pi bilan 200 partiya.
+   * Arxiv xato bo'lsa o'chirmaydi.
+   */
+  private async cleanupExpired(
+    repo: Repository<{ id: string; created_at: Date }>,
+    cutoff: Date,
+    archive: boolean,
+    keyPrefix: string,
+  ): Promise<{ count: number; key: string | null }> {
+    let total = 0;
+    let firstKey: string | null = null;
+    for (let batchNo = 0; batchNo < CLEANUP_MAX_BATCHES; batchNo++) {
+      const oldRows = await repo.find({
+        where: { created_at: LessThan(cutoff) },
+        order: { created_at: 'ASC' },
+        take: CLEANUP_BATCH_SIZE,
+      });
+      if (!oldRows || oldRows.length === 0) break;
+
+      if (archive) {
+        try {
+          const jsonBuf = Buffer.from(JSON.stringify(oldRows), 'utf8');
+          const gzBuf = await gzipAsync(jsonBuf);
+          const dateTag = toTashkentYmd(new Date());
+          const base = keyPrefix.split('/').pop();
+          const fileName = `${base}_${dateTag}_${Date.now()}_${batchNo}.json.gz`;
+          const key = `${keyPrefix.split('/').slice(0, -1).join('/')}/${fileName}`;
+          await this.minioService.uploadBuffer(gzBuf, key, 'application/gzip', fileName);
+          firstKey = firstKey ?? key;
+        } catch (err) {
+          this.logger.error('Audit loglarni MinIO ga arxivlashda xatolik:', err);
+          throw new BadRequestException(
+            'MinIO ga arxivlash muvaffaqiyatsiz bo‘ldi, loglar xavfsizlik sababli o‘chirilmadi',
+          );
+        }
+      }
+
+      const ids = oldRows.map((l) => l.id);
+      const DELETE_CHUNK = 500;
+      for (let i = 0; i < ids.length; i += DELETE_CHUNK) {
+        await repo.delete(ids.slice(i, i + DELETE_CHUNK));
+      }
+      total += oldRows.length;
+      if (oldRows.length < CLEANUP_BATCH_SIZE) break;
+    }
+    return { count: total, key: firstKey };
   }
 
   async exportLogsToExcel(q: AuditLogQuery, res: Response): Promise<void> {

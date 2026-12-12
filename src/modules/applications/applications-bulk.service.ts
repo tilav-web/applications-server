@@ -5,6 +5,7 @@ import {
   NotFoundException,
   Optional,
 } from '@nestjs/common';
+import { recordSoftDeleteBatch } from '../audit/audit-change.helper';
 import { InjectRepository } from '@nestjs/typeorm';
 import { isUUID } from 'class-validator';
 import { ILike, In, Repository, type SelectQueryBuilder } from 'typeorm';
@@ -378,6 +379,12 @@ export class ApplicationsBulkService {
         .where('id IN (:...chunk)', { chunk })
         .execute();
     }
+    // QueryBuilder subscriberni chetlab o'tadi: har bir arizaga alohida SOFT_DELETE yozuvi
+    await recordSoftDeleteBatch(
+      this.applicationRepo.manager,
+      'application',
+      targetIds.map((id) => ({ id })),
+    );
 
     // Zanjir yaxlitligi, 360° intelligence bog'lanishlari va SLA joblarini tozalash
     for (const deletedApp of authorizedApps) {

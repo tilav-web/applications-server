@@ -7,6 +7,7 @@ import {
   OnApplicationBootstrap,
   UnauthorizedException,
 } from '@nestjs/common';
+import { recordFieldChange } from '../audit/audit-change.helper';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -827,16 +828,31 @@ export class AuthService implements OnApplicationBootstrap {
       }
       if (Object.keys(authPatch).length > 0) {
         await txAuthRepo.update(auth.id, authPatch);
+        await recordFieldChange(txAuthRepo.manager, {
+          entity_type: 'auth',
+          entity_id: auth.id,
+          before: { username: auth.username, password: auth.password },
+          after: authPatch,
+          summary: nextUsername || auth.username,
+        });
       }
 
       if (hasProfileFields) {
         if (auth.user) {
-          await txUserRepo.update(auth.user.id, {
+          const userPatch = {
             ...(dto.first_name !== undefined && { first_name: dto.first_name }),
             ...(dto.last_name !== undefined && { last_name: dto.last_name }),
             ...(dto.phone_number !== undefined && {
               phone_number: dto.phone_number,
             }),
+          };
+          await txUserRepo.update(auth.user.id, userPatch);
+          await recordFieldChange(txUserRepo.manager, {
+            entity_type: 'user',
+            entity_id: auth.user.id,
+            before: auth.user as unknown as Record<string, unknown>,
+            after: userPatch,
+            summary: [auth.user.last_name, auth.user.first_name].filter(Boolean).join(' ') || null,
           });
         } else {
           const newUser = txUserRepo.create({

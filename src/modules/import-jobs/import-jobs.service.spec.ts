@@ -1,6 +1,7 @@
 import { BadRequestException, ForbiddenException } from '@nestjs/common';
 
 import { Role } from '../../common/enums/role.enum';
+import { getAuditContext } from '../audit/audit-context';
 import { ImportJobsService } from './import-jobs.service';
 
 describe('ImportJobsService', () => {
@@ -393,5 +394,85 @@ describe('ImportJobsService', () => {
       expect(statsCache.invalidate).toHaveBeenCalledTimes(1);
       expect(events.indexOf('invalidate')).toBeLessThan(events.indexOf('save:FAILED'));
     });
+  });
+
+  it('runs the import inside an IMPORT audit context (user + job id) and writes one summary audit row', async () => {
+    const redisStore = new Map<string, string>();
+    const redisService = {
+      get: jest.fn((k: string) => Promise.resolve(redisStore.get(k) ?? null)),
+      set: jest.fn((k: string, v: string) => {
+        redisStore.set(k, v);
+        return Promise.resolve();
+      }),
+    };
+    let resolveNotified!: () => void;
+    const notified = new Promise<void>((r) => {
+      resolveNotified = r;
+    });
+    const notificationsService = {
+      notifyUser: jest.fn(() => {
+        resolveNotified();
+        return Promise.resolve({});
+      }),
+    };
+    let seen: ReturnType<typeof getAuditContext>;
+    const criminalCasesImportService = {
+      importExcel: jest.fn(async () => {
+        await Promise.resolve(); // asinxron chegaradan keyin ham kontekst saqlanishi kerak
+        seen = getAuditContext();
+        return {
+          detectedHeaderRow: 1,
+          totalRows: 3,
+          createdCount: 2,
+          updatedCount: 1,
+          caseNumberChangedCount: 0,
+          skippedCount: 0,
+          errorCount: 0,
+          changedCases: [],
+          errors: [],
+        };
+      }),
+    };
+    const auditService = { logJobSummary: jest.fn().mockResolvedValue(undefined) };
+
+    const service = new ImportJobsService(
+      { get: jest.fn(() => '') } as never,
+      redisService as never,
+      notificationsService as never,
+      criminalCasesImportService as never,
+      {} as never,
+      {} as never,
+      { findOne: jest.fn(() => Promise.resolve({ id: 'u-1', auth_id: 'auth-1' })) } as never,
+      undefined,
+      undefined,
+      undefined,
+      auditService as never,
+    );
+
+    const job = await service.enqueueImport({
+      entityType: 'CRIMINAL_CASES',
+      buffer: Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x00]),
+      fileName: 'x.xlsx',
+      currentUser: { sub: 'auth-1', username: 'ali', role: Role.ADMIN } as never,
+    });
+    await notified;
+    await (service as unknown as { fallbackChain: Promise<void> }).fallbackChain;
+
+    expect(seen!).toMatchObject({
+      source: 'IMPORT',
+      user_id: 'auth-1',
+      username: 'ali',
+      request_id: job.jobId,
+    });
+    expect(getAuditContext()).toBeUndefined(); // kontekst tashqariga sizmaydi
+    expect(auditService.logJobSummary).toHaveBeenCalledTimes(1);
+    expect(auditService.logJobSummary).toHaveBeenCalledWith(
+      expect.objectContaining({
+        source: 'IMPORT',
+        status: 'COMPLETED',
+        job_id: job.jobId,
+        counts: expect.objectContaining({ created: 2, updated: 1, total: 3 }),
+      }),
+    );
   });
 });

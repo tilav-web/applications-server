@@ -8,6 +8,7 @@ import { Role } from '../../common/enums/role.enum';
 import { maskCardNumberForAlert } from '../../common/utils/district-scope.util';
 import { normalizePagination } from '../../common/utils/pagination.util';
 import { Application } from '../applications/application.entity';
+import { runAsSystem } from '../audit/audit-context';
 import { SystemSetting } from '../audit/system-setting.entity';
 import { DetectedCrime } from '../detected-crimes/entities/detected-crime.entity';
 import { RedisService } from '../redis/redis.service';
@@ -67,7 +68,7 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
     // Har 15 daqiqada kunlik svodka va SLA muddatlarini tekshiradi
     this.schedulerTimer = setInterval(
       () => {
-        void this.runScheduledChecks();
+        void runAsSystem('SYSTEM_SCHEDULER', () => this.runScheduledChecks());
       },
       15 * 60 * 1000,
     );

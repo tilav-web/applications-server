@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 
 import { ApplicationsModule } from '../applications/applications.module';
+import { AuditModule } from '../audit/audit.module';
 import { AuthModule } from '../auth/auth.module';
 import { CriminalCasesModule } from '../criminal-cases/criminal-cases.module';
 import { DetectedCrimesModule } from '../detected-crimes/detected-crimes.module';
@@ -16,6 +17,7 @@ import { ImportJobsService } from './import-jobs.service';
   imports: [
     TypeOrmModule.forFeature([User]),
     AuthModule,
+    AuditModule,
     MinioModule,
     RedisModule,
     NotificationsModule,

@@ -111,4 +111,38 @@ describe('JwtAuthGuard', () => {
     );
     expect(refreshTokens).not.toHaveBeenCalled();
   });
+
+  describe('TOKEN_EXPIRED marker', () => {
+    const res = { setHeader: jest.fn() };
+    const code = (e: unknown) => (e as UnauthorizedException).getResponse() as { code?: string };
+
+    it('expired access token without refresh cookie -> 401 with code TOKEN_EXPIRED', async () => {
+      verifyAsync.mockRejectedValue(Object.assign(new Error('jwt expired'), { name: 'TokenExpiredError' }));
+      const req = { headers: { authorization: 'Bearer old' }, cookies: {} };
+      const err = await guard.canActivate(createMockContext(req, res)).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(UnauthorizedException);
+      expect(code(err).code).toBe('TOKEN_EXPIRED');
+    });
+
+    it('expired access token whose refresh fails -> 401 with code TOKEN_EXPIRED', async () => {
+      verifyAsync.mockRejectedValue(Object.assign(new Error('jwt expired'), { name: 'TokenExpiredError' }));
+      refreshTokens.mockRejectedValue(new Error('bad refresh'));
+      const req = { headers: { authorization: 'Bearer old' }, cookies: { refresh_token: 'r' } };
+      const err = await guard.canActivate(createMockContext(req, res)).catch((e: unknown) => e);
+      expect(code(err).code).toBe('TOKEN_EXPIRED');
+    });
+
+    it('missing or forged tokens get NO marker (they stay audited)', async () => {
+      const missing = await guard
+        .canActivate(createMockContext({ headers: {}, cookies: {} }, res))
+        .catch((e: unknown) => e);
+      expect(code(missing).code).toBeUndefined();
+
+      verifyAsync.mockRejectedValue(Object.assign(new Error('invalid signature'), { name: 'JsonWebTokenError' }));
+      const forged = await guard
+        .canActivate(createMockContext({ headers: { authorization: 'Bearer forged' }, cookies: {} }, res))
+        .catch((e: unknown) => e);
+      expect(code(forged).code).toBeUndefined();
+    });
+  });
 });

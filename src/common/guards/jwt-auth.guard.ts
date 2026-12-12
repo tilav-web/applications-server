@@ -9,7 +9,21 @@ import { JwtService } from '@nestjs/jwt';
 import type { Request, Response } from 'express';
 
 import { AuthService } from '../../modules/auth/auth.service';
+import { TOKEN_EXPIRED_CODE } from './token-expired.constant';
 import type { JwtAccessPayload } from '../types/jwt-payload.interface';
+
+export { TOKEN_EXPIRED_CODE };
+
+function unauthorized(message: string, expired: boolean): UnauthorizedException {
+  return expired
+    ? new UnauthorizedException({
+        statusCode: 401,
+        message,
+        error: 'Unauthorized',
+        code: TOKEN_EXPIRED_CODE,
+      })
+    : new UnauthorizedException(message);
+}
 
 @Injectable()
 export class JwtAuthGuard implements CanActivate {
@@ -25,6 +39,7 @@ export class JwtAuthGuard implements CanActivate {
     const authHeader = request.headers.authorization;
     const cookies = request.cookies as Record<string, string> | undefined;
     let accessToken: string | null = null;
+    let accessExpired = false;
 
     if (authHeader && authHeader.startsWith('Bearer ')) {
       accessToken = authHeader.substring(7);
@@ -57,13 +72,15 @@ export class JwtAuthGuard implements CanActivate {
           throw err;
         }
         // Access token yaroqsiz yoki muddati o'tgan bo'lsa, cookie dagi refresh_token ni tekshiramiz
+        accessExpired = (err as { name?: string } | null)?.name === 'TokenExpiredError';
       }
     }
 
     const refreshToken = cookies?.['refresh_token'];
     if (!refreshToken) {
-      throw new UnauthorizedException(
+      throw unauthorized(
         "Autentifikatsiyadan o'tilmagan yoki sessiya muddati tugagan",
+        accessExpired,
       );
     }
 
@@ -84,7 +101,7 @@ export class JwtAuthGuard implements CanActivate {
 
       return true;
     } catch {
-      throw new UnauthorizedException('Sessiya muddati tugagan, iltimos qaytadan kiring');
+      throw unauthorized('Sessiya muddati tugagan, iltimos qaytadan kiring', accessExpired);
     }
   }
 }

@@ -6,6 +6,7 @@ import {
   NotFoundException,
   Optional,
 } from '@nestjs/common';
+import { recordSoftDeleteBatch } from '../audit/audit-change.helper';
 import { InjectRepository } from '@nestjs/typeorm';
 import { isUUID } from 'class-validator';
 import type { Response } from 'express';
@@ -2245,6 +2246,9 @@ export class ApplicationsService {
           deleted_at: new Date(),
           deleted_by_id: currentUserId || null,
         });
+        await recordSoftDeleteBatch(this.applicationRepo.manager, 'application', [
+          { id, summary: application.application_number },
+        ]);
         await this.detachDeletedApplicationFromChain(application);
         await this.intelligenceSync.syncApplicationById(id);
         void this.slaQueueService.cancelForApplication(id);
@@ -2260,6 +2264,9 @@ export class ApplicationsService {
       deleted_at: new Date(),
       deleted_by_id: adminUser?.id || null,
     });
+    await recordSoftDeleteBatch(this.applicationRepo.manager, 'application', [
+      { id, summary: application.application_number },
+    ]);
     await this.detachDeletedApplicationFromChain(application);
     await this.intelligenceSync.syncApplicationById(id);
     void this.slaQueueService.cancelForApplication(id);

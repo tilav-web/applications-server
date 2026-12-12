@@ -4,6 +4,7 @@ import {
   ForbiddenException,
   Injectable,
 } from '@nestjs/common';
+import { recordFieldChange } from '../audit/audit-change.helper';
 import { InjectRepository } from '@nestjs/typeorm';
 import { type EntityManager, ILike, In, Repository } from 'typeorm';
 
@@ -2580,7 +2581,21 @@ export class ApplicationsResolverService {
       if (workplaceId) citizenPatch.workplace_id = workplaceId;
       if (workPosition) citizenPatch.work_position = workPosition;
       if (Object.keys(citizenPatch).length > 0) {
+        const beforeCitizen =
+          typeof citizenRepo.findOne === 'function'
+            ? await citizenRepo.findOne({
+                where: { id: citizenId },
+                select: { id: true, full_name: true, workplace_id: true, work_position: true },
+              })
+            : null;
         await citizenRepo.update(citizenId, citizenPatch);
+        await recordFieldChange(citizenRepo.manager, {
+          entity_type: 'citizen',
+          entity_id: citizenId,
+          before: beforeCitizen as unknown as Record<string, unknown> | null,
+          after: citizenPatch,
+          summary: beforeCitizen?.full_name ?? null,
+        });
       }
     }
 

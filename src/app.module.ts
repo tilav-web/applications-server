@@ -11,6 +11,7 @@ import { ApplicationsModule } from './modules/applications/applications.module';
 import { AuditInterceptor } from './modules/audit/audit.interceptor';
 import { AuditModule } from './modules/audit/audit.module';
 import { IpBlockMiddleware } from './modules/audit/ip-block.middleware';
+import { RequestContextMiddleware } from './modules/audit/request-context.middleware';
 import { SecurityExceptionFilter } from './modules/audit/security-exception.filter';
 import { AuthModule } from './modules/auth/auth.module';
 import { CriminalCasesModule } from './modules/criminal-cases/criminal-cases.module';
@@ -117,6 +118,6 @@ import { UsersModule } from './modules/users/users.module';
 })
 export class AppModule implements NestModule {
   configure(consumer: MiddlewareConsumer): void {
-    consumer.apply(IpBlockMiddleware).forRoutes('*');
+    consumer.apply(RequestContextMiddleware, IpBlockMiddleware).forRoutes('*');
   }
 }

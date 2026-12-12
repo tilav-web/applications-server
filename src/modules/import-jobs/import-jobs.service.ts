@@ -24,6 +24,8 @@ import type { JwtAccessPayload } from '../../common/types/jwt-payload.interface'
 import { ApplicationsImportService } from '../applications/import/applications-import.service';
 import { CriminalCasesImportService } from '../criminal-cases/criminal-cases-import.service';
 import { DetectedCrimesImportService } from '../detected-crimes/detected-crimes-import.service';
+import { runAsJob } from '../audit/audit-context';
+import { AuditService } from '../audit/audit.service';
 import { MinioService } from '../minio/minio.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { ServerErrorAlertService } from '../notifications/server-error-alert.service';
@@ -104,6 +106,8 @@ export class ImportJobsService implements OnModuleInit, OnModuleDestroy {
     private readonly statsCache?: StatisticsCacheService,
     @Optional()
     private readonly serverErrorAlert?: ServerErrorAlertService,
+    @Optional()
+    private readonly auditService?: AuditService,
   ) {}
 
   private getStatsDomainsForEntity(entityType: ImportJobEntityType): StatsDomain[] {
@@ -397,7 +401,42 @@ export class ImportJobsService implements OnModuleInit, OnModuleDestroy {
     return state;
   }
 
-  private async processImportJob(payload: ExcelImportQueuePayload): Promise<void> {
+  /**
+   * Import ishini boshlagan foydalanuvchi nomidan, source=IMPORT va request_id=jobId bilan ishga tushiradi:
+   * qator darajasidagi barcha o'zgarishlar (subscriber) shu kontekst bilan entity_change_logs ga tushadi.
+   */
+  private processImportJob(payload: ExcelImportQueuePayload): Promise<void> {
+    return runAsJob('IMPORT', payload.currentUser, payload.jobId, () =>
+      this.processImportJobInContext(payload),
+    );
+  }
+
+  private async logJobAudit(state: ImportJobState, payload: ExcelImportQueuePayload): Promise<void> {
+    if (!this.auditService) return;
+    try {
+      await this.auditService.logJobSummary({
+        job_type: `excel_import:${state.entityType}`,
+        job_id: state.jobId,
+        source: 'IMPORT',
+        status: state.status === 'COMPLETED' ? 'COMPLETED' : 'FAILED',
+        user: payload.currentUser,
+        file_name: state.fileName,
+        error: state.errorMessage ?? null,
+        duration_ms: state.elapsedMs,
+        counts: {
+          total: state.totalRows,
+          created: state.createdCount,
+          updated: state.updatedCount,
+          skipped: state.skippedCount,
+          failed: state.errorCount,
+        },
+      });
+    } catch (err) {
+      this.logger.warn(`Import audit yozuvi xatosi: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  private async processImportJobInContext(payload: ExcelImportQueuePayload): Promise<void> {
     const { jobId, entityType, filePath, skipErrors, currentUser } = payload;
     const startMs = Date.now();
     const state = (await this.loadState(jobId)) || null;
@@ -554,6 +593,7 @@ export class ImportJobsService implements OnModuleInit, OnModuleDestroy {
       state.estimatedRemainingSec = 0;
       await this.saveState(state, true);
 
+      await this.logJobAudit(state, payload);
       await this.sendCompletionNotification(state);
     } catch (err) {
       const errMsg =
@@ -593,6 +633,7 @@ export class ImportJobsService implements OnModuleInit, OnModuleDestroy {
       state.estimatedRemainingSec = null;
       await this.saveState(state, true);
 
+      await this.logJobAudit(state, payload);
       await this.sendCompletionNotification(state);
     } finally {
       if (payload.minioKey && this.minioService) {

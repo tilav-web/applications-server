@@ -12,6 +12,7 @@ import { District } from '../applications/districts/district.entity';
 import { Neighborhood } from '../applications/neighborhoods/neighborhood.entity';
 import { ApplicationStatus } from '../applications/statuses/application-status.entity';
 import { Card } from '../applications/transfers/cards/card.entity';
+import { AuditModule } from '../audit/audit.module';
 import { AuthModule } from '../auth/auth.module';
 import { DetectedCrimesModule } from '../detected-crimes/detected-crimes.module';
 import { DetectedCrime } from '../detected-crimes/entities/detected-crime.entity';
@@ -30,6 +31,7 @@ import { CriminalCasePhone } from './entities/criminal-case-phone.entity';
 
 @Module({
   imports: [
+    AuditModule,
     TypeOrmModule.forFeature([
       CriminalCase,
       CriminalCaseCard,

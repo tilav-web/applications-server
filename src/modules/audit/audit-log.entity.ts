@@ -8,6 +8,8 @@ export type AuditSeverity = 'INFO' | 'WARNING' | 'CRITICAL';
 @Index('IDX_audit_logs_action', ['action'])
 @Index('IDX_audit_logs_entity_type', ['entity_type'])
 @Index('IDX_audit_logs_severity', ['severity'])
+@Index('IDX_audit_logs_request_id', ['request_id'])
+@Index('IDX_audit_logs_entity', ['entity_type', 'entity_id'])
 export class AuditLog {
   @PrimaryGeneratedColumn('uuid')
   id!: string;
@@ -59,6 +61,13 @@ export class AuditLog {
 
   @Column({ type: 'int', default: 0 })
   duration_ms!: number;
+
+  /** Bir HTTP so'rov / fon ish bilan bog'langan entity_change_logs qatorlarini topish uchun */
+  @Column({ type: 'varchar', length: 64, nullable: true })
+  request_id!: string | null;
+
+  @Column({ type: 'varchar', length: 16, default: 'HTTP' })
+  source!: string;
 
   @CreateDateColumn({ type: 'timestamp with time zone' })
   created_at!: Date;

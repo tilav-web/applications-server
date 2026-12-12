@@ -5,7 +5,7 @@ export class UpdateAuditSettingsDto {
   @IsOptional()
   @Type(() => Number)
   @IsInt()
-  @Min(7)
+  @Min(0)
   @Max(3650)
   audit_retention_days?: number;
 

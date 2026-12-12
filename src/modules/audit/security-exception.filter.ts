@@ -8,6 +8,7 @@ import {
 } from '../../common/database/pg-exception.util';
 import type { JwtAccessPayload } from '../../common/types/jwt-payload.interface';
 import { ServerErrorAlertService } from '../notifications/server-error-alert.service';
+import { isNoiseAuditEvent } from './audit-noise.util';
 import { AuditService } from './audit.service';
 
 interface AuditedRequest extends Request {
@@ -68,6 +69,12 @@ export class SecurityExceptionFilter extends BaseExceptionFilter {
           typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : null;
 
         void this.auditService.recordTraffic(ip, method, rawPath, statusCode);
+
+        // Muddati o'tgan token (GET 401) va /auth/refresh 401: trafik hisoblanadi, lekin xavfsizlik hodisasi emas
+        if (isNoiseAuditEvent(method, rawPath, statusCode, resolvedException)) {
+          super.catch(resolvedException, host);
+          return;
+        }
 
         const bodyUsername =
           req.body && typeof (req.body as Record<string, unknown>).username === 'string'

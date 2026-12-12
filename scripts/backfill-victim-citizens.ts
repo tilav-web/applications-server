@@ -17,6 +17,8 @@ import 'reflect-metadata';
 
 import { DataSource } from 'typeorm';
 
+import { recordEntityChange } from '../src/modules/audit/audit-change.helper';
+import { withScriptAudit } from '../src/modules/audit/audit-script.helper';
 import { findVictimCitizenId } from '../src/modules/criminal-cases/criminal-cases-victim.util';
 
 interface CaseRow {
@@ -43,6 +45,14 @@ async function main(): Promise<void> {
   await ds.initialize();
 
   try {
+    await withScriptAudit('backfill-victim-citizens', ds, () => run(ds, apply));
+  } finally {
+    await ds.destroy();
+  }
+}
+
+async function run(ds: DataSource, apply: boolean): Promise<void> {
+  {
     const rows: CaseRow[] = await ds.query(
       `SELECT id, case_number, victim_full_name, victim_birth_date::text AS victim_birth_date
          FROM criminal_cases
@@ -92,12 +102,20 @@ async function main(): Promise<void> {
             WHERE id = $2 AND victim_citizen_id IS NULL`,
           [m.citizenId, m.row.id],
         );
-        updated += Array.isArray(res) ? Number(res[1] ?? 0) : 0;
+        const affected = Array.isArray(res) ? Number(res[1] ?? 0) : 0;
+        updated += affected;
+        if (affected > 0) {
+          await recordEntityChange(manager, {
+            entity_type: 'criminal_case',
+            entity_id: m.row.id,
+            action: 'UPDATE',
+            changes: { victim_citizen_id: { old: null, new: m.citizenId } },
+            summary: m.row.case_number,
+          });
+        }
       }
     });
     console.log(`Yangilandi: ${updated}`);
-  } finally {
-    await ds.destroy();
   }
 }
 
