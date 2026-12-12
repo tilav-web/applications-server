@@ -63,6 +63,8 @@ export interface CriminalCaseListQuery {
   is_solved?: string;
   date_from?: string;
   date_to?: string;
+  committed_from?: string;
+  committed_to?: string;
   min_amount?: string | number;
   max_amount?: string | number;
   sort_by?: string;
@@ -365,6 +367,20 @@ export class CriminalCasesService {
         qb.andWhere('COALESCE(cc.initiated_at, cc.registered_at, cc.created_at) <= :dateTo', {
           dateTo: to,
         });
+      }
+    }
+
+    // Sodir bo'lgan sana (committed_at) bo'yicha filtr
+    if (query.committed_from) {
+      const from = new Date(`${query.committed_from}T00:00:00+05:00`);
+      if (!Number.isNaN(from.getTime())) {
+        qb.andWhere('cc.committed_at >= :committedFrom', { committedFrom: from });
+      }
+    }
+    if (query.committed_to) {
+      const to = new Date(`${query.committed_to}T23:59:59.999+05:00`);
+      if (!Number.isNaN(to.getTime())) {
+        qb.andWhere('cc.committed_at <= :committedTo', { committedTo: to });
       }
     }
 
