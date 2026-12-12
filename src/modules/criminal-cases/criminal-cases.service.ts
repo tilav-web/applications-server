@@ -65,6 +65,8 @@ export interface CriminalCaseListQuery {
   date_to?: string;
   committed_from?: string;
   committed_to?: string;
+  crime_part?: string;
+  crime_band?: string;
   min_amount?: string | number;
   max_amount?: string | number;
   sort_by?: string;
@@ -191,6 +193,40 @@ function assertOptionalUuid(value: string | undefined, fieldName: string): strin
   return trimmed;
 }
 
+const LATIN_BAND_TO_CYRILLIC: Record<string, string> = {
+  a: 'а',
+  b: 'б',
+  v: 'в',
+  g: 'г',
+  d: 'д',
+  e: 'е',
+};
+
+/** "3" / "3-қисм" / "2,3" -> ["2","3"] (faqat raqamlar, takrorsiz). */
+export function parseCrimePartFilter(raw?: string): string[] {
+  const parts = (raw || '')
+    .split(',')
+    .map((v) => /\d{1,2}/.exec(v)?.[0])
+    .filter((v): v is string => Boolean(v))
+    .map((v) => String(Number(v)));
+  return Array.from(new Set(parts)).slice(0, 20);
+}
+
+/** "б,в" / "b" -> ["б","в"] (bitta kirill harf, lotin harflari kirillga o'giriladi). */
+export function parseCrimeBandFilter(raw?: string): string[] {
+  const bands = (raw || '')
+    .split(',')
+    .map((v) =>
+      v
+        .trim()
+        .toLowerCase()
+        .replace(/["'«»“”.\s-]/g, ''),
+    )
+    .map((v) => LATIN_BAND_TO_CYRILLIC[v] ?? v)
+    .filter((v) => /^[а-яё]$/.test(v));
+  return Array.from(new Set(bands)).slice(0, 20);
+}
+
 @Injectable()
 export class CriminalCasesService {
   constructor(
@@ -287,6 +323,19 @@ export class CriminalCasesService {
       qb.andWhere('cc.crime_id = :crimeId', { crimeId: crimeIds[0] });
     } else if (crimeIds.length > 1) {
       qb.andWhere('cc.crime_id IN (:...crimeIds)', { crimeIds });
+    }
+
+    // JK moddasi qismi ("3-қисми" -> 3) va bandi ("а, б" -> {а,б}) bo'yicha filtr
+    const crimeParts = parseCrimePartFilter(query.crime_part);
+    if (crimeParts.length > 0) {
+      qb.andWhere("substring(cc.crime_part from '[0-9]+') IN (:...crimeParts)", { crimeParts });
+    }
+    const crimeBands = parseCrimeBandFilter(query.crime_band);
+    if (crimeBands.length > 0) {
+      qb.andWhere(
+        "string_to_array(regexp_replace(lower(COALESCE(cc.crime_band, '')), '[^а-яёa-z,]', '', 'g'), ',') && CAST(:crimeBands AS text[])",
+        { crimeBands },
+      );
     }
 
     const crimeMethodIds = parseUuidFilterList(query.crime_method_id, {

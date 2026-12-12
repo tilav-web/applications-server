@@ -193,6 +193,8 @@ export interface CriminalCaseBulkFilters {
   date_to?: string;
   committed_from?: string;
   committed_to?: string;
+  crime_part?: string;
+  crime_band?: string;
   min_amount?: string | number;
   max_amount?: string | number;
 }
