@@ -38,6 +38,7 @@ import {
   parseExcelDateFlexible,
 } from './criminal-cases.utils';
 import { CriminalCasesEnrichmentService } from './criminal-cases-enrichment.service';
+import { findVictimCitizenId } from './criminal-cases-victim.util';
 import {
   CriminalCase,
   type CriminalCaseStatFlags,
@@ -661,6 +662,18 @@ export class CriminalCasesImportService {
           }
         }
 
+        // Jabrlanuvchini master citizens ga faqat ishonchli moslashda (F.I.SH. + tug'ilgan sana) bog'laymiz;
+        // topilmasa NULL (yangi fuqaro yaratilmaydi). Ism/sana o'zgarmagan bo'lsa mavjud bog'lanish saqlanadi.
+        const victimName = insights.victimFullName || existing?.victim_full_name || null;
+        const victimBirth = insights.victimBirthDate || existing?.victim_birth_date || null;
+        const victimUnchanged =
+          !!existing?.victim_citizen_id &&
+          existing.victim_full_name === victimName &&
+          existing.victim_birth_date === victimBirth;
+        const victimCitizenId = victimUnchanged
+          ? (existing?.victim_citizen_id ?? null)
+          : await findVictimCitizenId(this.criminalCaseRepo.manager, victimName, victimBirth);
+
         const payload: Partial<CriminalCase> = {
           external_stat_id: externalStatId || existing?.external_stat_id || null,
           account_type: getStr('account_type'),
@@ -708,6 +721,7 @@ export class CriminalCasesImportService {
           appeal_number_raw: insights.appealNumberRaw || existing?.appeal_number_raw || null,
           victim_full_name: insights.victimFullName || existing?.victim_full_name || null,
           victim_birth_date: insights.victimBirthDate || existing?.victim_birth_date || null,
+          victim_citizen_id: victimCitizenId,
           last_imported_at: now,
           updated_by_id: actorUserId,
         };

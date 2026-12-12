@@ -6,6 +6,7 @@ import type { ApplicationDamage } from '../../applications/damages/application-d
 import type { Transfer } from '../../applications/transfers/transfer.entity';
 import { Crime } from '../../applications/crimes/crime.entity';
 import { CrimeMethod } from '../../applications/crimes/methods/crime-method.entity';
+import { Citizen } from '../../applications/citizens/citizen.entity';
 import { District } from '../../applications/districts/district.entity';
 import { Neighborhood } from '../../applications/neighborhoods/neighborhood.entity';
 import { InvestigatingOrgan } from '../../detected-crimes/entities/investigating-organ.entity';
@@ -56,6 +57,7 @@ export interface CriminalCaseStatFlags {
 @Index('IDX_criminal_cases_damage_amount', ['damage_amount'])
 @Index('IDX_criminal_cases_has_dq_warning', ['has_data_quality_warning'])
 @Index('IDX_criminal_cases_created_by_id', ['created_by_id'])
+@Index('IDX_criminal_cases_victim_citizen_id', ['victim_citizen_id'])
 @Index('IDX_criminal_cases_is_deleted_initiated_at', ['is_deleted', 'initiated_at'])
 export class CriminalCase extends BaseEntity {
   /** 1-Shakl A ustuni (`id`, masalan 5877663) — asosiy o'zgarmas deduplikatsiya kaliti */
@@ -258,6 +260,17 @@ export class CriminalCase extends BaseEntity {
   /** Fabuladan ajratilgan jabrlanuvchi tug'ilgan sanasi */
   @Column({ name: 'victim_birth_date', type: 'date', nullable: true })
   victim_birth_date: string | null;
+
+  /**
+   * Jabrlanuvchining master `citizens` yozuvi (AGENTS §1.A.4). Faqat ishonchli moslashda
+   * (F.I.SH. + tug'ilgan sana teng, yagona nomzod) to'ldiriladi, aks holda NULL.
+   */
+  @Column({ name: 'victim_citizen_id', type: 'uuid', nullable: true })
+  victim_citizen_id: string | null;
+
+  @ManyToOne(() => Citizen, { nullable: true, onDelete: 'SET NULL' })
+  @JoinColumn({ name: 'victim_citizen_id' })
+  victim_citizen: Citizen | null;
 
   /** Ma'lumot sifati / nusxa-ko'chirish (copy-paste) ogohlantirishi */
   @Column({ name: 'has_data_quality_warning', type: 'boolean', default: false })

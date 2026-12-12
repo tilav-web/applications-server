@@ -38,6 +38,7 @@ import { Application, type SuspectTreeNode } from '../applications/application.e
 import { ApplicationStatusHistory } from '../applications/application-status-history.entity';
 import { ApplicationsResolverService } from '../applications/applications-resolver.service';
 import { Crime } from '../applications/crimes/crime.entity';
+import { Citizen } from '../applications/citizens/citizen.entity';
 import { District } from '../applications/districts/district.entity';
 import { Neighborhood } from '../applications/neighborhoods/neighborhood.entity';
 import {
@@ -787,6 +788,7 @@ export class CriminalCasesService {
         cyber_district: true,
         investigating_organ: true,
         investigator: true,
+        victim_citizen: true,
         created_by: true,
         updated_by: true,
         case_cards: { card: { bank: true } },
@@ -834,9 +836,74 @@ export class CriminalCasesService {
       order: { date: 'DESC', created_at: 'DESC' },
     });
 
+    // Detalda faqat id va F.I.SH. qaytariladi (to'liq fuqaro profili alohida endpointda)
+    if (cc.victim_citizen) {
+      cc.victim_citizen = {
+        id: cc.victim_citizen.id,
+        full_name: cc.victim_citizen.full_name,
+      } as Citizen;
+    }
+
     cc.applications = applications;
     cc.linked_applications_count = applications.length;
     return cc;
+  }
+
+  /**
+   * Fuqaro jabrlanuvchi sifatida bog'langan jinoyat ishlari (yengil ro'yxat; fabula/JSON yo'q).
+   */
+  async findByVictimCitizenId(
+    citizenId: string,
+    currentUser?: JwtAccessPayload,
+  ): Promise<
+    Array<{
+      id: string;
+      case_number: string | null;
+      crime_article_raw: string | null;
+      initiated_at: Date | null;
+      district_name: string | null;
+      is_solved: boolean;
+      damage_amount: string | null;
+      damage_currency: string | null;
+    }>
+  > {
+    const allowedDistrictIds = await getAllowedDistrictIds(this.userRepo, currentUser);
+    if (allowedDistrictIds !== null && allowedDistrictIds.length === 0) return [];
+
+    const qb = this.criminalCaseRepo
+      .createQueryBuilder('cc')
+      .leftJoin('cc.district', 'district')
+      .select([
+        'cc.id',
+        'cc.case_number',
+        'cc.crime_article_raw',
+        'cc.initiated_at',
+        'cc.is_solved',
+        'cc.damage_amount',
+        'cc.damage_currency',
+        'district.name',
+      ])
+      .where('cc.victim_citizen_id = :citizenId', { citizenId })
+      .andWhere('cc.is_deleted = false');
+    if (allowedDistrictIds !== null) {
+      qb.andWhere(
+        '(cc.district_id IN (:...allowedDistrictIds) OR cc.cyber_district_id IN (:...allowedDistrictIds))',
+        {
+          allowedDistrictIds,
+        },
+      );
+    }
+    const rows = await qb.orderBy('cc.initiated_at', 'DESC', 'NULLS LAST').take(100).getMany();
+    return rows.map((r) => ({
+      id: r.id,
+      case_number: r.case_number,
+      crime_article_raw: r.crime_article_raw,
+      initiated_at: r.initiated_at,
+      district_name: r.district?.name ?? null,
+      is_solved: r.is_solved,
+      damage_amount: r.damage_amount,
+      damage_currency: r.damage_currency,
+    }));
   }
 
   async create(dto: CreateCriminalCaseDto, currentUser?: JwtAccessPayload): Promise<CriminalCase> {

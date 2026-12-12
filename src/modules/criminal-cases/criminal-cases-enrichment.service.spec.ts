@@ -149,6 +149,37 @@ describe('CriminalCasesEnrichmentService', () => {
     expect(String(txManagerQuery.mock.calls[1][0])).toContain('HAVING COUNT(DISTINCT cc.id) >= 3');
   });
 
+  it('reanalyze re-resolves victim citizen when parsed victim changed', async () => {
+    const manager = {
+      createQueryBuilder: jest.fn().mockReturnValue({
+        select: jest.fn().mockReturnThis(),
+        where: jest.fn().mockReturnThis(),
+        andWhere: jest.fn().mockReturnThis(),
+        orderBy: jest.fn().mockReturnThis(),
+        take: jest.fn().mockReturnThis(),
+        getMany: jest.fn().mockResolvedValue([]),
+      }),
+    };
+    (criminalCaseRepo as unknown as { manager: unknown }).manager = manager;
+    criminalCaseRepo.count.mockResolvedValue(1);
+    const cc = {
+      id: 'cc-1',
+      fabula: 'фуқаро Каримов Азиз Баходирович 14.09.1990 йилда туғилган, ва бошқа',
+      victim_full_name: 'Eski Nom Boshqa',
+      victim_birth_date: '1980-01-01',
+      victim_citizen_id: 'old-citizen',
+      previous_case_numbers: [],
+    };
+    criminalCaseRepo.find.mockResolvedValueOnce([cc]).mockResolvedValue([]);
+    txManagerQuery.mockResolvedValue([]);
+
+    await service.reanalyzeAll();
+
+    expect(cc.victim_full_name).not.toBe('Eski Nom Boshqa');
+    expect(manager.createQueryBuilder).toHaveBeenCalled();
+    expect(cc.victim_citizen_id).toBeNull();
+  });
+
   it('prevents concurrent reanalyzeAll runs with ConflictException and releases lock in finally', async () => {
     let releaseFirst!: () => void;
     investigatorRepo.find.mockImplementationOnce(

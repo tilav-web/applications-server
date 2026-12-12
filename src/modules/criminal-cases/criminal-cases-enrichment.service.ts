@@ -20,6 +20,7 @@ import {
   detectCardTypeFromNumber,
   type ExtractedCardMention,
 } from './criminal-cases.utils';
+import { findVictimCitizenId } from './criminal-cases-victim.util';
 import { CriminalCase } from './entities/criminal-case.entity';
 import { CriminalCaseCard } from './entities/criminal-case-card.entity';
 import { CriminalCasePhone } from './entities/criminal-case-phone.entity';
@@ -445,8 +446,22 @@ export class CriminalCasesEnrichmentService {
           cc.platform = insights.platform || cc.platform;
           cc.appeal_channel = insights.appealChannel || cc.appeal_channel;
           cc.appeal_number_raw = insights.appealNumberRaw || cc.appeal_number_raw;
+          const prevVictimName = cc.victim_full_name;
+          const prevVictimBirth = cc.victim_birth_date;
           cc.victim_full_name = insights.victimFullName || cc.victim_full_name;
           cc.victim_birth_date = insights.victimBirthDate || cc.victim_birth_date;
+          // Ism/sana o'zgargan bo'lsa eski bog'lanish yaroqsiz: import kabi qayta moslanadi (topilmasa NULL)
+          if (
+            !cc.victim_citizen_id ||
+            prevVictimName !== cc.victim_full_name ||
+            prevVictimBirth !== cc.victim_birth_date
+          ) {
+            cc.victim_citizen_id = await findVictimCitizenId(
+              this.criminalCaseRepo.manager,
+              cc.victim_full_name,
+              cc.victim_birth_date,
+            );
+          }
           cc.fabula_search_latin = buildCriminalCaseSearchLatin({
             case_number: cc.case_number,
             external_stat_id: cc.external_stat_id,

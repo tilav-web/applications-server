@@ -208,6 +208,14 @@ export class CriminalCasesController {
     );
   }
 
+  @Get('by-victim/:citizenId')
+  findByVictimCitizen(
+    @Param('citizenId', ParseUUIDPipe) citizenId: string,
+    @CurrentUser() currentUser?: JwtAccessPayload,
+  ) {
+    return this.service.findByVictimCitizenId(citizenId, currentUser);
+  }
+
   @Get('by-neighborhood/:neighborhoodId')
   findByNeighborhood(
     @Param('neighborhoodId', ParseUUIDPipe) neighborhoodId: string,
