@@ -30,6 +30,7 @@ services:
       - ${DOWNLOADS_HOST_DIR:-../downloads}:/usr/src/app/downloads:ro
     environment:
       - PORT=3000
+      - TZ=Asia/Tashkent
       - NODE_ENV=${NODE_ENV:-production}
       - DOWNLOADS_DIR=/usr/src/app/downloads
       - COOKIE_SECURE=${COOKIE_SECURE:-true}

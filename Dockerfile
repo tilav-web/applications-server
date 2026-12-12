@@ -16,6 +16,9 @@ WORKDIR /usr/src/app
 
 ENV NODE_ENV=production
 ENV PORT=3000
+ENV TZ=Asia/Tashkent
+
+RUN apk add --no-cache tzdata
 
 COPY package*.json ./
 RUN npm ci --omit=dev && npm cache clean --force

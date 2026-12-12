@@ -7,6 +7,7 @@ import {
   buildDualScriptLikeParam,
   normalizeForDualScriptSearch,
   sqlDualScriptLike,
+  sqlDualScriptTokensLike,
 } from '../../common/utils/dual-script-search.util';
 import { escapeLikePattern, normalizePassport } from '../../common/utils/normalization.util';
 import { Application } from '../applications/application.entity';
@@ -128,6 +129,9 @@ export class IntelligenceSearchService extends IntelligenceBaseService {
     const dualQ = buildDualScriptLikeParam(q);
     const digitsQ = `%${escapeLikePattern(digits)}%`;
     const handleQ = `%${escapeLikePattern(handleClean.toLowerCase())}%`;
+    // So'z tartibidan mustaqil F.I.SH. qidiruvi ("Familiya Ism" == "Ism Familiya")
+    const citizenNameTokens = sqlDualScriptTokensLike('c.full_name', 'nameTokC', q);
+    const cardNameTokens = sqlDualScriptTokensLike('card.full_name', 'nameTokK', q);
     const perCategoryLimit = Math.min(Math.max(Number(limit) || 25, 10), 50);
 
     // 1. Fuqarolar qidiruvi
@@ -142,9 +146,10 @@ export class IntelligenceSearchService extends IntelligenceBaseService {
           OR c.pinfl ILIKE :ilikeQ
           OR c.address ILIKE :ilikeQ
           ${hasDualQ ? `OR ${sqlDualScriptLike('c.full_name', 'dualQ')} OR ${sqlDualScriptLike('c.address', 'dualQ')}` : ''}
+          ${citizenNameTokens ? `OR ${citizenNameTokens.sql}` : ''}
           ${digits.length >= 3 ? 'OR c.phone_number ILIKE :digitsQ OR c.pinfl ILIKE :digitsQ' : ''}
         )`,
-        { ilikeQ, dualQ, digitsQ },
+        { ilikeQ, dualQ, digitsQ, ...(citizenNameTokens?.params ?? {}) },
       )
       .orderBy('c.created_at', 'DESC')
       .take(perCategoryLimit);
@@ -160,9 +165,10 @@ export class IntelligenceSearchService extends IntelligenceBaseService {
           OR card.masked_number ILIKE :ilikeQ
           OR card.full_name ILIKE :ilikeQ
           ${hasDualQ ? `OR ${sqlDualScriptLike('card.full_name', 'dualQ')}` : ''}
+          ${cardNameTokens ? `OR ${cardNameTokens.sql}` : ''}
           ${digits.length >= 3 ? 'OR card.card_number ILIKE :digitsQ OR card.masked_number ILIKE :digitsQ' : ''}
         )`,
-        { ilikeQ, dualQ, digitsQ },
+        { ilikeQ, dualQ, digitsQ, ...(cardNameTokens?.params ?? {}) },
       )
       .orderBy('card.created_at', 'DESC')
       .take(perCategoryLimit);

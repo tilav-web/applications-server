@@ -3,6 +3,7 @@
  * Qonunchilik va rasmiy hujjatlar standartlariga to'liq moslangan.
  */
 
+import { toTashkentYmd } from '../../../../common/utils/tashkent-date.util';
 import { cyrillicToLatinNormalized } from '../../../../common/utils/uzbek-latin.util';
 
 const LAT_TO_CYR_MAP: Record<string, string> = {
@@ -223,9 +224,8 @@ export function formatDateUzbek(
   const d = dateInput ? new Date(dateInput) : new Date();
   if (isNaN(d.getTime())) return '';
 
-  const day = String(d.getDate()).padStart(2, '0');
-  const monthIdx = d.getMonth();
-  const year = d.getFullYear();
+  const [year, month, day] = toTashkentYmd(d).split('-');
+  const monthIdx = Number(month) - 1;
 
   if (script === 'lotin') {
     return `«${day}» ${MONTHS_LOTIN[monthIdx]} ${year} yil`;

@@ -9,6 +9,7 @@ import {
   IsOptional,
   IsString,
   IsUUID,
+  Min,
   ValidateNested,
 } from 'class-validator';
 
@@ -34,6 +35,7 @@ export class CreateApplicationDamageDto {
   payment_provider_id?: string | null;
 
   @IsNumber()
+  @Min(1)
   amount: number;
 
   @IsOptional()

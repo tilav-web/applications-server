@@ -75,6 +75,29 @@ describe('buildTemplateContext (Official Word Document Data Builder)', () => {
     expect(krillCtx.total_amount_words).toContain('миллион');
   });
 
+  it('prints masked cards (card_number NULL) from masked_number instead of blanks', () => {
+    const masked = { id: 'c1', card_number: null, masked_number: '860012******1234' };
+    const transfer = {
+      id: 'tr-1',
+      amount: 1000,
+      currency: 'UZS',
+      sender_card: masked,
+      receiver_card: { id: 'c2', card_number: null, masked_number: '9860********5678' },
+    } as unknown as Transfer;
+    const app = { id: 'app-masked', card: masked, transfer } as unknown as Application;
+
+    const ctx = buildTemplateContext(app, [transfer], null, 'lotin') as unknown as {
+      transfers: Array<{ from_card: string; to_card: string }>;
+      victim_card: { masked_number: string };
+    };
+    const json = JSON.stringify(ctx);
+    expect(json).toContain('860012******1234');
+    expect(json).toContain('9860********5678');
+    expect(ctx.transfers[0].from_card).toBe('860012******1234');
+    expect(ctx.transfers[0].to_card).toBe('9860********5678');
+    expect(ctx.victim_card.masked_number).toBe('860012******1234');
+  });
+
   it('falls back to primary foreign-currency transfer amount when no UZS loss exists, unless primary is transit', () => {
     const usdApp = {
       id: 'app-usd',

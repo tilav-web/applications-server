@@ -1,3 +1,4 @@
+import { tashkentDayEnd, tashkentDayStart, toTashkentYmd } from '../../common/utils/tashkent-date.util';
 import {
   BadRequestException,
   Injectable,
@@ -343,18 +344,18 @@ export class AuditService implements OnModuleInit, OnModuleDestroy {
       qb.andWhere('log.is_success = :isSuccess', { isSuccess: q.is_success === 'true' });
     }
     if (q.date_from?.trim()) {
-      const start = new Date(q.date_from.trim());
+      const rawFrom = q.date_from.trim();
+      const start = /^\d{4}-\d{2}-\d{2}$/.test(rawFrom)
+        ? tashkentDayStart(rawFrom)
+        : new Date(rawFrom);
       if (!Number.isNaN(start.getTime())) {
         qb.andWhere('log.created_at >= :dateFrom', { dateFrom: start });
       }
     }
     if (q.date_to?.trim()) {
       const rawTo = q.date_to.trim();
-      const end = new Date(rawTo);
+      const end = /^\d{4}-\d{2}-\d{2}$/.test(rawTo) ? tashkentDayEnd(rawTo) : new Date(rawTo);
       if (!Number.isNaN(end.getTime())) {
-        if (rawTo.length <= 10) {
-          end.setHours(23, 59, 59, 999);
-        }
         qb.andWhere('log.created_at <= :dateTo', { dateTo: end });
       }
     }
@@ -527,7 +528,7 @@ export class AuditService implements OnModuleInit, OnModuleDestroy {
       try {
         const jsonBuf = Buffer.from(JSON.stringify(oldLogs), 'utf8');
         const gzBuf = await gzipAsync(jsonBuf);
-        const dateTag = new Date().toISOString().slice(0, 10);
+        const dateTag = toTashkentYmd(new Date());
         const fileName = `audit_archive_${dateTag}_${Date.now()}.json.gz`;
         const key = `audit-archives/${fileName}`;
         await this.minioService.uploadBuffer(gzBuf, key, 'application/gzip', fileName);
@@ -636,7 +637,7 @@ export class AuditService implements OnModuleInit, OnModuleDestroy {
       row.getCell('status_code').alignment = { horizontal: 'center', vertical: 'middle' };
     });
 
-    const fileName = `audit_jurnal_${new Date().toISOString().slice(0, 10)}.xlsx`;
+    const fileName = `audit_jurnal_${toTashkentYmd(new Date())}.xlsx`;
     res.setHeader(
       'Content-Type',
       'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',

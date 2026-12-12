@@ -5,6 +5,7 @@ import { Injectable, InternalServerErrorException } from '@nestjs/common';
 import * as ExcelJS from 'exceljs';
 
 import { sanitizeExcelValue } from '../../../common/utils/excel-style.util';
+import { toTashkentYmd } from '../../../common/utils/tashkent-date.util';
 import { Application, SuspectTreeNode } from '../application.entity';
 import { Transfer } from '../transfers/transfer.entity';
 
@@ -261,10 +262,7 @@ export class CyberControlShablonExcelService {
     if (Number.isNaN(d.getTime()) || d.getTime() > now.getTime()) {
       d = now;
     }
-    const y = d.getFullYear();
-    const m = String(d.getMonth() + 1).padStart(2, '0');
-    const day = String(d.getDate()).padStart(2, '0');
-    return `${y}-${m}-${day}`;
+    return toTashkentYmd(d);
   }
 
   private formatPhone(raw: string): string {

@@ -13,12 +13,19 @@ import {
 import { getAllowedDistrictIds } from '../../common/utils/district-scope.util';
 import { sanitizeExcelValue } from '../../common/utils/excel-style.util';
 import { formatAmountFilterLabel } from '../../common/utils/report-filter.util';
+import {
+  resolveTashkentRange,
+  tashkentDayEnd,
+  tashkentDayStart,
+  toTashkentYmd,
+} from '../../common/utils/tashkent-date.util';
 import { Crime } from '../applications/crimes/crime.entity';
 import { CrimeMethod } from '../applications/crimes/methods/crime-method.entity';
 import { District } from '../applications/districts/district.entity';
 import { QASHQADARYO_ORDERED_DISTRICTS } from '../applications/reports/applications-reports.service';
 import { StatisticsCacheService } from '../redis/statistics-cache.service';
 import { User } from '../users/user.entity';
+import { effectiveProceduralStage } from './criminal-cases.utils';
 import { CriminalCase } from './entities/criminal-case.entity';
 
 const UNKNOWN_DISTRICT_ID = '__UNASSIGNED__';
@@ -145,46 +152,30 @@ export class CriminalCasesStatisticsService {
     endDate?: string,
   ): { start: Date; end: Date } {
     const now = new Date();
-    let start: Date;
-    let end: Date = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
+    let { start, end } = resolveTashkentRange('month', undefined, undefined, now) as {
+      start: Date;
+      end: Date;
+    };
 
-    if (period === 'today') {
-      start = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
-    } else if (period === 'week') {
-      start = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
-      start.setHours(0, 0, 0, 0);
-    } else if (period === 'month') {
-      start = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0);
-      end = new Date(now.getFullYear(), now.getMonth() + 1, 0, 23, 59, 59, 999);
-    } else if (period === 'year') {
-      start = new Date(now.getFullYear(), 0, 1, 0, 0, 0, 0);
-      end = new Date(now.getFullYear(), 11, 31, 23, 59, 59, 999);
-    } else if (period === 'custom' && startDate) {
-      start = new Date(`${startDate.slice(0, 10)}T00:00:00+05:00`);
-      if (Number.isNaN(start.getTime())) {
-        start = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0);
-      }
-      if (endDate) {
-        const parsedEnd = new Date(`${endDate.slice(0, 10)}T23:59:59.999+05:00`);
-        if (!Number.isNaN(parsedEnd.getTime())) {
-          end = parsedEnd;
-        }
+    if (period === 'all') {
+      start = tashkentDayStart('2020-01-01');
+      end = tashkentDayEnd(toTashkentYmd(now));
+    } else if (period === 'custom') {
+      const r = resolveTashkentRange('custom', startDate, endDate, now);
+      if (r) {
+        start = r.start;
+        end = r.end;
       }
       const maxSpanMs = 5 * 366 * 24 * 60 * 60 * 1000;
-      if (end.getTime() < start.getTime()) {
-        const tmp = start;
-        start = new Date(end.getTime());
-        start.setHours(0, 0, 0, 0);
-        end = new Date(tmp.getTime());
-        end.setHours(23, 59, 59, 999);
-      }
       if (end.getTime() - start.getTime() > maxSpanMs) {
         start = new Date(end.getTime() - maxSpanMs);
       }
-    } else if (period === 'all') {
-      start = new Date(2020, 0, 1, 0, 0, 0, 0);
-    } else {
-      start = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0);
+    } else if (['today', 'week', 'month', 'year'].includes(period)) {
+      const r = resolveTashkentRange(period, undefined, undefined, now);
+      if (r) {
+        start = r.start;
+        end = r.end;
+      }
     }
 
     return { start, end };
@@ -230,7 +221,8 @@ export class CriminalCasesStatisticsService {
       return this.computeDistrictReport(period, startDate, endDate, assignedDistrictIds, filters);
     }
     return this.statsCache.getOrCompute({
-      domains: ['criminal_cases'],
+      // has_apps (arizalar bilan bog'langanlik) arizalar jadvaliga bog'liq
+      domains: ['criminal_cases', 'applications'],
       endpoint: 'cc-district-report',
       scopeKey: this.statsCache.buildScopeKey(assignedDistrictIds),
       params: {
@@ -473,7 +465,7 @@ export class CriminalCasesStatisticsService {
       const amount = getUzsLoss(c.damage_amount, c.damage_currency);
       const isSolved = Boolean(c.is_solved);
       const isLinked = Boolean(c.has_apps);
-      const stage = c.procedural_stage || (isSolved ? 'SENT_TO_COURT' : 'SUSPENDED_UNKNOWN');
+      const stage = effectiveProceduralStage(c.procedural_stage, isSolved);
 
       if (!this.matchesDistrictReportFilters(c, { amount, isSolved, isLinked, stage }, filters)) {
         continue;
@@ -886,7 +878,7 @@ export class CriminalCasesStatisticsService {
       cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE2E8F0' } };
     });
 
-    const dateTag = new Date().toISOString().slice(0, 10);
+    const dateTag = toTashkentYmd(new Date());
     const safePeriod = String(report.period || 'all').replace(/[^a-zA-Z0-9_-]/g, '') || 'all';
     const fileName = `Jinoyat_Ishlari_Tumanlar_Statistikasi_${safePeriod}_${dateTag}.xlsx`;
     params.res.setHeader(

@@ -27,6 +27,11 @@ import {
 } from '../../common/utils/dual-script-search.util';
 import { escapeLikePattern, isPgUniqueViolation } from '../../common/utils/normalization.util';
 import { parseUuidFilterList } from '../../common/utils/report-filter.util';
+import {
+  tashkentDayEnd,
+  tashkentDayStart,
+  toTashkentYmd,
+} from '../../common/utils/tashkent-date.util';
 import { IntelligenceSyncService } from '../intelligence/intelligence-sync.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { SlaQueueService } from '../notifications/sla-queue.service';
@@ -47,6 +52,7 @@ import {
 } from './applications-statistics.service';
 import { ApplicationCustomField } from './custom-fields/application-custom-field.entity';
 import { ApplicationDamage } from './damages/application-damage.entity';
+import { pickDamageCounterparty } from './damages/damage-counterparty.util';
 import type {
   CreateApplicationDamageDto,
   CreateApplicationDto,
@@ -174,13 +180,16 @@ export class ApplicationsService {
         if (matchedProvider) providerId = matchedProvider.id;
       }
 
+      const damageType = d.damage_type || ApplicationDamageType.ONLINE_CREDIT;
+      const counterparty = pickDamageCounterparty(damageType, bankId, providerId);
+
       entities.push(
         damageRepo.create({
           application_id: applicationId,
-          damage_type: d.damage_type || ApplicationDamageType.ONLINE_CREDIT,
+          damage_type: damageType,
           organization_name: orgName,
-          bank_id: bankId,
-          payment_provider_id: providerId,
+          bank_id: counterparty.bank_id,
+          payment_provider_id: counterparty.payment_provider_id,
           amount,
           currency: (d.currency || 'UZS').trim().toUpperCase() || 'UZS',
           contract_number: d.contract_number?.trim() || null,
@@ -790,28 +799,25 @@ export class ApplicationsService {
       );
     }
 
-    if (date && date.trim()) {
-      const dStr = date.trim();
-      qb.andWhere("TO_CHAR(COALESCE(app.date, app.created_at), 'YYYY-MM-DD') = :filterDate", {
-        filterDate: dStr,
+    const ymdRe = /^\d{4}-\d{2}-\d{2}/;
+    if (date && ymdRe.test(date.trim())) {
+      const dStr = date.trim().slice(0, 10);
+      qb.andWhere(
+        'COALESCE(app.date, app.created_at) >= :filterDayStart AND COALESCE(app.date, app.created_at) <= :filterDayEnd',
+        { filterDayStart: tashkentDayStart(dStr), filterDayEnd: tashkentDayEnd(dStr) },
+      );
+    }
+
+    if (date_from && ymdRe.test(date_from.trim())) {
+      qb.andWhere('COALESCE(app.date, app.created_at) >= :date_from', {
+        date_from: tashkentDayStart(date_from.trim().slice(0, 10)),
       });
     }
 
-    if (date_from && date_from.trim()) {
-      const parsedFrom = new Date(date_from.trim());
-      if (!Number.isNaN(parsedFrom.getTime())) {
-        qb.andWhere('COALESCE(app.date, app.created_at) >= :date_from', {
-          date_from: parsedFrom,
-        });
-      }
-    }
-
-    if (date_to && date_to.trim()) {
-      const dTo = new Date(date_to.trim());
-      if (!Number.isNaN(dTo.getTime())) {
-        dTo.setHours(23, 59, 59, 999);
-        qb.andWhere('COALESCE(app.date, app.created_at) <= :date_to', { date_to: dTo });
-      }
+    if (date_to && ymdRe.test(date_to.trim())) {
+      qb.andWhere('COALESCE(app.date, app.created_at) <= :date_to', {
+        date_to: tashkentDayEnd(date_to.trim().slice(0, 10)),
+      });
     }
 
     const lossSubquery = `((SELECT COALESCE(SUM(t.amount), 0) FROM transfers t WHERE (t.id = app.transfer_id OR t.application_id = app.id) AND COALESCE(t.is_transit, false) = false AND (t.currency IS NULL OR UPPER(t.currency) = 'UZS')) + (SELECT COALESCE(SUM(d.amount), 0) FROM application_damages d WHERE d.application_id = app.id AND (d.currency IS NULL OR UPPER(d.currency) = 'UZS')))`;
@@ -1372,7 +1378,7 @@ export class ApplicationsService {
     const workbook = await this.excelService.generateWorkbook(exportItems, extraTransfersMap);
 
     const now = new Date();
-    const dateStr = now.toISOString().slice(0, 10);
+    const dateStr = toTashkentYmd(now);
     const fileName = `Arizalar_Hisoboti_${dateStr}.xlsx`;
 
     res.setHeader(
@@ -1469,7 +1475,7 @@ export class ApplicationsService {
       extraTransfersMap,
     );
 
-    const dateStr = new Date().toISOString().slice(0, 10);
+    const dateStr = toTashkentYmd(new Date());
     const fileName = `murojaat_shablon_${dateStr}.xlsx`;
 
     res.setHeader(
@@ -1906,7 +1912,11 @@ export class ApplicationsService {
         const prevRepeatType = application.repeat_type;
         const prevParentId = application.parent_application_id;
 
-        Object.assign(application, applicationData, resolved);
+        // Aniq `status_id: null` / `status: null` saqlangan statusni o'chirib yubormasligi kerak
+        const safeApplicationData = { ...applicationData } as Record<string, unknown>;
+        if (safeApplicationData.status_id == null) delete safeApplicationData.status_id;
+        if (safeApplicationData.status == null) delete safeApplicationData.status;
+        Object.assign(application, safeApplicationData, resolved);
 
         if (dto.repeat_type !== undefined || dto.parent_application_id !== undefined) {
           const nextRepeatType = dto.repeat_type ?? application.repeat_type;

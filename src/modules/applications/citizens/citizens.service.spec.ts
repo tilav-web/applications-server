@@ -234,20 +234,44 @@ describe('CitizensService', () => {
       expect(citizenRepo.save).not.toHaveBeenCalled();
     });
 
-    it('deduplicates 3-part citizen full_name across Cyrillic and Latin scripts', async () => {
+    it('deduplicates 3-part citizen full_name across scripts and word order only when birth_date matches', async () => {
       const existing = {
         id: 'cit-cyr',
         full_name: 'Сафарова Шахло Фахриддин қизи',
+        birth_date: '1990-05-01',
       } as Citizen;
       citizenRepo.createQueryBuilder.mockReturnValueOnce(
-        createMockQb({ getOne: jest.fn().mockResolvedValue(existing) }),
+        createMockQb({ getMany: jest.fn().mockResolvedValue([existing]) }),
       );
 
       const res = await service.create({
-        full_name: 'Safarova Shahlo Faxriddin qizi',
+        full_name: 'Shahlo Safarova Faxriddin qizi',
+        birth_date: '1990-05-01',
       });
 
       expect(res).toBe(existing);
+      expect(citizenRepo.save).not.toHaveBeenCalled();
+    });
+
+    it('does NOT merge by name alone when birth_date is missing; picks the oldest of identical candidates', async () => {
+      const mkCand = (id: string) =>
+        ({ id, full_name: 'Safarova Shahlo Faxriddin qizi', birth_date: '1990-05-01' }) as Citizen;
+      const qb = createMockQb({
+        getMany: jest.fn().mockResolvedValue([mkCand('a'), mkCand('b')]),
+      });
+      citizenRepo.createQueryBuilder.mockReturnValue(qb);
+
+      await service.create({ full_name: 'Safarova Shahlo Faxriddin qizi' });
+      expect(qb.getMany).not.toHaveBeenCalled();
+      expect(citizenRepo.save).toHaveBeenCalledTimes(1);
+
+      citizenRepo.save.mockClear();
+      await service.create({
+        full_name: 'Safarova Shahlo Faxriddin qizi',
+        birth_date: '1990-05-01',
+      });
+      expect(qb.getMany).toHaveBeenCalled();
+      expect(qb.orderBy).toHaveBeenCalledWith('c.created_at', 'ASC');
       expect(citizenRepo.save).not.toHaveBeenCalled();
     });
 
@@ -323,6 +347,7 @@ describe('CitizensService', () => {
       expect(qb.andWhere).toHaveBeenCalledWith(expect.stringContaining('ILIKE :q'), {
         q: '%100\\%\\_test\\\\name%',
         qNorm: '%100\\%\\_test\\\\name%',
+        qTok0: '%100\\%\\_test\\\\name%',
       });
       expect(qb.andWhere).toHaveBeenCalledWith('citizen.passport ILIKE :passport', {
         passport: '%AB\\_12\\%%',

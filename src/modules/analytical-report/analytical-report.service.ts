@@ -5,6 +5,7 @@ import type { Repository, SelectQueryBuilder } from 'typeorm';
 import type { JwtAccessPayload } from '../../common/types/jwt-payload.interface';
 import { classifyCrimeCategory } from '../../common/utils/crime-category.util';
 import { getAllowedDistrictIds } from '../../common/utils/district-scope.util';
+import { tashkentDayEnd, tashkentDayStart } from '../../common/utils/tashkent-date.util';
 import { Application } from '../applications/application.entity';
 import { ApplicationsStatisticsService } from '../applications/applications-statistics.service';
 import { CriminalCase } from '../criminal-cases/entities/criminal-case.entity';
@@ -35,15 +36,8 @@ export const DEFAULT_CLOSING_TEXT =
 
 const lowerFirst = (s: string) => (s ? s.charAt(0).toLowerCase() + s.slice(1) : s);
 
-function localDayStart(iso: string): Date {
-  const [y, m, d] = iso.split('-').map(Number);
-  return new Date(y, m - 1, d, 0, 0, 0, 0);
-}
-
-function localDayEnd(iso: string): Date {
-  const [y, m, d] = iso.split('-').map(Number);
-  return new Date(y, m - 1, d, 23, 59, 59, 999);
-}
+const localDayStart = (iso: string): Date => tashkentDayStart(iso.slice(0, 10));
+const localDayEnd = (iso: string): Date => tashkentDayEnd(iso.slice(0, 10));
 
 @Injectable()
 export class AnalyticalReportService {

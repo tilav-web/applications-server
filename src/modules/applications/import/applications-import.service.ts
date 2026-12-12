@@ -20,7 +20,9 @@ import type { JwtAccessPayload } from '../../../common/types/jwt-payload.interfa
 import { getAllowedDistrictIds } from '../../../common/utils/district-scope.util';
 import {
   normalizeForDualScriptSearch,
-  sqlDualScriptEquals,
+  pickNameBirthMatch,
+  splitNormalizedNameTokens,
+  sqlDualScriptTokensLike,
 } from '../../../common/utils/dual-script-search.util';
 import { DESTINATION_TYPE_LABELS } from '../../../common/utils/excel-style.util';
 import { formatUzbekName } from '../../../common/utils/name-formatter.util';
@@ -31,6 +33,7 @@ import {
   normalizePinfl,
   normalizeUzPhone,
 } from '../../../common/utils/normalization.util';
+import { toTashkentYmd } from '../../../common/utils/tashkent-date.util';
 import type { ImportProgressCallback } from '../../import-jobs/import-job.types';
 import { IntelligenceSyncService } from '../../intelligence/intelligence-sync.service';
 import { SlaQueueService } from '../../notifications/sla-queue.service';
@@ -2766,13 +2769,23 @@ export class ApplicationsImportService {
         }
       }
     }
-    if (!existing && rowFullName) {
-      const normName = normalizeForDualScriptSearch(rowFullName);
-      if (normName.split(' ').filter(Boolean).length >= 3) {
-        const byExactName = await citizenRepo
+    // Faqat ism bo'yicha birlashtirish: tug'ilgan sana ikkala tomonda bor va teng bo'lsa,
+    // bir nechta bir xil nomzod bo'lsa eng eskisi (so'z tartibidan qat'i nazar).
+    if (!existing && rowFullName && row.citizenBirthDate) {
+      const nameCond = sqlDualScriptTokensLike('c.full_name', 'nameTok', rowFullName);
+      if (nameCond && splitNormalizedNameTokens(rowFullName).length >= 3) {
+        const nameCandidates = await citizenRepo
           .createQueryBuilder('c')
-          .where(sqlDualScriptEquals('c.full_name', 'normName'), { normName })
-          .getOne();
+          .where(nameCond.sql, nameCond.params)
+          .andWhere('c.birth_date = :bDate', { bDate: row.citizenBirthDate })
+          .orderBy('c.created_at', 'ASC')
+          .take(20)
+          .getMany();
+        const byExactName = pickNameBirthMatch(nameCandidates, rowFullName, {
+          passport: row.citizenPassport,
+          pinfl: row.citizenPinfl,
+          phone: row.citizenPhone,
+        });
         if (byExactName) {
           const noPassportConflict =
             !row.citizenPassport ||
@@ -3439,7 +3452,7 @@ export class ApplicationsImportService {
       );
       const rawBuf = await errorWb.xlsx.writeBuffer();
       errorReportBase64 = Buffer.from(rawBuf).toString('base64');
-      const today = new Date().toISOString().slice(0, 10);
+      const today = toTashkentYmd(new Date());
       errorReportFileName = `Xatoli_qatorlar_${today}.xlsx`;
     }
 

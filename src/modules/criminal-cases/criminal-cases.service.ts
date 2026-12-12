@@ -3,6 +3,7 @@ import {
   ConflictException,
   ForbiddenException,
   Injectable,
+  Logger,
   NotFoundException,
   Optional,
 } from '@nestjs/common';
@@ -26,6 +27,12 @@ import {
   parseOptionalReportNumber,
   parseUuidFilterList,
 } from '../../common/utils/report-filter.util';
+import {
+  resolveTashkentRange,
+  tashkentDayEnd,
+  tashkentDayStart,
+  toTashkentYmd,
+} from '../../common/utils/tashkent-date.util';
 import { cyrillicToLatinNormalized } from '../../common/utils/uzbek-latin.util';
 import { Application, type SuspectTreeNode } from '../applications/application.entity';
 import { ApplicationStatusHistory } from '../applications/application-status-history.entity';
@@ -40,7 +47,16 @@ import {
 import { InvestigatingOrgan } from '../detected-crimes/entities/investigating-organ.entity';
 import { Investigator } from '../detected-crimes/entities/investigator.entity';
 import { User } from '../users/user.entity';
-import { buildCriminalCaseSearchLatin, extractCardNumbersFromText } from './criminal-cases.utils';
+import {
+  buildCriminalCaseSearchLatin,
+  effectiveProceduralStage,
+  extractCardMentionsWithRole,
+  extractCardNumbersFromText,
+  extractDamageFromText,
+  extractPhoneNumbersFromText,
+  reconcileProceduralStageWithSolved,
+} from './criminal-cases.utils';
+import { CriminalCasesEnrichmentService } from './criminal-cases-enrichment.service';
 import type {
   BulkCriminalCaseIdsDto,
   CreateCriminalCaseDto,
@@ -136,52 +152,34 @@ function resolveDateWindow(query?: { period?: string; startDate?: string; endDat
   to: Date | null;
 } {
   const period = (query?.period || 'all').toLowerCase();
-  const now = new Date();
-
-  if (period === 'all') {
-    return { from: null, to: null };
-  }
 
   if (period === 'custom') {
-    const from = query?.startDate ? new Date(`${query.startDate}T00:00:00+05:00`) : null;
-    const to = query?.endDate ? new Date(`${query.endDate}T23:59:59.999+05:00`) : null;
+    const ymdRe = /^\d{4}-\d{2}-\d{2}/;
+    const from =
+      query?.startDate && ymdRe.test(query.startDate)
+        ? tashkentDayStart(query.startDate.slice(0, 10))
+        : null;
+    const to =
+      query?.endDate && ymdRe.test(query.endDate)
+        ? tashkentDayEnd(query.endDate.slice(0, 10))
+        : null;
     return {
       from: from && !Number.isNaN(from.getTime()) ? from : null,
       to: to && !Number.isNaN(to.getTime()) ? to : null,
     };
   }
 
-  const endOfDay = new Date(now);
-  endOfDay.setHours(23, 59, 59, 999);
-
-  if (period === 'today') {
-    const start = new Date(now);
-    start.setHours(0, 0, 0, 0);
-    return { from: start, to: endOfDay };
-  }
-
-  if (period === 'week') {
-    const start = new Date(now);
-    start.setDate(start.getDate() - 7);
-    start.setHours(0, 0, 0, 0);
-    return { from: start, to: endOfDay };
-  }
-
-  if (period === 'month') {
-    const start = new Date(now.getFullYear(), now.getMonth(), 1);
-    return { from: start, to: endOfDay };
-  }
-
-  if (period === 'year') {
-    const start = new Date(now.getFullYear(), 0, 1);
-    return { from: start, to: endOfDay };
-  }
-
-  return { from: null, to: null };
+  const range = resolveTashkentRange(period);
+  if (!range) return { from: null, to: null };
+  // Oy/yil/hafta/bugun: oxiri bugun kuni (Toshkent) tugaydi.
+  return { from: range.start, to: tashkentDayEnd(toTashkentYmd(new Date())) };
 }
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MAX_BULK_FILTER_DELETE = 2000;
+const FABULA_PREVIEW_LENGTH = 200;
+/** Statistikadagi effectiveProceduralStage bilan bir xil: NULL bosqich is_solved ga qarab */
+const EFFECTIVE_STAGE_SQL = `COALESCE(cc.procedural_stage, CASE WHEN cc.is_solved THEN 'SENT_TO_COURT' ELSE 'SUSPENDED_UNKNOWN' END)`;
 
 function assertOptionalUuid(value: string | undefined, fieldName: string): string | undefined {
   if (!value) return undefined;
@@ -252,17 +250,160 @@ export class CriminalCasesService {
     private readonly userRepo: Repository<User>,
     @Optional()
     private readonly resolverService?: ApplicationsResolverService,
+    @Optional()
+    private readonly enrichmentService?: CriminalCasesEnrichmentService,
   ) {}
 
+  private readonly logger = new Logger(CriminalCasesService.name);
+
+  /**
+   * Qo'lda kiritilgan/tahrirlangan ish zarari: bog'langan zarar (application_damages) va
+   * o'tkazmalar (transfers) yig'indisi (UZS); bo'lmasa fabuladan ajratib olinadi; bo'lmasa
+   * mavjud qiymat saqlanadi.
+   */
+  private async recomputeDamageInTransaction(
+    manager: EntityManager,
+    criminalCaseId: string,
+    fabula: string | null,
+  ): Promise<void> {
+    const rows = (await manager.query<unknown>(
+      `SELECT
+         COALESCE((SELECT SUM(amount) FROM application_damages
+                    WHERE criminal_case_id = $1 AND COALESCE(currency, 'UZS') = 'UZS'), 0)
+         + COALESCE((SELECT SUM(amount) FROM transfers
+                    WHERE criminal_case_id = $1 AND COALESCE(is_transit, false) = false
+                      AND COALESCE(currency, 'UZS') = 'UZS'), 0) AS total`,
+      [criminalCaseId],
+    )) as Array<{ total: string | number | null }>;
+    const linkedTotal = Number(rows?.[0]?.total ?? 0);
+
+    let amount: number | null = null;
+    let currency = 'UZS';
+    if (Number.isFinite(linkedTotal) && linkedTotal > 0) {
+      amount = linkedTotal;
+    } else {
+      const extracted = extractDamageFromText(fabula);
+      if (extracted.damageAmount !== null) {
+        amount = extracted.damageAmount;
+        currency = extracted.damageCurrency;
+      }
+    }
+    if (amount === null) return;
+    await manager.getRepository(CriminalCase).update(criminalCaseId, {
+      damage_amount: amount.toFixed(2),
+      damage_currency: currency,
+    });
+  }
+
+  /** Fabuladagi karta/telefonlarni master jadvalga bog'laydi (xatolik saqlashni to'xtatmaydi). */
+  private async syncFabulaEntities(criminalCaseId: string, fabula: string | null): Promise<void> {
+    if (!this.enrichmentService) return;
+    try {
+      await this.enrichmentService.syncCardsAndPhonesForCases([
+        {
+          criminalCaseId,
+          cards: extractCardMentionsWithRole(fabula),
+          phoneNumbers: extractPhoneNumbersFromText(fabula),
+        },
+      ]);
+    } catch (err) {
+      this.logger.warn(
+        `Karta/telefon sinxronlash xatosi (${criminalCaseId}): ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+
   private async runInTransaction<T>(
-    work: (ccRepo: Repository<CriminalCase>, appRepo: Repository<Application>) => Promise<T>,
+    work: (
+      ccRepo: Repository<CriminalCase>,
+      appRepo: Repository<Application>,
+      historyRepo: Repository<ApplicationStatusHistory>,
+    ) => Promise<T>,
   ): Promise<T> {
     if (this.criminalCaseRepo.manager?.transaction) {
       return this.criminalCaseRepo.manager.transaction(async (manager) =>
-        work(manager.getRepository(CriminalCase), manager.getRepository(Application)),
+        work(
+          manager.getRepository(CriminalCase),
+          manager.getRepository(Application),
+          manager.getRepository(ApplicationStatusHistory),
+        ),
       );
     }
-    return work(this.criminalCaseRepo, this.applicationRepo);
+    return work(this.criminalCaseRepo, this.applicationRepo, this.statusHistoryRepo);
+  }
+
+  /**
+   * Jinoyat ishi o'chirilganda yoki ariza ishdan uzilganda: FK ni uzadi va linkApplications
+   * o'rnatgan holatni qaytaradi:
+   * - status faqat hali «Jinoyat ishi qo'zg'atildi» bo'lsa tiklanadi (oldingi status tarixdan,
+   *   topilmasa default status);
+   * - decision_number/decision_date faqat decision_number shu ishning raqamiga teng bo'lsa tozalanadi;
+   * - har bir tiklash uchun status-history yozuvi qoldiriladi.
+   */
+  private async releaseApplicationsFromCases(
+    appRepo: Repository<Application>,
+    historyRepo: Repository<ApplicationStatusHistory>,
+    cases: Array<{ id: string; case_number: string | null }>,
+    actorId: string | null,
+    onlyApplicationId?: string,
+  ): Promise<void> {
+    if (cases.length === 0) return;
+    const caseById = new Map(cases.map((c) => [c.id, c]));
+    const apps = await appRepo.find({
+      where: {
+        criminal_case_id: In(cases.map((c) => c.id)),
+        ...(onlyApplicationId ? { id: onlyApplicationId } : {}),
+      },
+    });
+    if (apps.length === 0) return;
+
+    const statuses = await this.statusRepo.find();
+    const initiated = await this.findInitiatedApplicationStatus(statuses);
+    const defaultStatus =
+      statuses.find((st) => st.is_default) ||
+      statuses.find((st) => (st.code || '').trim().toUpperCase() === 'YANGI') ||
+      null;
+
+    for (const app of apps) {
+      const cc = app.criminal_case_id ? caseById.get(app.criminal_case_id) : undefined;
+      const patch: Partial<Application> = { criminal_case_id: null };
+
+      if (cc?.case_number && app.decision_number === cc.case_number) {
+        patch.decision_number = null;
+        patch.decision_date = null;
+      }
+
+      if (initiated && app.status_id === initiated.id) {
+        const linkRow = await historyRepo.findOne({
+          where: { application_id: app.id, to_status_id: initiated.id },
+          order: { created_at: 'DESC' },
+        });
+        const previous = linkRow?.from_status_id
+          ? statuses.find((st) => st.id === linkRow.from_status_id)
+          : undefined;
+        const target = previous && previous.id !== initiated.id ? previous : defaultStatus;
+        if (target && target.id !== initiated.id) {
+          patch.status_id = target.id;
+          patch.status = target.code || target.name;
+          await historyRepo.save(
+            historyRepo.create({
+              application_id: app.id,
+              action: 'STATUS_CHANGED',
+              from_status_id: initiated.id,
+              from_status_name: initiated.name,
+              to_status_id: target.id,
+              to_status_name: target.name,
+              decision_number: null,
+              decision_date: null,
+              note: `Jinoyat ishi bog'lanishi bekor qilindi (ЖИ № ${cc?.case_number || app.criminal_case_id})`,
+              changed_by_id: actorId,
+            }),
+          );
+        }
+      }
+
+      await appRepo.update(app.id, patch as never);
+    }
   }
 
   private assertCanWrite(currentUser?: JwtAccessPayload): void {
@@ -333,8 +474,10 @@ export class CriminalCasesService {
     const crimeBands = parseCrimeBandFilter(query.crime_band);
     if (crimeBands.length > 0) {
       qb.andWhere(
-        "string_to_array(regexp_replace(lower(COALESCE(cc.crime_band, '')), '[^а-яёa-z,]', '', 'g'), ',') && CAST(:crimeBands AS text[])",
-        { crimeBands },
+        // Ikki tomon ham bitta alifboga (lotin, uz_search_norm) keltiriladi: bazada band lotin ("v")
+        // yoki kirill ("в") yozilgan bo'lishidan qat'i nazar mos keladi.
+        "string_to_array(regexp_replace(uz_search_norm(COALESCE(cc.crime_band, '')), '[^a-z,]', '', 'g'), ',') && CAST(:crimeBands AS text[])",
+        { crimeBands: crimeBands.map((b) => normalizeForDualScriptSearch(b)) },
       );
     }
 
@@ -358,11 +501,11 @@ export class CriminalCasesService {
         .map((s) => s.trim())
         .filter(Boolean);
       if (stages.length === 1) {
-        qb.andWhere('cc.procedural_stage = :proceduralStage', {
+        qb.andWhere(`${EFFECTIVE_STAGE_SQL} = :proceduralStage`, {
           proceduralStage: stages[0],
         });
       } else if (stages.length > 1) {
-        qb.andWhere('cc.procedural_stage IN (:...proceduralStages)', {
+        qb.andWhere(`${EFFECTIVE_STAGE_SQL} IN (:...proceduralStages)`, {
           proceduralStages: stages,
         });
       }
@@ -600,7 +743,14 @@ export class CriminalCasesService {
       }
       for (const item of items) {
         item.linked_applications_count = countMap.get(item.id) || 0;
-        delete (item as Partial<CriminalCase>).fabula_search_latin;
+        // Ro'yxat javobini yengillashtirish (AGENTS §2.E.1): og'ir/ichki maydonlar faqat detailda
+        item.fabula_preview = item.fabula ? item.fabula.slice(0, FABULA_PREVIEW_LENGTH) : null;
+        const lean = item as Partial<CriminalCase>;
+        delete lean.fabula_search_latin;
+        delete lean.fabula;
+        delete lean.suspect_tree;
+        delete lean.officer_notes;
+        delete lean.stat_flags;
         if (item.created_by) {
           item.created_by = {
             id: item.created_by.id,
@@ -760,6 +910,7 @@ export class CriminalCasesService {
       investigator_raw: dto.investigator_raw?.trim() || investigator?.full_name || null,
       fabula,
       extracted_card_numbers: extractedCards,
+      extracted_phone_numbers: extractPhoneNumbersFromText(fabula),
       stat_flags: dto.stat_flags || {},
       refusal_organ: dto.refusal_organ?.trim() || null,
       is_solved: Boolean(dto.is_solved),
@@ -788,8 +939,10 @@ export class CriminalCasesService {
     const saved = await this.criminalCaseRepo.manager.transaction(async (manager) => {
       const savedCase = await manager.getRepository(CriminalCase).save(entity);
       await this.syncEvidenceInTransaction(manager, savedCase.id, dto);
+      await this.recomputeDamageInTransaction(manager, savedCase.id, fabula);
       return savedCase;
     });
+    await this.syncFabulaEntities(saved.id, fabula);
     return this.findOne(saved.id, currentUser);
   }
 
@@ -886,12 +1039,17 @@ export class CriminalCasesService {
     if (dto.fabula !== undefined) {
       existing.fabula = dto.fabula?.trim() || null;
       existing.extracted_card_numbers = extractCardNumbersFromText(existing.fabula);
+      existing.extracted_phone_numbers = extractPhoneNumbersFromText(existing.fabula);
     }
     if (dto.stat_flags !== undefined) existing.stat_flags = dto.stat_flags || {};
     if (dto.refusal_organ !== undefined) existing.refusal_organ = dto.refusal_organ?.trim() || null;
     if (dto.is_solved !== undefined) {
       existing.is_solved = Boolean(dto.is_solved);
       existing.solved_raw = dto.solved_raw?.trim() || (existing.is_solved ? 'Ҳа' : 'Йўқ');
+      existing.procedural_stage = reconcileProceduralStageWithSolved(
+        existing.procedural_stage,
+        existing.is_solved,
+      );
     } else if (dto.solved_raw !== undefined) {
       existing.solved_raw = dto.solved_raw?.trim() || null;
     }
@@ -951,6 +1109,9 @@ export class CriminalCasesService {
     await this.criminalCaseRepo.manager.transaction(async (manager) => {
       await manager.getRepository(CriminalCase).save(existing);
       await this.syncEvidenceInTransaction(manager, id, dto);
+      if (dto.transfers !== undefined || dto.damages !== undefined || dto.fabula !== undefined) {
+        await this.recomputeDamageInTransaction(manager, id, existing.fabula);
+      }
 
       if (oldCaseNumber && newCaseNumber) {
         await manager
@@ -962,6 +1123,10 @@ export class CriminalCasesService {
           .execute();
       }
     });
+
+    if (dto.fabula !== undefined) {
+      await this.syncFabulaEntities(id, existing.fabula);
+    }
 
     return this.findOne(id, currentUser);
   }
@@ -991,13 +1156,13 @@ export class CriminalCasesService {
       : null;
 
     // Bog'langan arizalardan FK ni uzish va jinoyat ishini bitta tranzaksiyada soft-delete qilish
-    await this.runInTransaction(async (ccRepo, appRepo) => {
-      await appRepo
-        .createQueryBuilder()
-        .update(Application)
-        .set({ criminal_case_id: null })
-        .where('criminal_case_id = :ccId', { ccId: cc.id })
-        .execute();
+    await this.runInTransaction(async (ccRepo, appRepo, historyRepo) => {
+      await this.releaseApplicationsFromCases(
+        appRepo,
+        historyRepo,
+        [{ id: cc.id, case_number: cc.case_number }],
+        actor?.id || null,
+      );
 
       await ccRepo.update(cc.id, {
         is_deleted: true,
@@ -1043,15 +1208,19 @@ export class CriminalCasesService {
 
     const now = new Date();
     const CHUNK = 1000;
-    await this.runInTransaction(async (ccRepo, appRepo) => {
+    await this.runInTransaction(async (ccRepo, appRepo, historyRepo) => {
       for (let i = 0; i < targetIds.length; i += CHUNK) {
         const chunk = targetIds.slice(i, i + CHUNK);
-        await appRepo
-          .createQueryBuilder()
-          .update(Application)
-          .set({ criminal_case_id: null })
-          .where('criminal_case_id IN (:...chunk)', { chunk })
-          .execute();
+        const chunkCases = await ccRepo.find({
+          where: { id: In(chunk) },
+          select: { id: true, case_number: true },
+        });
+        await this.releaseApplicationsFromCases(
+          appRepo,
+          historyRepo,
+          chunkCases.map((c) => ({ id: c.id, case_number: c.case_number })),
+          actor?.id || null,
+        );
 
         await ccRepo
           .createQueryBuilder()
@@ -1094,6 +1263,10 @@ export class CriminalCasesService {
         .set({
           is_solved: Boolean(isSolved),
           solved_raw: isSolved ? 'Ҳа' : 'Йўқ',
+          procedural_stage: () =>
+            isSolved
+              ? 'procedural_stage'
+              : `CASE WHEN procedural_stage IN ('SENT_TO_COURT', 'TERMINATED', 'WANTED') THEN 'IN_INVESTIGATION' ELSE procedural_stage END`,
           updated_by_id: actor?.id || null,
         })
         .where('id IN (:...chunk)', { chunk })
@@ -1225,7 +1398,18 @@ export class CriminalCasesService {
     assertDistrictAccess(allowedDistrictIds, app.district_id);
 
     if (app.criminal_case_id === cc.id) {
-      await this.applicationRepo.update(app.id, { criminal_case_id: null });
+      const actor = currentUser
+        ? await this.userRepo.findOne({ where: { auth_id: currentUser.sub } })
+        : null;
+      await this.runInTransaction(async (_ccRepo, appRepo, historyRepo) => {
+        await this.releaseApplicationsFromCases(
+          appRepo,
+          historyRepo,
+          [{ id: cc.id, case_number: cc.case_number }],
+          actor?.id || null,
+          app.id,
+        );
+      });
     }
 
     return this.findOne(id, currentUser);
@@ -1482,6 +1666,7 @@ export class CriminalCasesService {
     const ccQb = this.criminalCaseRepo
       .createQueryBuilder('cc')
       .leftJoin('cc.district', 'district')
+      .leftJoin('cc.cyber_district', 'cyber_district')
       .leftJoin('cc.crime', 'crime')
       .leftJoin('cc.crime_method', 'crime_method')
       .select('cc.id', 'id')
@@ -1498,7 +1683,8 @@ export class CriminalCasesService {
       .addSelect('cc.platform', 'platform')
       .addSelect('cc.has_data_quality_warning', 'has_dq_warning')
       .addSelect('cc.district_id', 'district_id')
-      .addSelect("COALESCE(district.name, 'Aniqlanmagan')", 'district_name')
+      .addSelect('cc.cyber_district_id', 'cyber_district_id')
+      .addSelect("COALESCE(district.name, cyber_district.name, 'Aniqlanmagan')", 'district_name')
       .addSelect(
         `EXISTS (SELECT 1 FROM "applications" a WHERE a."criminal_case_id" = cc."id" AND a."is_deleted" = false)`,
         'has_apps',
@@ -1540,6 +1726,7 @@ export class CriminalCasesService {
       platform: string | null;
       has_dq_warning: boolean;
       district_id: string | null;
+      cyber_district_id: string | null;
       district_name: string;
       has_apps: boolean;
     }>();
@@ -1596,7 +1783,7 @@ export class CriminalCasesService {
         totalDamageUzs += uzsDmg;
       }
 
-      const st = r.procedural_stage || (isSolved ? 'SENT_TO_COURT' : 'SUSPENDED_UNKNOWN');
+      const st = effectiveProceduralStage(r.procedural_stage, isSolved);
       stageMap.set(st, (stageMap.get(st) || 0) + 1);
 
       const artLabel = (r.crime_article || 'Ko‘rsatilmagan').trim();
@@ -1637,9 +1824,11 @@ export class CriminalCasesService {
       mEntry.total_damage += uzsDmg;
       methodMap.set(mKey, mEntry);
 
-      const key = r.district_id || '__none__';
+      // Ro'yxat filtri va tuman hisoboti bilan bir xil: district_id, bo'lmasa cyber_district_id
+      const effectiveDistrictId = r.district_id || r.cyber_district_id || null;
+      const key = effectiveDistrictId || '__none__';
       const entry = districtMap.get(key) || {
-        district_id: r.district_id,
+        district_id: effectiveDistrictId,
         district_name: r.district_name || 'Aniqlanmagan',
         total: 0,
         linked: 0,
@@ -1726,8 +1915,10 @@ export class CriminalCasesService {
     };
   }
 
-  private async findInitiatedApplicationStatus(): Promise<ApplicationStatus | null> {
-    const all = await this.statusRepo.find();
+  private async findInitiatedApplicationStatus(
+    preloaded?: ApplicationStatus[],
+  ): Promise<ApplicationStatus | null> {
+    const all = preloaded ?? (await this.statusRepo.find());
     // 1. Aniq code bo'yicha
     let found = all.find((s) => (s.code || '').trim().toUpperCase() === 'JINOYAT_ISHI_QOZGATILDI');
     if (found) return found;

@@ -1,4 +1,8 @@
 import { normalizeApostrophes } from '../../common/utils/normalization.util';
+import {
+  excelSerialToTashkent,
+  excelWallClockToTashkent,
+} from '../../common/utils/tashkent-date.util';
 import { cyrillicToLatinNormalized } from '../../common/utils/uzbek-latin.util';
 import type { CardType } from '../applications/transfers/cards/card.entity';
 import type {
@@ -166,42 +170,133 @@ export function extractDamageFromText(text: string | null | undefined): {
     amount: number;
     currency: 'UZS' | 'USD' | 'EUR' | 'RUB';
     score: number;
+    keyword: number;
   }> = [];
 
-  // A) "16 mln 500 ming so'm" / "16.5 mln. so'm" / "500 ming so'm"
+  // Summa konteksti bahosi (kichik harfli lotin matn bo'yicha):
+  //  - "jami/umumiy" summadan oldin: +100 (umumiy zarar);
+  //  - yo'qotish fe'llari (tashlab, o'tkazib, yechib, aldanib, qo'lga kiritgan, o'g'irla...) yaqinida: +10;
+  //  - va'da/kredit/foiz/kompensatsiya/qarz so'zlari yaqinida: -150 (firibgarning va'da qilgan summasi,
+  //    hatto "jami" bilan kelsa ham);
+  //  - "zarar/ziyon" yonida: +1.
+  const LOSS_RE =
+    /(tashla|o'tkaz|yechib|yechil|aldan|qo'lga\s*kirit|o'g'irla|o'girla|ushlab\s*qol)/;
+  const PROMISE_RE =
+    /(kredit|ustama|foiz|va'?da|kompensatsiy|qarz|qaytarib\s*ber|qaytarish|daromad|dividend|yutuq|lotereya|loteriya|lotarey|sovrin)/;
+  const keywordScoreAt = (index: number, length: number): number => {
+    const lower = cleaned.toLowerCase();
+    const before = lower.slice(Math.max(0, index - 22), index);
+    const around =
+      lower.slice(Math.max(0, index - 40), index) +
+      ' ' +
+      lower.slice(index + length, index + length + 40);
+    let score = 0;
+    if (/(jami|umumiy|yalpi)[^\d]{0,18}$/.test(before)) score += 100;
+    // va'da qilingan kredit/foiz summasi "jami" bilan kelsa ham haqiqiy zarar emas
+    const promised = PROMISE_RE.test(
+      lower.slice(Math.max(0, index - 25), index) +
+        ' ' +
+        lower.slice(index + length, index + length + 25),
+    );
+    if (LOSS_RE.test(around)) score += 10;
+    if (promised) score -= 150;
+    if (
+      /(zarar|ziyon)[^\d]{0,18}$/.test(before) ||
+      /^[^\d]{0,18}(zarar|ziyon)/.test(lower.slice(index + length, index + length + 22))
+    ) {
+      score += 1;
+    }
+    return score;
+  };
+
+  // A) "16 mln 500 ming so'm" / "2 mln 288 000 so'm" / "16.5 mln. so'm" / "500 ming so'm"
   const scaledRegex =
-    /(?<!\d)(\d+(?:[.,]\d{1,3})?)\s*(mlrd|milliard|mln|million|ming)\.?\s*(?:(\d+(?:[.,]\d{1,2})?)\s*ming\.?\s*)?(so'm|sum|aqsh\s*dollari|dollar|usd|\$|yevro|evro|eur|rubl|rub)?/gi;
+    /(?<![\d.,]|\d\s)(\d+(?:[.,]\d{1,3})?)\s*(mlrd|milliard|mln|million|ming)\.?(?:\s*(\d{1,3}(?:[ .]\d{3})+|\d{1,3}(?:[.,]\d{1,2})?)(\s*ming)?\.?(?:\s*(\d{1,3})(?![\d.,]))?)?\s*(so'm|sum|aqsh\s*dollari|dollar|usd|\$|yevro|evro|eur|rubl|rub)?/gi;
   let m: RegExpExecArray | null;
+  // "2 mln 288 000 so'm" ning "288 000 so'm" qismi alohida summa sifatida qayta o'qilmasligi uchun
+  const compoundRanges: Array<[number, number]> = [];
+
+  // A0) "32 mlrd 214 mln 952 ming 100 so'm" — mlrd bilan boshlanuvchi ko'p bosqichli yozuv
+  const billionRegex =
+    /(?<![\d.,]|\d\s)(\d{1,3})\s*(?:mlrd|milliard)\.?(?:\s*(\d{1,3})\s*(?:mln|million)\.?)?(?:\s*(\d{1,3})\s*ming\.?)?(?:\s*(\d{1,3})(?![\d.,]))?\s*(so'm|sum|aqsh\s*dollari|dollar|usd|\$|yevro|evro|eur|rubl|rub)?/gi;
+  while ((m = billionRegex.exec(cleaned)) !== null) {
+    if (!m[2] && !m[3]) continue; // oddiy "N mlrd" — keyingi (A) qoida o'qiydi
+    const total =
+      Number(m[1]) * 1_000_000_000 +
+      Number(m[2] || 0) * 1_000_000 +
+      Number(m[3] || 0) * 1_000 +
+      Number(m[4] || 0);
+    if (total < 1000 || total > 100_000_000_000) continue;
+    const currRaw = (m[5] || '').toLowerCase();
+    let currency: 'UZS' | 'USD' | 'EUR' | 'RUB' = 'UZS';
+    if (currRaw.includes('dollar') || currRaw.includes('usd') || currRaw === '$') currency = 'USD';
+    else if (currRaw.includes('evro') || currRaw.includes('eur')) currency = 'EUR';
+    else if (currRaw.includes('rub')) currency = 'RUB';
+    compoundRanges.push([m.index, m.index + m[0].length]);
+    candidates.push({
+      amount: total,
+      currency,
+      score: currRaw ? 3 : 2,
+      keyword: keywordScoreAt(m.index, m[0].length),
+    });
+  }
+
   while ((m = scaledRegex.exec(cleaned)) !== null) {
+    {
+      const startIdx = m.index;
+      if (compoundRanges.some(([from, to]) => startIdx >= from && startIdx < to)) continue;
+    }
     const base = parseUzNumber(m[1]);
     if (base === null || base <= 0) continue;
     const unit = m[2].toLowerCase();
-    const extraMing = m[3] ? parseUzNumber(m[3]) || 0 : 0;
-    const currRaw = (m[4] || '').toLowerCase();
+    const currRaw = (m[6] || '').toLowerCase();
 
-    // "ming" faqat yonida valyuta yoki kontekst bo'lsa olinadi
-    if (unit === 'ming' && !currRaw) continue;
+    // "ming" faqat yonida valyuta bo'lsa va oldidagi son < 1000 bo'lsa ko'paytiriladi
+    // (guruhlangan "4.779.000 ming" kabi allaqachon to'liq sonlar ko'paytirilmaydi)
+    if (unit === 'ming' && (!currRaw || base >= 1000)) continue;
+    // "4.050.000 mln so'm" — guruhlangan to'liq son oldida birlik xato yozuv; direct qoida o'qiydi
+    if (/^\d{1,3}(?:[.,]\d{3})+$/.test(m[1])) continue;
 
     let mult = 1;
     if (unit.startsWith('mlrd') || unit.startsWith('milliard')) mult = 1_000_000_000;
     else if (unit.startsWith('mln') || unit.startsWith('million')) mult = 1_000_000;
     else if (unit === 'ming') mult = 1_000;
 
-    const total = Math.round((base * mult + extraMing * 1_000) * 100) / 100;
+    // "N mln M [ming]" qo'shimcha qismi (faqat mln/mlrd dan keyin; ming yoki valyuta bo'lsa)
+    let extra = 0;
+    if (unit !== 'ming' && m[3] && (m[4] || currRaw)) {
+      const restVal = parseUzNumber(m[3]);
+      if (restVal !== null && restVal > 0) {
+        // "5 mln 452.600 ming" — guruhlangan son oldida "ming" xato yozuv: ko'paytirilmaydi
+        extra = m[4] && restVal < 1000 ? restVal * 1_000 : restVal;
+        // "16 mln 495 ming 728 so'm" — oxirgi 1-3 xonali qism
+        if (m[4] && restVal < 1000 && m[5]) extra += Number(m[5]);
+      }
+    }
+
+    const total = Math.round((base * mult + extra) * 100) / 100;
     if (total < 1000 || total > 100_000_000_000) continue;
+    if (extra > 0) compoundRanges.push([m.index, m.index + m[0].length]);
 
     let currency: 'UZS' | 'USD' | 'EUR' | 'RUB' = 'UZS';
     if (currRaw.includes('dollar') || currRaw.includes('usd') || currRaw === '$') currency = 'USD';
     else if (currRaw.includes('evro') || currRaw.includes('eur')) currency = 'EUR';
     else if (currRaw.includes('rub')) currency = 'RUB';
 
-    candidates.push({ amount: total, currency, score: currRaw ? 3 : 2 });
+    candidates.push({
+      amount: total,
+      currency,
+      score: currRaw ? 3 : 2,
+      keyword: keywordScoreAt(m.index, m[0].length),
+    });
   }
 
   // B) To'g'ridan-to'g'ri raqam + valyuta: "3.641.000 so'm", "1 230 000 sum", "2 500 AQSh dollari"
   const directRegex =
-    /(?<!\d)(\d{1,3}(?:[\s.,]\d{3})+|\d{4,12})(?:[.,](\d{1,2}))?\s*(so'm|sum|aqsh\s*dollari|dollar|usd|\$|yevro|evro|eur|rubl|rub)\b/gi;
+    /(?<!\d)(\d{1,3}(?:[\s.,]\d{3})+|\d{4,12})(?:[.,](\d{1,2}))?\s*(?:(?:ming|mln|mlrd)\.?\s*)?(so'm|sum|aqsh\s*dollari|dollar|usd|\$|yevro|evro|eur|rubl|rub)\b/gi;
   while ((m = directRegex.exec(cleaned)) !== null) {
+    const startIdx = m.index;
+    if (compoundRanges.some(([from, to]) => startIdx >= from && startIdx < to)) continue;
     const base = parseUzNumber(m[1]);
     if (base === null || base <= 0) continue;
     const frac = m[2] ? Number(`0.${m[2]}`) : 0;
@@ -216,7 +311,12 @@ export function extractDamageFromText(text: string | null | undefined): {
     if (currency === 'UZS' && (total < 1_000 || total > 100_000_000_000)) continue;
     if (currency !== 'UZS' && (total < 1 || total > 50_000_000)) continue;
 
-    candidates.push({ amount: total, currency, score: 4 });
+    candidates.push({
+      amount: total,
+      currency,
+      score: 4,
+      keyword: keywordScoreAt(m.index, m[0].length),
+    });
   }
 
   // C) USD kichik summalar: "350 AQSh dollari", "500$"
@@ -228,17 +328,24 @@ export function extractDamageFromText(text: string | null | undefined): {
     const currRaw = m[2].toLowerCase();
     const currency: 'USD' | 'EUR' =
       currRaw.includes('evro') || currRaw.includes('eur') ? 'EUR' : 'USD';
-    candidates.push({ amount: val, currency, score: 3 });
+    candidates.push({
+      amount: val,
+      currency,
+      score: 3,
+      keyword: keywordScoreAt(m.index, m[0].length),
+    });
   }
 
   if (candidates.length === 0) {
     return { damageAmount: null, damageCurrency: 'UZS' };
   }
 
-  // Eng ishonchli va asosiy (ko'pincha umumiy zarar eng katta summa bo'ladi) nomzodni tanlaymiz
+  // Avval kontekst bahosi (jami > yo'qotish fe'li > va'da/kredit jarimasi), so'ng yozilish usuli,
+  // eng oxirida (teng bo'lsa) eng katta summa.
   candidates.sort((a, b) => {
     if (a.currency === 'UZS' && b.currency !== 'UZS') return -1;
     if (b.currency === 'UZS' && a.currency !== 'UZS') return 1;
+    if (b.keyword !== a.keyword) return b.keyword - a.keyword;
     if (b.score !== a.score) return b.score - a.score;
     return b.amount - a.amount;
   });
@@ -540,6 +647,36 @@ export function deriveProceduralStageAndSolved(params: {
 }
 
 /**
+ * Statistika va ro'yxat filtri uchun bir xil samarali bosqich: NULL bo'lsa fosh etilgan -> SENT_TO_COURT,
+ * aks holda SUSPENDED_UNKNOWN (avvalgi xatti-harakat; ro'yxat filtri ham shu qoidadan foydalanadi).
+ */
+export function effectiveProceduralStage(
+  stage: string | null | undefined,
+  isSolved: boolean,
+): string {
+  return stage || (isSolved ? 'SENT_TO_COURT' : 'SUSPENDED_UNKNOWN');
+}
+
+/**
+ * `is_solved` qo'lda o'zgartirilganda `procedural_stage` ziddiyatli qolmasligi uchun:
+ * - fosh etilmagan deb belgilansa va bosqich «sud/tugatilgan/qidiruv» bo'lsa -> IN_INVESTIGATION;
+ * Fosh etilgan deb belgilansa bosqich o'zgarmaydi.
+ */
+export function reconcileProceduralStageWithSolved(
+  stage: CriminalCaseProceduralStage | null | undefined,
+  isSolved: boolean,
+): CriminalCaseProceduralStage | null {
+  const current = stage ?? null;
+  if (
+    !isSolved &&
+    (current === 'SENT_TO_COURT' || current === 'TERMINATED' || current === 'WANTED')
+  ) {
+    return 'IN_INVESTIGATION';
+  }
+  return current;
+}
+
+/**
  * Barcha fabula tahlillarini bitta qadamda yig'ib qaytaradi.
  */
 export function analyzeCriminalCaseFabula(
@@ -624,12 +761,12 @@ export function parseExcelDateFlexible(raw: unknown): Date | null {
   if (raw === null || raw === undefined || raw === '') return null;
 
   if (raw instanceof Date) {
-    return Number.isNaN(raw.getTime()) ? null : raw;
+    // ExcelJS: wall-clock vaqt UTC komponentlarida -> Toshkent devor soati sifatida o'qiladi.
+    return Number.isNaN(raw.getTime()) ? null : excelWallClockToTashkent(raw);
   }
 
   if (typeof raw === 'number' && Number.isFinite(raw) && raw > 20000 && raw < 80000) {
-    const utcMs = Math.round((raw - 25569) * 86400 * 1000);
-    const d = new Date(utcMs);
+    const d = excelSerialToTashkent(raw);
     return Number.isNaN(d.getTime()) ? null : d;
   }
 
@@ -652,7 +789,13 @@ export function parseExcelDateFlexible(raw: unknown): Date | null {
     }
   }
 
-  const parsed = new Date(s);
+  // Zonasiz ISO (YYYY-MM-DD[ T]HH:mm[:ss]) -> Toshkent vaqti
+  const isoNoZone = /^(\d{4}-\d{2}-\d{2})(?:[T\s](\d{1,2}):(\d{2})(?::(\d{2}))?)?$/.exec(s);
+  const parsed = isoNoZone
+    ? new Date(
+        `${isoNoZone[1]}T${String(Number(isoNoZone[2] ?? 0)).padStart(2, '0')}:${isoNoZone[3] ?? '00'}:${isoNoZone[4] ?? '00'}+05:00`,
+      )
+    : new Date(s);
   if (!Number.isNaN(parsed.getTime())) {
     const y = parsed.getUTCFullYear();
     if (y >= 1900 && y <= 2100) return parsed;
@@ -667,6 +810,14 @@ export function parseSolvedBoolean(raw: string | null | undefined): boolean {
   if (!raw) return false;
   const latin = normalizeApostrophes(cyrillicToLatinNormalized(raw)).trim().toLowerCase();
   if (!latin) return false;
+  // Avval inkorlar: "fosh etilmagan" / "етилмаган" "fosh etil..." bilan boshlanadi, shuning uchun
+  // musbat tekshiruvdan OLDIN rad etiladi.
+  if (
+    /(?:^|\s)etilmagan|etilmadi|aniqlanmagan/.test(latin) ||
+    /^(?:yo'?q|yoq|net|no|ne|false|0)(?:\s|$|[.,;)])/.test(latin)
+  ) {
+    return false;
+  }
   if (
     latin === 'ha' ||
     latin === 'xa' ||

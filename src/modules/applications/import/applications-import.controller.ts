@@ -1,3 +1,4 @@
+import { toTashkentYmd } from '../../../common/utils/tashkent-date.util';
 import * as path from 'node:path';
 
 import {
@@ -85,7 +86,7 @@ export class ApplicationsImportController {
   @Get('template')
   async downloadTemplate(@Res() res: Response, @CurrentUser() currentUser?: JwtAccessPayload) {
     const workbook = await this.templateService.generateTemplateWorkbook(currentUser);
-    const dateStr = new Date().toISOString().slice(0, 10);
+    const dateStr = toTashkentYmd(new Date());
     const fileName = `Arizalar_Import_Shabloni_${dateStr}.xlsx`;
 
     res.setHeader(
@@ -132,7 +133,7 @@ export class ApplicationsImportController {
   ) {
     const buffer = assertValidXlsxBuffer(file);
     const workbook = await this.importService.generateErrorReportFromFile(buffer, currentUser);
-    const dateStr = new Date().toISOString().slice(0, 10);
+    const dateStr = toTashkentYmd(new Date());
     const fileName = `Xatoli_qatorlar_${dateStr}.xlsx`;
 
     res.setHeader(

@@ -15,6 +15,14 @@ import {
 import { getAllowedDistrictIds } from '../../common/utils/district-scope.util';
 import { sanitizeExcelValue } from '../../common/utils/excel-style.util';
 import { formatAmountFilterLabel } from '../../common/utils/report-filter.util';
+import {
+  previousTashkentRange,
+  resolveTashkentRange,
+  tashkentDayEnd,
+  tashkentDayStart,
+  tashkentHour,
+  toTashkentYmd,
+} from '../../common/utils/tashkent-date.util';
 import { StatisticsCacheService } from '../redis/statistics-cache.service';
 import { User } from '../users/user.entity';
 import { Application } from './application.entity';
@@ -229,49 +237,30 @@ export class ApplicationsStatisticsService {
     endDate?: string,
   ): { start: Date; end: Date; durationMs: number } {
     const now = new Date();
-    let start: Date;
-    let end: Date = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
+    let { start, end } = resolveTashkentRange('month', undefined, undefined, now) as {
+      start: Date;
+      end: Date;
+    };
 
-    if (period === 'today') {
-      start = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
-    } else if (period === 'week') {
-      start = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
-      start.setHours(0, 0, 0, 0);
-    } else if (period === 'month') {
-      start = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
-      start.setHours(0, 0, 0, 0);
-    } else if (period === 'year') {
-      start = new Date(now.getFullYear(), 0, 1, 0, 0, 0, 0);
-    } else if (period === 'custom' && startDate) {
-      start = new Date(startDate);
-      if (Number.isNaN(start.getTime())) {
-        start = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
-      }
-      start.setHours(0, 0, 0, 0);
-      if (endDate) {
-        const parsedEnd = new Date(endDate);
-        if (!Number.isNaN(parsedEnd.getTime())) {
-          end = parsedEnd;
-          end.setHours(23, 59, 59, 999);
-        }
+    if (period === 'all') {
+      start = tashkentDayStart('2020-01-01');
+      end = tashkentDayEnd(toTashkentYmd(now));
+    } else if (period === 'custom') {
+      const r = resolveTashkentRange('custom', startDate, endDate, now);
+      if (r) {
+        start = r.start;
+        end = r.end;
       }
       const maxSpanMs = 5 * 366 * 24 * 60 * 60 * 1000;
-      if (end.getTime() < start.getTime()) {
-        const tmp = start;
-        start = new Date(end);
-        start.setHours(0, 0, 0, 0);
-        end = tmp;
-        end.setHours(23, 59, 59, 999);
-      }
       if (end.getTime() - start.getTime() > maxSpanMs) {
-        start = new Date(end.getTime() - maxSpanMs);
-        start.setHours(0, 0, 0, 0);
+        start = tashkentDayStart(toTashkentYmd(new Date(end.getTime() - maxSpanMs)));
       }
-    } else if (period === 'all') {
-      start = new Date(2020, 0, 1, 0, 0, 0, 0);
-    } else {
-      start = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
-      start.setHours(0, 0, 0, 0);
+    } else if (['today', 'week', 'month', 'year'].includes(period)) {
+      const r = resolveTashkentRange(period, undefined, undefined, now);
+      if (r) {
+        start = r.start;
+        end = r.end;
+      }
     }
 
     const durationMs = Math.max(end.getTime() - start.getTime(), 1000);
@@ -357,8 +346,11 @@ export class ApplicationsStatisticsService {
     crimeMethodId?: string,
   ) {
     const { start, end, durationMs } = this.resolveDateRange(period, startDate, endDate);
-    const prevStart = new Date(start.getTime() - durationMs);
-    const prevEnd = new Date(start.getTime() - 1);
+    const prevRange = previousTashkentRange(period, { start, end });
+    const hasPrev = prevRange !== null;
+    // 'all' da taqqoslash yo'q: bo'sh oyna (epoch) va o'sish foizi 0
+    const prevStart = prevRange?.start ?? new Date(0);
+    const prevEnd = prevRange?.end ?? new Date(0);
 
     const appsQb = this.applicationRepo
       .createQueryBuilder('app')
@@ -734,15 +726,17 @@ export class ApplicationsStatisticsService {
     const resolutionRate =
       totalApplications > 0 ? Math.round((resolvedCount / totalApplications) * 100) : 0;
 
-    const totalPercentChange =
-      prevCount === 0
+    const totalPercentChange = !hasPrev
+      ? 0
+      : prevCount === 0
         ? totalApplications > 0
           ? 100
           : 0
         : Math.round(((totalApplications - prevCount) / prevCount) * 100);
 
-    const lossPercentChange =
-      prevLoss === 0
+    const lossPercentChange = !hasPrev
+      ? 0
+      : prevLoss === 0
         ? totalLoss > 0
           ? 100
           : 0
@@ -775,7 +769,7 @@ export class ApplicationsStatisticsService {
       }
       for (const app of applications) {
         const appDate = new Date(app.date || app.created_at);
-        const h = appDate.getHours();
+        const h = tashkentHour(appDate);
         const bucketIndex = Math.min(Math.floor(h / 2), timeline.length - 1);
         if (timeline[bucketIndex]) {
           const b = classifyAppBucket(app);
@@ -789,7 +783,9 @@ export class ApplicationsStatisticsService {
         }
       }
     } else if (durationDays <= 35) {
-      const cur = new Date(start);
+      // Kunlar Toshkent kalendari bo'yicha (UTC sana arifmetikasi bilan).
+      const cur = new Date(`${toTashkentYmd(start)}T00:00:00.000Z`);
+      const lastDayMs = Date.parse(`${toTashkentYmd(end)}T00:00:00.000Z`);
       const months = [
         'Yan',
         'Fev',
@@ -804,12 +800,12 @@ export class ApplicationsStatisticsService {
         'Noy',
         'Dek',
       ];
-      while (cur <= end) {
-        const y = cur.getFullYear();
-        const m = String(cur.getMonth() + 1).padStart(2, '0');
-        const d = String(cur.getDate()).padStart(2, '0');
+      while (cur.getTime() <= lastDayMs) {
+        const y = cur.getUTCFullYear();
+        const m = String(cur.getUTCMonth() + 1).padStart(2, '0');
+        const d = String(cur.getUTCDate()).padStart(2, '0');
         const key = `${y}-${m}-${d}`;
-        const label = `${d} ${months[cur.getMonth()]}`;
+        const label = `${d} ${months[cur.getUTCMonth()]}`;
         timeline.push({
           date: key,
           label,
@@ -819,7 +815,7 @@ export class ApplicationsStatisticsService {
           new: 0,
           loss: 0,
         });
-        cur.setDate(cur.getDate() + 1);
+        cur.setUTCDate(cur.getUTCDate() + 1);
       }
 
       const timelineMap = new Map<string, (typeof timeline)[0]>();
@@ -827,7 +823,7 @@ export class ApplicationsStatisticsService {
 
       for (const app of applications) {
         const appDate = new Date(app.date || app.created_at);
-        const key = `${appDate.getFullYear()}-${String(appDate.getMonth() + 1).padStart(2, '0')}-${String(appDate.getDate()).padStart(2, '0')}`;
+        const key = toTashkentYmd(appDate);
         const item = timelineMap.get(key);
         if (item) {
           const b = classifyAppBucket(app);
@@ -841,8 +837,8 @@ export class ApplicationsStatisticsService {
         }
       }
     } else {
-      const cur = new Date(start);
-      cur.setDate(1);
+      const cur = new Date(`${toTashkentYmd(start).slice(0, 7)}-01T00:00:00.000Z`);
+      const lastMonthMs = Date.parse(`${toTashkentYmd(end).slice(0, 7)}-01T00:00:00.000Z`);
       const months = [
         'Yanvar',
         'Fevral',
@@ -857,11 +853,11 @@ export class ApplicationsStatisticsService {
         'Noyabr',
         'Dekabr',
       ];
-      while (cur <= end) {
-        const y = cur.getFullYear();
-        const m = String(cur.getMonth() + 1).padStart(2, '0');
+      while (cur.getTime() <= lastMonthMs) {
+        const y = cur.getUTCFullYear();
+        const m = String(cur.getUTCMonth() + 1).padStart(2, '0');
         const key = `${y}-${m}`;
-        const label = `${months[cur.getMonth()]} ${y}`;
+        const label = `${months[cur.getUTCMonth()]} ${y}`;
         timeline.push({
           date: key,
           label,
@@ -871,7 +867,7 @@ export class ApplicationsStatisticsService {
           new: 0,
           loss: 0,
         });
-        cur.setMonth(cur.getMonth() + 1);
+        cur.setUTCMonth(cur.getUTCMonth() + 1);
       }
 
       const timelineMap = new Map<string, (typeof timeline)[0]>();
@@ -879,7 +875,7 @@ export class ApplicationsStatisticsService {
 
       for (const app of applications) {
         const appDate = new Date(app.date || app.created_at);
-        const key = `${appDate.getFullYear()}-${String(appDate.getMonth() + 1).padStart(2, '0')}`;
+        const key = toTashkentYmd(appDate).slice(0, 7);
         const item = timelineMap.get(key);
         if (item) {
           const b = classifyAppBucket(app);
@@ -2015,7 +2011,7 @@ export class ApplicationsStatisticsService {
       cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE2E8F0' } };
     });
 
-    const dateTag = new Date().toISOString().slice(0, 10);
+    const dateTag = toTashkentYmd(new Date());
     const safePeriod = String(report.period || 'all').replace(/[^a-zA-Z0-9_-]/g, '') || 'all';
     const fileName = `Arizalar_Tumanlar_Statistikasi_${safePeriod}_${dateTag}.xlsx`;
     params.res.setHeader(

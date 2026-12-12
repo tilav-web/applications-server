@@ -4,6 +4,7 @@ import {
 } from '../../../../common/enums/appeal-classification.enum';
 import { formatTitleCase, formatUzbekName } from '../../../../common/utils/name-formatter.util';
 import { splitFullNameParts } from '../../../../common/utils/normalization.util';
+import { toTashkentYmd } from '../../../../common/utils/tashkent-date.util';
 import { Application } from '../../application.entity';
 import { Transfer } from '../../transfers/transfer.entity';
 import {
@@ -84,6 +85,17 @@ export function maskCardNumber(num?: string | null): string {
   return num;
 }
 
+type CardLike = { card_number?: string | null; masked_number?: string | null } | null | undefined;
+
+/** To'liq raqam bo'lmasa (yashirin karta) niqoblangan raqamga qaytadi. */
+export function cardNumberOrMasked(card: CardLike): string {
+  return card?.card_number || card?.masked_number || '';
+}
+
+export function cardMaskedValue(card: CardLike): string {
+  return card?.masked_number || maskCardNumber(card?.card_number);
+}
+
 export function formatCardSpaced(num?: string | null): string {
   if (!num) return '';
   const clean = num.replace(/\D/g, '');
@@ -97,7 +109,8 @@ export function formatShortDateDots(dateInput?: Date | string | null): string {
   if (!dateInput) return '';
   const d = dateInput instanceof Date ? dateInput : new Date(dateInput);
   if (Number.isNaN(d.getTime())) return String(dateInput);
-  return `${String(d.getDate()).padStart(2, '0')}.${String(d.getMonth() + 1).padStart(2, '0')}.${d.getFullYear()}`;
+  const [y, m, day] = toTashkentYmd(d).split('-');
+  return `${day}.${m}.${y}`;
 }
 
 export function parseSuspectTreeData(
@@ -394,11 +407,13 @@ export function buildTemplateContext(
     transfer_time: t.transfer_time || '',
     status: adapt(t.status || ''),
     is_transit: Boolean(t.is_transit),
-    from_card: formatCardSpaced(t.sender_card?.card_number || victimCard?.card_number),
-    to_card: formatCardSpaced(t.receiver_card?.card_number),
+    from_card: formatCardSpaced(
+      cardNumberOrMasked(t.sender_card) || cardNumberOrMasked(victimCard),
+    ),
+    to_card: formatCardSpaced(cardNumberOrMasked(t.receiver_card)),
     sender_card: {
-      card_number: formatCardSpaced(t.sender_card?.card_number),
-      masked_number: maskCardNumber(t.sender_card?.card_number),
+      card_number: formatCardSpaced(cardNumberOrMasked(t.sender_card)),
+      masked_number: cardMaskedValue(t.sender_card),
       full_name: adapt(formatUzbekName(t.sender_card?.full_name || '')),
       bank: {
         name: adapt(t.sender_card?.bank?.name || ''),
@@ -407,8 +422,8 @@ export function buildTemplateContext(
       },
     },
     receiver_card: {
-      card_number: formatCardSpaced(t.receiver_card?.card_number),
-      masked_number: maskCardNumber(t.receiver_card?.card_number),
+      card_number: formatCardSpaced(cardNumberOrMasked(t.receiver_card)),
+      masked_number: cardMaskedValue(t.receiver_card),
       full_name: adapt(formatUzbekName(t.receiver_card?.full_name || '')),
       bank: {
         name: adapt(t.receiver_card?.bank?.name || ''),
@@ -463,7 +478,7 @@ export function buildTemplateContext(
         };
       } else if (cf.card) {
         customFieldsContext[cf.key] = {
-          card_number: formatCardSpaced(cf.card.card_number),
+          card_number: formatCardSpaced(cardNumberOrMasked(cf.card)),
           masked_number: cf.card.masked_number || maskCardNumber(cf.card.card_number),
           expire_date: cf.card.expire_date || '',
           full_name: adapt(cf.card.full_name || ''),
@@ -506,16 +521,14 @@ export function buildTemplateContext(
         },
         sender_card: {
           card_number: formatCardSpaced(
-            primaryTransfer.sender_card?.card_number || victimCard?.card_number,
+            cardNumberOrMasked(primaryTransfer.sender_card) || cardNumberOrMasked(victimCard),
           ),
-          masked_number: maskCardNumber(
-            primaryTransfer.sender_card?.card_number || victimCard?.card_number,
-          ),
+          masked_number: cardMaskedValue(primaryTransfer.sender_card || victimCard),
           full_name: adapt(primaryTransfer.sender_card?.full_name || victimCard?.full_name || ''),
         },
         receiver_card: {
-          card_number: formatCardSpaced(primaryTransfer.receiver_card?.card_number),
-          masked_number: maskCardNumber(primaryTransfer.receiver_card?.card_number),
+          card_number: formatCardSpaced(cardNumberOrMasked(primaryTransfer.receiver_card)),
+          masked_number: cardMaskedValue(primaryTransfer.receiver_card),
           full_name: adapt(primaryTransfer.receiver_card?.full_name || ''),
         },
       }
@@ -691,8 +704,10 @@ export function buildTemplateContext(
     // 5. Victim Card
     victim_card: {
       id: victimCard?.id || '',
-      card_number: formatCardSpaced(customData.cardNumber || victimCard?.card_number),
-      masked_number: maskCardNumber(customData.cardNumber || victimCard?.card_number),
+      card_number: formatCardSpaced(customData.cardNumber || cardNumberOrMasked(victimCard)),
+      masked_number: customData.cardNumber
+        ? maskCardNumber(customData.cardNumber)
+        : cardMaskedValue(victimCard),
       expire_date: victimCard?.expire_date || '',
       full_name: adapt(
         customData.cardHolder || formatUzbekName(victimCard?.full_name) || cFullName,
@@ -704,15 +719,17 @@ export function buildTemplateContext(
         code: victimCard?.bank?.code || '',
         mfo: victimCard?.bank?.mfo || '',
       },
-      number: formatCardSpaced(customData.cardNumber || victimCard?.card_number),
+      number: formatCardSpaced(customData.cardNumber || cardNumberOrMasked(victimCard)),
       holder: adapt(customData.cardHolder || formatUzbekName(victimCard?.full_name) || cFullName),
     },
 
     // 6. Fraud Card
     fraud_card: {
       id: fraudCard?.id || '',
-      card_number: formatCardSpaced(customData.fraudCardNumber || fraudCard?.card_number),
-      masked_number: maskCardNumber(customData.fraudCardNumber || fraudCard?.card_number),
+      card_number: formatCardSpaced(customData.fraudCardNumber || cardNumberOrMasked(fraudCard)),
+      masked_number: customData.fraudCardNumber
+        ? maskCardNumber(customData.fraudCardNumber)
+        : cardMaskedValue(fraudCard),
       expire_date: fraudCard?.expire_date || '',
       full_name: adapt(customData.fraudCardHolder || formatUzbekName(fraudCard?.full_name || '')),
       bank: {
@@ -721,7 +738,7 @@ export function buildTemplateContext(
         code: fraudCard?.bank?.code || '',
         mfo: fraudCard?.bank?.mfo || '',
       },
-      number: formatCardSpaced(customData.fraudCardNumber || fraudCard?.card_number),
+      number: formatCardSpaced(customData.fraudCardNumber || cardNumberOrMasked(fraudCard)),
       holder: adapt(customData.fraudCardHolder || formatUzbekName(fraudCard?.full_name || '')),
     },
 
@@ -777,11 +794,11 @@ export function buildTemplateContext(
     citizenAddress: adapt(citizenFullAddress),
     citizenPhone: customData.citizenPhone?.trim() || citizen?.phone_number || '',
     citizenBirthDate: adapt(citizenBirthDateText),
-    cardNumber: formatCardSpaced(customData.cardNumber || victimCard?.card_number),
+    cardNumber: formatCardSpaced(customData.cardNumber || cardNumberOrMasked(victimCard)),
     cardHolder: adapt(customData.cardHolder || formatUzbekName(victimCard?.full_name) || cFullName),
     cardBank: adapt(customData.cardBank || victimCard?.bank?.name || ''),
     cardOwnerRelation,
-    fraudCardNumber: formatCardSpaced(customData.fraudCardNumber || fraudCard?.card_number),
+    fraudCardNumber: formatCardSpaced(customData.fraudCardNumber || cardNumberOrMasked(fraudCard)),
     fraudCardHolder: adapt(
       customData.fraudCardHolder || formatUzbekName(fraudCard?.full_name || ''),
     ),

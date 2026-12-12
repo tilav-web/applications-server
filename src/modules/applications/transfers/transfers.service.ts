@@ -1,3 +1,4 @@
+import { toTashkentYmd } from '../../../common/utils/tashkent-date.util';
 import {
   ConflictException,
   ForbiddenException,
@@ -705,7 +706,7 @@ export class TransfersService {
         : [];
 
     const workbook = await this.excelService.generateWorkbook(items);
-    const dateStr = new Date().toISOString().slice(0, 10);
+    const dateStr = toTashkentYmd(new Date());
     const fileName = `Toluv_Otkazmalari_${dateStr}.xlsx`;
 
     if (res) {

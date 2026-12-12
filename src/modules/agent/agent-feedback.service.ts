@@ -1,3 +1,4 @@
+import { toTashkentYmd } from '../../common/utils/tashkent-date.util';
 import * as crypto from 'node:crypto';
 
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
@@ -298,7 +299,7 @@ export class AgentFeedbackService {
       lines.push(line);
     }
 
-    const today = new Date().toISOString().slice(0, 10);
+    const today = toTashkentYmd(new Date());
     return {
       filename: `e-cyber-agent-training-${today}.jsonl`,
       count: lines.length,

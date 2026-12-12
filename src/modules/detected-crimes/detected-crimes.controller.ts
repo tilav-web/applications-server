@@ -27,6 +27,7 @@ import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../../common/guards/roles.guard';
 import type { JwtAccessPayload } from '../../common/types/jwt-payload.interface';
 import { normalizePagination } from '../../common/utils/pagination.util';
+import { toTashkentYmd } from '../../common/utils/tashkent-date.util';
 import { DetectedCrimeStatusesService } from './detected-crime-statuses.service';
 import { DetectedCrimesService } from './detected-crimes.service';
 import { DetectedCrimesImportService } from './detected-crimes-import.service';
@@ -291,8 +292,38 @@ export class DetectedCrimesController {
   }
 
   @Get('stats')
-  getStats(@CurrentUser() currentUser?: JwtAccessPayload) {
-    return this.service.getStats(currentUser);
+  getStats(
+    @Query('search') search?: string,
+    @Query('district_id') district_id?: string,
+    @Query('neighborhood_id') neighborhood_id?: string,
+    @Query('crime_id') crime_id?: string,
+    @Query('detection_source_id') detection_source_id?: string,
+    @Query('crime_status_id') crime_status_id?: string,
+    @Query('status_id') status_id?: string,
+    @Query('qualification_type') qualification_type?: string,
+    @Query('is_solved') is_solved?: string,
+    @Query('investigator_id') investigator_id?: string,
+    @Query('investigating_organ_id') investigating_organ_id?: string,
+    @Query('crime_gravity') crime_gravity?: string,
+    @Query('date_from') date_from?: string,
+    @Query('date_to') date_to?: string,
+    @CurrentUser() currentUser?: JwtAccessPayload,
+  ) {
+    return this.service.getStats(currentUser, {
+      search,
+      district_id,
+      neighborhood_id,
+      crime_id,
+      detection_source_id,
+      crime_status_id: crime_status_id || status_id,
+      qualification_type,
+      is_solved,
+      investigator_id,
+      investigating_organ_id,
+      crime_gravity,
+      date_from,
+      date_to,
+    });
   }
 
   @Get('officers')
@@ -405,7 +436,7 @@ export class DetectedCrimesController {
     @CurrentUser() currentUser?: JwtAccessPayload,
   ) {
     const workbook = await this.importTemplateService.generateTemplateWorkbook(currentUser);
-    const dateStr = new Date().toISOString().slice(0, 10);
+    const dateStr = toTashkentYmd(new Date());
     const fileName = `Aniqlangan_Jinoyatlar_Import_Shabloni_${dateStr}.xlsx`;
 
     res.setHeader(

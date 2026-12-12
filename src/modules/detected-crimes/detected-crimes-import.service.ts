@@ -14,20 +14,28 @@ import { Repository } from 'typeorm';
 import { CrimeGravity } from '../../common/enums/crime-gravity.enum';
 import { Role } from '../../common/enums/role.enum';
 import type { JwtAccessPayload } from '../../common/types/jwt-payload.interface';
+import { parseLocaleAmount } from '../../common/utils/amount-parse.util';
 import { getAllowedDistrictIds } from '../../common/utils/district-scope.util';
 import {
   normalizeForDualScriptSearch,
+  pickNameBirthMatch,
   sqlDualScriptEquals,
 } from '../../common/utils/dual-script-search.util';
 import { formatUzbekName } from '../../common/utils/name-formatter.util';
 import {
+  classifyCardInput,
   isPgUniqueViolation,
   normalizeApostrophes,
-  normalizeCardNumber,
   normalizePassport,
   normalizePinfl,
   normalizeUzPhone,
 } from '../../common/utils/normalization.util';
+import {
+  excelSerialToTashkent,
+  excelWallClockToTashkent,
+  tashkentDayStart,
+  toTashkentYmd,
+} from '../../common/utils/tashkent-date.util';
 import { cyrillicToLatinNormalized } from '../../common/utils/uzbek-latin.util';
 import type { SuspectTreeNode } from '../applications/application.entity';
 import { Citizen } from '../applications/citizens/citizen.entity';
@@ -39,9 +47,10 @@ import { SuspectFieldConfig } from '../applications/suspect-fields/suspect-field
 import { Card } from '../applications/transfers/cards/card.entity';
 import type { ImportProgressCallback } from '../import-jobs/import-job.types';
 import { IntelligenceSyncService } from '../intelligence/intelligence-sync.service';
+import { detectMobileOperator } from '../intelligence/utils/identifier-normalizer.util';
 import { SlaQueueService } from '../notifications/sla-queue.service';
 import { User } from '../users/user.entity';
-import { computeFabulaHash } from './detected-crimes.service';
+import { computeFabulaHash, generateDetectedCrimeCaseNumber } from './detected-crimes.service';
 import {
   DC_DETENTION_STATUS_LABELS,
   DC_EVIDENCE_TYPE_LABELS,
@@ -109,6 +118,7 @@ export interface DetectedCrimeImportPreviewRow {
   action: DetectedCrimeImportAction;
   changes: string[];
   errors: string[];
+  warnings?: string[];
 }
 
 export interface DetectedCrimeImportPreviewResponse {
@@ -118,6 +128,7 @@ export interface DetectedCrimeImportPreviewResponse {
   updateMetaCount: number;
   unchangedCount: number;
   errorCount: number;
+  warningCount?: number;
   orphanErrorsCount?: number;
   detectedHeaderRow: number;
   rows: DetectedCrimeImportPreviewRow[];
@@ -143,6 +154,12 @@ export interface DetectedCrimeImportCommitResponse {
     match_reason: string | null;
   }>;
   errors: Array<{
+    rowNumber: number;
+    jiNumber: string | null;
+    messages: string[];
+  }>;
+  /** Qatorni to'xtatmagan ogohlantirishlar */
+  warnings: Array<{
     rowNumber: number;
     jiNumber: string | null;
     messages: string[];
@@ -573,22 +590,49 @@ function parseBoolFlag(raw: string | null): boolean {
   return norm === '1' || norm === '1.0' || norm === 'ha' || norm === 'true' || norm === '+';
 }
 
-function parseAmount(raw: string | null): number | null {
-  if (!raw) return null;
-  const cleaned = raw.replace(/[\s,_']/g, '').replace(',', '.');
-  const num = Number(cleaned);
-  return Number.isFinite(num) && num >= 0 ? num : null;
+function isKnownUzMobile(phone998: string): boolean {
+  return detectMobileOperator(phone998) !== detectMobileOperator('998000000000');
 }
 
-function inferClueFieldMeta(rawValue: string): { key: string; label: string; normalized: string } {
-  const trimmed = rawValue.trim();
-  const card = normalizeCardNumber(trimmed);
-  if (card) {
-    return { key: 'card', label: 'Plastik karta', normalized: card };
+/** Katalogdagi iz turiga qarab qiymatni normallashtiradi (telefon +998..., karta 16 raqam / niqob). */
+export function normalizeCatalogClueValue(key: string, raw: string): string {
+  const trimmed = raw.trim();
+  if (key === 'card') {
+    const c = classifyCardInput(trimmed);
+    return c.cardNumber ?? c.masked ?? trimmed;
   }
-  const phone = normalizeUzPhone(trimmed);
-  if (phone && /^\+998\d{9}$/.test(phone)) {
-    return { key: 'phone', label: 'Telefon raqami', normalized: phone };
+  if (key === 'phone') {
+    const phone = normalizeUzPhone(trimmed);
+    return phone && /^998\d{9}$/.test(phone) ? `+${phone}` : trimmed;
+  }
+  return trimmed;
+}
+
+export function inferClueFieldMeta(rawValue: string): {
+  key: string;
+  label: string;
+  normalized: string;
+} {
+  const trimmed = rawValue.trim();
+  // 1. Telefon avval tekshiriladi: +998XXXXXXXXX / 998XXXXXXXXX / 0XXXXXXXXX / XXXXXXXXX (9-12 raqam)
+  if (/^[+\d\s()\-.]+$/.test(trimmed)) {
+    const digitCount = trimmed.replace(/\D/g, '').length;
+    if (digitCount >= 9 && digitCount <= 12) {
+      const phone = normalizeUzPhone(trimmed);
+      // 9 xonali mahalliy raqam faqat ma'lum operator kodi bilan boshlansa telefon hisoblanadi
+      const localOnly = trimmed.replace(/\D/g, '').length === 9;
+      if (phone && /^998\d{9}$/.test(phone) && (!localOnly || isKnownUzMobile(phone))) {
+        return { key: 'phone', label: 'Telefon raqami', normalized: `+${phone}` };
+      }
+    }
+  }
+  // 2. Karta: faqat to'liq 16 raqam (yashirin/qisman qiymatlar karta qatori yaratmaydi, faqat izda qoladi)
+  const cardInput = classifyCardInput(trimmed);
+  if (cardInput.kind === 'full') {
+    return { key: 'card', label: 'Plastik karta', normalized: cardInput.cardNumber! };
+  }
+  if (cardInput.kind === 'masked') {
+    return { key: 'card', label: 'Plastik karta', normalized: cardInput.masked ?? trimmed };
   }
   if (trimmed.startsWith('@')) {
     return { key: 'telegram_username', label: 'Telegram username', normalized: trimmed };
@@ -597,6 +641,55 @@ function inferClueFieldMeta(rawValue: string): { key: string; label: string; nor
     return { key: 'url', label: 'Veb-manzil / Havola', normalized: trimmed };
   }
   return { key: 'digital_clue', label: 'Raqamli iz', normalized: trimmed };
+}
+
+/**
+ * Qayta importda tuman o'zgarsa va qatorda mahalla bo'lmasa, eski tumanning mahallasi tozalanadi
+ * (mahalla har doim o'z tumanining mahallasi bo'lishi shart).
+ */
+export function applyDistrictAndNeighborhood(
+  target: { district_id: string | null; neighborhood_id: string | null },
+  districtId: string | null,
+  neighborhoodId: string | null,
+): void {
+  if (districtId) {
+    if (target.district_id && target.district_id !== districtId && !neighborhoodId) {
+      target.neighborhood_id = null;
+    }
+    target.district_id = districtId;
+  }
+  if (neighborhoodId) target.neighborhood_id = neighborhoodId;
+}
+
+function sameBirthDate(a: unknown, b: unknown): boolean {
+  const toYmd = (v: unknown): string | null => {
+    if (!v) return null;
+    if (v instanceof Date) return Number.isNaN(v.getTime()) ? null : v.toISOString().slice(0, 10);
+    return typeof v === 'string' ? v.slice(0, 10) : null;
+  };
+  const x = toYmd(a);
+  const y = toYmd(b);
+  return Boolean(x && y && x === y);
+}
+
+/**
+ * Saqlangan fuqaro bilan kiruvchi gumonlanuvchi o'rtasida ikkala tomonda ham to'ldirilgan
+ * identifikatorlardan birortasi (PINFL, pasport, tug'ilgan sana) zid bo'lsa `true`.
+ */
+export function suspectIdentifiersConflict(
+  stored: { pinfl?: string | null; passport?: string | null; birth_date?: unknown },
+  incoming: { pinfl?: string | null; passport?: string | null; birthDate?: string | null },
+): boolean {
+  if (incoming.pinfl && stored.pinfl && incoming.pinfl !== stored.pinfl) return true;
+  if (incoming.passport && stored.passport && incoming.passport !== stored.passport) return true;
+  if (
+    incoming.birthDate &&
+    stored.birth_date &&
+    !sameBirthDate(stored.birth_date, incoming.birthDate)
+  ) {
+    return true;
+  }
+  return false;
 }
 
 function extractFabulaTokens(raw: string | null): Set<string> {
@@ -731,6 +824,8 @@ interface ParsedStatCrimeRow {
   extraMeasures: ParsedExtraMeasureRow[];
   extraEvidences: ParsedExtraEvidenceRow[];
   errors: string[];
+  /** Qatorni to'xtatmaydigan ogohlantirishlar (masalan, o'qilmagan summa) */
+  warnings: string[];
 }
 
 @Injectable()
@@ -822,14 +917,13 @@ export class DetectedCrimesImportService {
   private parseUzDate(val: ExcelJS.CellValue): { date: Date | null; iso: string | null } {
     if (val === null || val === undefined || val === '') return { date: null, iso: null };
     if (val instanceof Date && !Number.isNaN(val.getTime())) {
-      const iso = val.toISOString().slice(0, 10);
-      return { date: new Date(`${iso}T00:00:00+05:00`), iso };
+      // ExcelJS: wall-clock UTC komponentlarida -> Toshkent vaqti
+      const date = excelWallClockToTashkent(val);
+      return { date, iso: toTashkentYmd(date) };
     }
     if (typeof val === 'number' && val > 1000 && val < 80000) {
-      const epoch = Date.UTC(1899, 11, 30);
-      const d = new Date(epoch + Math.round(val) * 86400000);
-      const iso = d.toISOString().slice(0, 10);
-      return { date: new Date(`${iso}T00:00:00+05:00`), iso };
+      const date = excelSerialToTashkent(val);
+      return { date, iso: toTashkentYmd(date) };
     }
     const str = this.extractCellString(val);
     if (!str) return { date: null, iso: null };
@@ -1164,10 +1258,7 @@ export class DetectedCrimesImportService {
               fieldMeta = {
                 key: catalogEntry.key,
                 label: catalogEntry.label,
-                normalized:
-                  catalogEntry.key === 'card'
-                    ? normalizeCardNumber(valRaw) || valRaw.trim()
-                    : valRaw.trim(),
+                normalized: normalizeCatalogClueValue(catalogEntry.key, valRaw),
               };
             } else {
               fieldMeta = {
@@ -1392,6 +1483,7 @@ export class DetectedCrimesImportService {
       }
 
       const errors: string[] = [];
+      const warnings: string[] = [];
 
       let externalStatId: string | null = null;
       if (rawStatId) {
@@ -1439,6 +1531,21 @@ export class DetectedCrimesImportService {
       const reportDateParsed = this.parseUzDate(getCell(row, 'report_date'));
 
       const description = toCleanOriginal(descRaw);
+
+      // Summa: son katagi to'g'ridan-to'g'ri, matn esa lokalga mos parserdan o'tadi
+      const damageCell = getCell(row, 'estimated_damage');
+      const damageVal =
+        damageCell && typeof damageCell === 'object' && 'result' in damageCell
+          ? damageCell.result
+          : damageCell;
+      const damageRaw =
+        typeof damageVal === 'number' ? damageVal : this.extractCellString(damageVal);
+      const estimatedDamage = parseLocaleAmount(damageRaw);
+      if (damageRaw !== null && damageRaw !== undefined && estimatedDamage === null) {
+        warnings.push(
+          `«${String(damageRaw)}» taxminiy zarar summasi o'qilmadi - summa bo'sh qoldirildi`,
+        );
+      }
       const fabulaHash = computeFabulaHash(description);
 
       const jk25Raw = getStr(row, 'jk25');
@@ -1547,7 +1654,7 @@ export class DetectedCrimesImportService {
         kuspNumber: toCleanLatin(getStr(row, 'kusp_number')),
         platform: toCleanLatin(getStr(row, 'platform')),
         channelUrl: getStr(row, 'channel_or_source_url')?.trim() || null,
-        estimatedDamage: parseAmount(getStr(row, 'estimated_damage')),
+        estimatedDamage,
         slaDays,
         detectedByRaw: toCleanOriginal(getStr(row, 'detected_by')),
         officerNotes: toCleanOriginal(getStr(row, 'officer_notes')),
@@ -1557,6 +1664,7 @@ export class DetectedCrimesImportService {
         extraMeasures: [],
         extraEvidences: [],
         errors,
+        warnings,
       });
     }
 
@@ -1703,6 +1811,7 @@ export class DetectedCrimesImportService {
             extraMeasures: [],
             extraEvidences: [],
             errors: [],
+            warnings: [],
           };
           syntheticByExistingId.set(dbMatch.id, synth);
           parsedRows.push(synth);
@@ -1788,16 +1897,63 @@ export class DetectedCrimesImportService {
 
       // 3-BOSQICH (Zaxira): Ro'yxatga olingan aniq vaqt + Tuman YOKI Fabula xeshi/o'xshashligi + Tuman
       if (!matched) {
-        const candidates = [
-          ...(parsed.district ? byDistrict.get(parsed.district.id) || [] : []),
-          ...(parsed.district ? [] : existingCrimes),
-        ].filter((c) => !claimedExistingIds.has(c.id));
+        // Tuman yo'q bo'lsa barcha tumanlarga kengaytirmaymiz: faqat Toshkent bo'yicha ro'yxatga olingan
+        // kuni bir xil bo'lgan nomzodlar ko'rib chiqiladi (kun ham yo'q bo'lsa - nomzod yo'q).
+        const noDistrictDay = parsed.registeredAt ? toTashkentYmd(parsed.registeredAt) : null;
+        const candidates = (
+          parsed.district
+            ? byDistrict.get(parsed.district.id) || []
+            : noDistrictDay
+              ? existingCrimes.filter(
+                  (c) =>
+                    c.registered_at && toTashkentYmd(new Date(c.registered_at)) === noDistrictDay,
+                )
+              : []
+        ).filter((c) => !claimedExistingIds.has(c.id));
+
+        const fabulaAgrees = (c: DetectedCrime): boolean =>
+          Boolean(
+            (parsed.fabulaHash &&
+              (c.fabula_hash === parsed.fabulaHash ||
+                computeFabulaHash(c.description) === parsed.fabulaHash)) ||
+            (parsed.fabulaTokens.size >= 10 &&
+              computeJaccard(parsed.fabulaTokens, getExTokens(c)) >= 0.85),
+          );
 
         if (parsed.registeredAt) {
-          const targetTime = parsed.registeredAt.getTime();
-          const regMatch = candidates.find(
-            (c) => c.registered_at && new Date(c.registered_at).getTime() === targetTime,
+          // Vaqt qismi import vaqtida saqlanishi mumkin: Toshkent kuni + Tuman bo'yicha moslashtiramiz
+          const targetDay = toTashkentYmd(parsed.registeredAt);
+          const sameDay = candidates.filter(
+            (c) => c.registered_at && toTashkentYmd(new Date(c.registered_at)) === targetDay,
           );
+          // Bo'sh (faqat kun) moslashuv: Stat ID/JI ziddiyati yo'q va saqlangan vaqt Toshkent yarim tuni
+          // yoki kiruvchi vaqtga teng bo'lishi shart (turli vaqtli jinoyatlar birlashmasin).
+          const looseOk = (c: DetectedCrime): boolean => {
+            if (
+              c.external_stat_id &&
+              parsed.externalStatId &&
+              c.external_stat_id.trim().toLowerCase() !== parsed.externalStatId.toLowerCase()
+            ) {
+              return false;
+            }
+            if (
+              c.decision_number &&
+              parsed.jiNumber &&
+              c.decision_number.trim().toLowerCase() !== parsed.jiNumber.toLowerCase()
+            ) {
+              return false;
+            }
+            const stored = new Date(c.registered_at as Date).getTime();
+            return (
+              stored === tashkentDayStart(targetDay).getTime() ||
+              stored === (parsed.registeredAt as Date).getTime()
+            );
+          };
+          // Fabula mos kelsa - har doim; aks holda faqat yagona nomzod va loose shartlar bajarilsa
+          let regMatch: DetectedCrime | undefined = sameDay.find(fabulaAgrees);
+          if (!regMatch && parsed.district && sameDay.length === 1 && looseOk(sameDay[0])) {
+            regMatch = sameDay[0];
+          }
           if (regMatch) {
             matched = regMatch;
             matchReason = "Ro'yxatga olingan vaqt + Tuman";
@@ -1821,7 +1977,7 @@ export class DetectedCrimesImportService {
           let bestScore = 0;
           for (const cand of candidates) {
             if (parsed.committedAt && cand.committed_at) {
-              const d1 = new Date(cand.committed_at).toISOString().slice(0, 10);
+              const d1 = toTashkentYmd(new Date(cand.committed_at));
               if (d1 !== parsed.committedAtIso) continue;
             }
             const score = computeJaccard(parsed.fabulaTokens, getExTokens(cand));
@@ -2024,6 +2180,7 @@ export class DetectedCrimesImportService {
           action,
           changes,
           errors: parsed.errors,
+          warnings: parsed.warnings,
         };
       },
     );
@@ -2035,6 +2192,7 @@ export class DetectedCrimesImportService {
       updateMetaCount,
       unchangedCount,
       errorCount,
+      warningCount: rows.filter((r) => (r.warnings?.length ?? 0) > 0).length,
       orphanErrorsCount: orphanErrors.length,
       detectedHeaderRow,
       rows,
@@ -2134,19 +2292,29 @@ export class DetectedCrimesImportService {
     if (!this.citizenRepo) return null;
 
     let existing: Citizen | null = null;
+    // PINFL va pasport bazada unikal: zid nomzod rad etilsa, yangi fuqaroga o'sha pasport yozilmaydi
+    let dropPassport = false;
     if (s.pinfl) {
+      // PINFL aniq identifikator (unikal): moslik doim qabul qilinadi
       existing = await this.citizenRepo.findOne({ where: { pinfl: s.pinfl } });
     }
     if (!existing && s.passport) {
-      existing = await this.citizenRepo.findOne({ where: { passport: s.passport } });
+      const cand = await this.citizenRepo.findOne({ where: { passport: s.passport } });
+      if (cand) {
+        if (suspectIdentifiersConflict(cand, s)) dropPassport = true;
+        else existing = cand;
+      }
     }
     if (!existing && s.phone) {
-      existing = await this.citizenRepo.findOne({ where: { phone_number: s.phone } });
+      const cand = await this.citizenRepo.findOne({ where: { phone_number: s.phone } });
+      if (cand && !suspectIdentifiersConflict(cand, s)) existing = cand;
     }
+    // Ism + tug'ilgan sana (faqat ikkalasi ham bo'lsa); bir nechta namesake bo'lsa eng eskisi,
+    // identifikatori zid bo'lsa - yangi fuqaro yaratiladi.
     if (!existing && s.birthDate) {
       const normName = normalizeForDualScriptSearch(s.fullName);
       if (normName) {
-        existing = await this.citizenRepo
+        const candidates = await this.citizenRepo
           .createQueryBuilder('c')
           .where(
             `${sqlDualScriptEquals('c.full_name', 'normName')} AND c.birth_date = :birthDate`,
@@ -2155,24 +2323,14 @@ export class DetectedCrimesImportService {
               birthDate: s.birthDate,
             },
           )
-          .getOne();
-      }
-    }
-    if (!existing && s.fullName) {
-      const normName = normalizeForDualScriptSearch(s.fullName);
-      if (normName.split(' ').filter(Boolean).length >= 3) {
-        const byExactName = await this.citizenRepo
-          .createQueryBuilder('c')
-          .where(sqlDualScriptEquals('c.full_name', 'normName'), { normName })
-          .getOne();
-        if (
-          byExactName &&
-          (!s.pinfl || !byExactName.pinfl || byExactName.pinfl === s.pinfl) &&
-          (!s.passport || !byExactName.passport || byExactName.passport === s.passport) &&
-          (!s.phone || !byExactName.phone_number || byExactName.phone_number === s.phone)
-        ) {
-          existing = byExactName;
-        }
+          .orderBy('c.created_at', 'ASC')
+          .take(20)
+          .getMany();
+        existing = pickNameBirthMatch(
+          candidates.filter((c) => sameBirthDate(c.birth_date, s.birthDate)),
+          s.fullName,
+          { passport: s.passport, pinfl: s.pinfl, phone: s.phone },
+        );
       }
     }
 
@@ -2189,13 +2347,20 @@ export class DetectedCrimesImportService {
 
     if (existing) {
       let changed = false;
+      // PINFL/pasport unikal: boshqa fuqaroda bo'lsa, mavjud fuqaroga yozilmaydi (aks holda saqlash buziladi)
       if (s.pinfl && !existing.pinfl) {
-        existing.pinfl = s.pinfl;
-        changed = true;
+        const holder = await this.citizenRepo.findOne({ where: { pinfl: s.pinfl } });
+        if (!holder || holder.id === existing.id) {
+          existing.pinfl = s.pinfl;
+          changed = true;
+        }
       }
-      if (s.passport && !existing.passport) {
-        existing.passport = s.passport;
-        changed = true;
+      if (s.passport && !existing.passport && !dropPassport) {
+        const holder = await this.citizenRepo.findOne({ where: { passport: s.passport } });
+        if (!holder || holder.id === existing.id) {
+          existing.passport = s.passport;
+          changed = true;
+        }
       }
       if (s.phone && !existing.phone_number) {
         existing.phone_number = s.phone;
@@ -2227,7 +2392,7 @@ export class DetectedCrimesImportService {
     const created = this.citizenRepo.create({
       full_name: s.fullName,
       phone_number: s.phone,
-      passport: s.passport,
+      passport: dropPassport ? null : s.passport,
       pinfl: s.pinfl,
       birth_date: s.birthDate,
       gender: s.gender,
@@ -2262,8 +2427,12 @@ export class DetectedCrimesImportService {
       seen.add(sig);
       addedCount++;
 
-      const cardNum = normalizeCardNumber(c.value);
-      if (cardNum) cardNumbers.push(cardNum);
+      // Faqat fieldKey === 'card' va aynan 16 raqam bo'lsa karta yoziladi (telefon/@username/yashirin - yo'q)
+      if (c.fieldKey === 'card') {
+        const cardInput = classifyCardInput(c.value);
+        if (cardInput.kind === 'full' && cardInput.cardNumber)
+          cardNumbers.push(cardInput.cardNumber);
+      }
 
       list.push({
         id: crypto.randomUUID(),
@@ -2321,6 +2490,7 @@ export class DetectedCrimesImportService {
     // 1. Kartalar yagona master jadvalda mavjudligini ta'minlash (AGENTS.md 3-qoida)
     if (this.cardRepo && cardNumbersToEnsure.length > 0) {
       for (const cardNum of cardNumbersToEnsure) {
+        if (!/^\d{16}$/.test(cardNum)) continue;
         const exists = await this.cardRepo.findOne({ where: { card_number: cardNum } });
         if (!exists) {
           try {
@@ -2406,17 +2576,15 @@ export class DetectedCrimesImportService {
     return { suspectsAdded, evidencesAdded };
   }
 
-  private async generateNextCaseNumber(): Promise<string> {
-    const year = new Date().getFullYear();
-    const prefix = `AJ-${year}-`;
-    const rows: Array<{ max_seq: string | number | null }> = await this.crimeCaseRepo.manager.query(
-      `SELECT MAX(CAST(SUBSTRING(case_number FROM $1) AS BIGINT)) AS max_seq
-       FROM detected_crimes
-       WHERE is_deleted = false AND case_number LIKE $2 AND SUBSTRING(case_number FROM $1) ~ '^[0-9]{1,15}$'`,
-      [`^AJ-${year}-([0-9]+)$`, `${prefix}%`],
-    );
-    const nextSeq = Number(rows[0]?.max_seq || 0) + 1;
-    return `${prefix}${String(nextSeq).padStart(4, '0')}`;
+  /**
+   * Ish raqami berish + saqlash bitta tranzaksiyada va UI bilan bir xil advisory lock ostida
+   * (aks holda import va UI bir vaqtda bir xil raqam olishi mumkin).
+   */
+  private async saveWithGeneratedCaseNumber(entity: DetectedCrime): Promise<DetectedCrime> {
+    return this.crimeCaseRepo.manager.transaction(async (manager) => {
+      entity.case_number = await generateDetectedCrimeCaseNumber(manager);
+      return manager.save(entity);
+    });
   }
 
   async commit(
@@ -2526,8 +2694,16 @@ export class DetectedCrimesImportService {
 
     const jiUpdates: DetectedCrimeImportCommitResponse['jiUpdates'] = [];
     const errors: DetectedCrimeImportCommitResponse['errors'] = [];
+    const warnings: DetectedCrimeImportCommitResponse['warnings'] = [];
 
     for (const { parsed, existing, matchReason, action } of matchedPairs) {
+      if (action !== 'ERROR' && parsed.warnings.length > 0) {
+        warnings.push({
+          rowNumber: parsed.rowNumber,
+          jiNumber: parsed.jiNumber,
+          messages: parsed.warnings,
+        });
+      }
       if (action === 'ERROR') {
         failedCount++;
         errors.push({
@@ -2617,7 +2793,7 @@ export class DetectedCrimesImportService {
           : null;
 
         if (action === 'NEW') {
-          const caseNumber = parsed.caseNumberOverride || (await this.generateNextCaseNumber());
+          const caseNumber = parsed.caseNumberOverride || null;
           const qualStr = [
             parsed.isAttemptJk25 ? 'JK 25-m.,' : null,
             parsed.crimeArticle || parsed.mjtkArticle || 'Jinoyat ishi',
@@ -2714,7 +2890,9 @@ export class DetectedCrimesImportService {
             is_deleted: false,
           });
 
-          const saved = await this.crimeCaseRepo.save(entity);
+          const saved = caseNumber
+            ? await this.crimeCaseRepo.save(entity)
+            : await this.saveWithGeneratedCaseNumber(entity);
           linkedCluesCount += cluesMerged.addedCount;
           linkedMeasuresCount += measuresMerged.addedCount;
 
@@ -2785,8 +2963,7 @@ export class DetectedCrimesImportService {
             if (resolvedMethod) existing.crime_method_id = resolvedMethod.id;
             if (parsed.mjtkArticle) existing.mjtk_article = parsed.mjtkArticle;
             if (resolvedSource) existing.detection_source_id = resolvedSource.id;
-            if (districtId) existing.district_id = districtId;
-            if (neighborhood) existing.neighborhood_id = neighborhood.id;
+            applyDistrictAndNeighborhood(existing, districtId, neighborhood?.id ?? null);
             if (parsed.sector != null) existing.sector = parsed.sector;
             if (parsed.cyberDistrict) existing.cyber_district_id = parsed.cyberDistrict.id;
             if (organ) existing.investigating_organ_id = organ.id;
@@ -2907,6 +3084,7 @@ export class DetectedCrimesImportService {
       linkedEvidencesCount,
       jiUpdates,
       errors,
+      warnings,
     };
   }
 }

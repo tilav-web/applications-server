@@ -348,4 +348,35 @@ describe('CriminalCasesStatisticsService', () => {
       },
     ]);
   });
+
+  it('caches the district report under both criminal_cases and applications domains (has_apps depends on applications)', async () => {
+    const getOrCompute = jest.fn((opts: { compute: () => Promise<unknown> }) => opts.compute());
+    const ccQb = {
+      leftJoin: jest.fn().mockReturnThis(),
+      select: jest.fn().mockReturnThis(),
+      addSelect: jest.fn().mockReturnThis(),
+      where: jest.fn().mockReturnThis(),
+      andWhere: jest.fn().mockReturnThis(),
+      getRawMany: jest.fn().mockResolvedValue([]),
+    };
+    const service = new CriminalCasesStatisticsService(
+      { createQueryBuilder: jest.fn(() => ccQb) } as never,
+      { find: jest.fn().mockResolvedValue([]) } as never,
+      { findOne: jest.fn().mockResolvedValue(null) } as never,
+      { getOrCompute, buildScopeKey: jest.fn(() => 'all') } as never,
+    );
+
+    await service.getDistrictReport('month', undefined, undefined, {
+      sub: 'admin-1',
+      role: Role.ADMIN,
+    } as never);
+
+    expect(getOrCompute).toHaveBeenCalledTimes(1);
+    const opts = getOrCompute.mock.calls[0][0] as unknown as {
+      domains: string[];
+      endpoint: string;
+    };
+    expect(opts.endpoint).toBe('cc-district-report');
+    expect(opts.domains).toEqual(expect.arrayContaining(['criminal_cases', 'applications']));
+  });
 });

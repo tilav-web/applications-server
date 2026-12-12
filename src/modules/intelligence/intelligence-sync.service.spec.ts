@@ -602,3 +602,113 @@ describe('IntelligenceSyncService', () => {
     expect(newPrimary?.is_primary).toBe(true);
   });
 });
+
+describe('IntelligenceSyncService.upsertCard (16-digit rule)', () => {
+  function build() {
+    const cards: Array<Record<string, unknown>> = [];
+    const cardRepo = {
+      findOne: jest.fn(({ where }: { where: Record<string, unknown> }) =>
+        Promise.resolve(
+          cards.find((c) => Object.entries(where).every(([k, v]) => c[k] === v)) ?? null,
+        ),
+      ),
+      create: jest.fn((d: Record<string, unknown>) => ({ ...d })),
+      save: jest.fn((c: Record<string, unknown>) => {
+        const saved = { ...c, id: c.id || `card-${cards.length + 1}` };
+        cards.push(saved);
+        return Promise.resolve(saved);
+      }),
+    };
+    const h = createSyncTestHarness();
+    const service = new IntelligenceSyncService(
+      h.phoneRepo,
+      h.identifierRepo,
+      h.linkRepo,
+      {} as Repository<Citizen>,
+      cardRepo as unknown as Repository<Card>,
+      {} as Repository<Bank>,
+      {} as Repository<Application>,
+      {} as Repository<Transfer>,
+    );
+    return { service, cards };
+  }
+
+  it('upserts only exactly 16 digit cards and returns null for partial numbers', async () => {
+    const { service, cards } = build();
+    expect(await service.upsertCard('86001234')).toBeNull();
+    expect(await service.upsertCard('8600 1234 5678 9012 3')).toBeNull();
+    const full = await service.upsertCard('8600 1234 5678 9012');
+    expect(full?.card_number).toBe('8600123456789012');
+    expect(cards).toHaveLength(1);
+  });
+
+  it('stores masked cards with NULL card_number and reuses the same masked row for the same citizen', async () => {
+    const { service, cards } = build();
+    const a = await service.upsertCard('8600****1234', { citizenId: 'cit-1', allowMasked: true });
+    expect(a?.card_number).toBeNull();
+    expect(a?.masked_number).toBe('8600********1234');
+    const b = await service.upsertCard('8600 xxxx xxxx 1234', {
+      citizenId: 'cit-1',
+      allowMasked: true,
+    });
+    expect(b?.id).toBe(a?.id);
+    await service.upsertCard('8600****1234', { citizenId: 'cit-2', allowMasked: true });
+    expect(cards).toHaveLength(2);
+  });
+
+  it('never creates masked cards from background syncs (allowMasked defaults to false)', async () => {
+    const { service, cards } = build();
+    expect(await service.upsertCard('8600****1234')).toBeNull();
+    expect(await service.upsertCard('8600****1234', { citizenId: 'cit-1' })).toBeNull();
+    expect(cards).toHaveLength(0);
+  });
+});
+
+describe('IntelligenceSyncService.syncApplicationById with masked suspect card', () => {
+  it('does not create masked cards or SUSPECT card links on repeated syncs', async () => {
+    const h = createSyncTestHarness();
+    const cards: Array<Record<string, unknown>> = [];
+    const cardRepo = {
+      findOne: jest.fn().mockResolvedValue(null),
+      create: jest.fn((d: Record<string, unknown>) => ({ ...d })),
+      save: jest.fn((c: Record<string, unknown>) => {
+        cards.push(c);
+        return Promise.resolve({ ...c, id: `card-${cards.length}` });
+      }),
+    };
+    const appRepo = {
+      findOne: jest.fn().mockResolvedValue({
+        id: 'app-masked',
+        is_deleted: false,
+        citizen_id: null,
+        citizen: null,
+        card: null,
+        transfer: null,
+        custom_fields: [],
+        suspect_tree: [{ field_key: 'card_number', field_label: 'Karta', value: '8600****1234' }],
+      }),
+    } as unknown as Repository<Application>;
+    const transferRepo = {
+      find: jest.fn().mockResolvedValue([]),
+    } as unknown as Repository<Transfer>;
+
+    const service = new IntelligenceSyncService(
+      h.phoneRepo,
+      h.identifierRepo,
+      h.linkRepo,
+      {} as Repository<Citizen>,
+      cardRepo as unknown as Repository<Card>,
+      {} as Repository<Bank>,
+      appRepo,
+      transferRepo,
+    );
+
+    await service.syncApplicationById('app-masked');
+    await service.syncApplicationById('app-masked');
+
+    expect(cards).toHaveLength(0);
+    for (const call of h.valuesMock.mock.calls as Array<[Array<Record<string, unknown>>]>) {
+      expect(call[0].some((v) => v.card_id)).toBe(false);
+    }
+  });
+});

@@ -104,3 +104,85 @@ export function buildDualScriptLikeParam(raw: string): string {
   }
   return `%${escapeLikePattern(norm)}%`;
 }
+
+/** Otasining ismi qo'shimchalari (normalizatsiyadan keyin): o'g'li/ўғли/угли, qizi/қизи/кизи */
+const PATRONYMIC_SUFFIXES = new Set(['ogli', 'ugli', 'ogly', 'qizi', 'kizi']);
+
+function nameTokensWithoutSuffix(text: string | null | undefined): string[] {
+  const all = normalizeForDualScriptSearch(text).split(' ').filter(Boolean);
+  const stripped = all.filter((t) => !PATRONYMIC_SUFFIXES.has(t));
+  return stripped.length > 0 ? stripped : all;
+}
+
+const NAME_TOKEN_MIN_LENGTH = 2;
+const NAME_TOKEN_MAX_COUNT = 5;
+
+/**
+ * F.I.SH. matnini so'zlarga ajratib (har biri normalizatsiya qilingan), qisqa (< 2) so'zlarni
+ * tashlab, ko'pi bilan 5 ta so'zni qaytaradi.
+ */
+export function splitNormalizedNameTokens(text: string | null | undefined): string[] {
+  return nameTokensWithoutSuffix(text)
+    .filter((t) => t.length >= NAME_TOKEN_MIN_LENGTH)
+    .slice(0, NAME_TOKEN_MAX_COUNT);
+}
+
+/**
+ * Ikki F.I.SH. bir xil so'zlar to'plamidan iboratmi (tartibdan va alifbodan qat'i nazar).
+ * "Familiya Ism" == "Ism Familiya", "Курбонов Шахзод" == "Shahzod Kurbonov".
+ */
+export function isSameNameIgnoringOrder(
+  a: string | null | undefined,
+  b: string | null | undefined,
+): boolean {
+  const ta = nameTokensWithoutSuffix(a).sort();
+  const tb = nameTokensWithoutSuffix(b).sort();
+  return ta.length > 0 && ta.length === tb.length && ta.every((t, i) => t === tb[i]);
+}
+
+/**
+ * So'z tartibiga bog'liq bo'lmagan F.I.SH. qidiruvi: har bir so'z (>= 2 belgi, ko'pi bilan 5 ta)
+ * `uz_search_norm(col) ILIKE %token%` bo'lishi shart (AND). So'z topilmasa `null` qaytaradi.
+ */
+export function sqlDualScriptTokensLike(
+  columnExpr: string,
+  paramPrefix: string,
+  text: string | null | undefined,
+): { sql: string; params: Record<string, string> } | null {
+  const tokens = splitNormalizedNameTokens(text);
+  if (tokens.length === 0) return null;
+  const params: Record<string, string> = {};
+  const parts = tokens.map((token, i) => {
+    const name = `${paramPrefix}${i}`;
+    params[name] = `%${escapeLikePattern(token)}%`;
+    return sqlDualScriptLike(columnExpr, name);
+  });
+  return { sql: `(${parts.join(' AND ')})`, params };
+}
+
+interface NameBirthCandidate {
+  full_name?: string | null;
+  birth_date?: string | Date | null;
+  passport?: string | null;
+  pinfl?: string | null;
+  phone_number?: string | null;
+}
+
+/**
+ * Ism + tug'ilgan sana bo'yicha nomzodlardan eng eskisini (so'rov `created_at ASC` tartibida)
+ * tanlaydi: ism so'z tartibidan mustaqil teng, tug'ilgan sana mavjud, identifikatorlar zid emas.
+ */
+export function pickNameBirthMatch<T extends NameBirthCandidate>(
+  candidates: T[],
+  fullName: string,
+  ids: { passport?: string | null; pinfl?: string | null; phone?: string | null } = {},
+): T | null {
+  for (const c of candidates) {
+    if (!c.birth_date || !isSameNameIgnoringOrder(c.full_name, fullName)) continue;
+    if (ids.passport && c.passport && c.passport !== ids.passport) continue;
+    if (ids.pinfl && c.pinfl && c.pinfl !== ids.pinfl) continue;
+    if (ids.phone && c.phone_number && c.phone_number !== ids.phone) continue;
+    return c;
+  }
+  return null;
+}

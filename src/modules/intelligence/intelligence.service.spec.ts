@@ -214,6 +214,18 @@ describe('IntelligenceService', () => {
       expect(res.items[0].category).toBe('identifiers');
       expect(res.items[0].targetRoute).toBe('/dossier/identifier/id-1');
     });
+
+    it('matches person names regardless of word order via per-token AND conditions', async () => {
+      const citQb = createMockQb([]);
+      citizenRepo.createQueryBuilder.mockReturnValue(citQb);
+
+      await service.globalSearch('Kurbonov Shahzod', 'citizens', 25, ADMIN_USER);
+
+      expect(citQb.where).toHaveBeenCalledWith(
+        expect.stringContaining('uz_search_norm(c.full_name) ILIKE :nameTokC1'),
+        expect.objectContaining({ nameTokC0: '%kurbonov%', nameTokC1: '%shaxzod%' }),
+      );
+    });
   });
 
   describe('checkRadar', () => {
@@ -322,6 +334,23 @@ describe('IntelligenceService', () => {
           BOSS_USER,
         ),
       ).rejects.toThrow(ForbiddenException);
+    });
+
+    it('addCardToCitizen rejects non-16-digit cards (400) and routes masked cards to upsertCard', async () => {
+      citizenRepo.findOne.mockResolvedValue({ id: 'cit-1', full_name: 'Target' });
+      cardRepo.findOne.mockResolvedValue(null);
+
+      await expect(
+        service.addCardToCitizen('cit-1', { card_number: '86001234' }, ADMIN_USER),
+      ).rejects.toThrow("Karta raqami 16 ta raqamdan iborat bo'lishi kerak");
+      expect(syncService.upsertCard).not.toHaveBeenCalled();
+
+      syncService.upsertCard.mockResolvedValue({ id: 'card-m', citizen_id: 'cit-1' });
+      await service.addCardToCitizen('cit-1', { card_number: '8600****1234' }, ADMIN_USER);
+      expect(syncService.upsertCard).toHaveBeenCalledWith(
+        '8600****1234',
+        expect.objectContaining({ citizenId: 'cit-1' }),
+      );
     });
 
     it('blocks non-admin from reassigning a phone/card already owned by another citizen (409), while allowing ADMIN', async () => {

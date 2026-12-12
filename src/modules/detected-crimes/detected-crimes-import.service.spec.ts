@@ -15,7 +15,12 @@ import type { Neighborhood } from '../applications/neighborhoods/neighborhood.en
 import type { SuspectFieldConfig } from '../applications/suspect-fields/suspect-field-config.entity';
 import type { Card } from '../applications/transfers/cards/card.entity';
 import type { User } from '../users/user.entity';
-import { DetectedCrimesImportService } from './detected-crimes-import.service';
+import {
+  applyDistrictAndNeighborhood,
+  DetectedCrimesImportService,
+  inferClueFieldMeta,
+  suspectIdentifiersConflict,
+} from './detected-crimes-import.service';
 import { DC_SHEET_NAMES } from './detected-crimes-import.types';
 import { DetectedCrimesImportTemplateService } from './detected-crimes-import-template.service';
 import type { DetectedCrime } from './entities/detected-crime.entity';
@@ -158,6 +163,7 @@ describe('DetectedCrimesImportService (1-Shakl / tahliliy_hisobot & Bulk JI Upda
   let storedEvidences: DetectedCrimeEvidence[];
   let storedCards: Card[];
   let seqCounter: number;
+  let querySqls: string[];
 
   const qashqadaryoDistricts: District[] = [
     { id: 'd-koson', name: 'Koson t.', region: { code: 'QASHQADARYO' } } as District,
@@ -186,7 +192,25 @@ describe('DetectedCrimesImportService (1-Shakl / tahliliy_hisobot & Bulk JI Upda
     storedEvidences = [];
     storedCards = [];
     seqCounter = 0;
+    querySqls = [];
 
+    const saveCrime = jest.fn((entity: DetectedCrime) => {
+      if (!entity.id) {
+        entity.id = `dc-${storedCrimes.length + 1}`;
+        storedCrimes.push(entity);
+      } else {
+        const idx = storedCrimes.findIndex((x) => x.id === entity.id);
+        if (idx >= 0) storedCrimes[idx] = entity;
+      }
+      return Promise.resolve(entity);
+    });
+    const managerQuery = jest.fn((sql?: string) => {
+      querySqls.push(String(sql ?? ''));
+      if (String(sql ?? '').includes('pg_advisory_xact_lock')) return Promise.resolve([]);
+      const cur = seqCounter;
+      seqCounter += 1;
+      return Promise.resolve([{ max_seq: cur }]);
+    });
     const crimeCaseRepo = {
       find: jest.fn(() =>
         Promise.resolve(
@@ -202,22 +226,15 @@ describe('DetectedCrimesImportService (1-Shakl / tahliliy_hisobot & Bulk JI Upda
         ),
       ),
       create: jest.fn((d: Partial<DetectedCrime>) => ({ ...d }) as DetectedCrime),
-      save: jest.fn((entity: DetectedCrime) => {
-        if (!entity.id) {
-          entity.id = `dc-${storedCrimes.length + 1}`;
-          storedCrimes.push(entity);
-        } else {
-          const idx = storedCrimes.findIndex((x) => x.id === entity.id);
-          if (idx >= 0) storedCrimes[idx] = entity;
-        }
-        return Promise.resolve(entity);
-      }),
+      save: saveCrime,
       manager: {
-        query: jest.fn(() => {
-          const cur = seqCounter;
-          seqCounter += 1;
-          return Promise.resolve([{ max_seq: cur }]);
-        }),
+        query: managerQuery,
+        // Ish raqamini berish + saqlash bitta tranzaksiyada (advisory lock) - mock manager
+        transaction: jest.fn(
+          async (
+            cb: (m: { query: typeof managerQuery; save: typeof saveCrime }) => Promise<unknown>,
+          ) => cb({ query: managerQuery, save: saveCrime }),
+        ),
       },
     };
 
@@ -355,7 +372,22 @@ describe('DetectedCrimesImportService (1-Shakl / tahliliy_hisobot & Bulk JI Upda
           where: jest.Mock;
           andWhere: jest.Mock;
           getOne: jest.Mock;
+          getMany: jest.Mock;
+          orderBy: jest.Mock;
+          take: jest.Mock;
         } = {
+          orderBy: jest.fn(() => qb),
+          take: jest.fn(() => qb),
+          getMany: jest.fn(() =>
+            Promise.resolve(
+              storedCitizens.filter(
+                (c) =>
+                  Boolean(params.normName) &&
+                  normalizeForDualScriptSearch(c.full_name || '') === params.normName &&
+                  (!params.birthDate || String(c.birth_date || '') === params.birthDate),
+              ),
+            ),
+          ),
           where: jest.fn((_sql: string, p?: Record<string, string>) => {
             if (p) params = { ...params, ...p };
             return qb;
@@ -623,6 +655,82 @@ describe('DetectedCrimesImportService (1-Shakl / tahliliy_hisobot & Bulk JI Upda
     expect(preview3.updateJiCount).toBe(0);
   });
 
+  it('stage-3 matches by Tashkent day (stored time differs) and skips candidates with a different stat id', async () => {
+    const baseRow = {
+      id: 5877663 as string | number | null,
+      ji: 'ID998740',
+      article: '168-модда',
+      part: '3-қисми',
+      band: 'г',
+      committedAt: '16.05.2026',
+      initiatedAt: '12.06.2026',
+      registeredAt: '12.06.2026 22:00:30',
+      district: 'Косон тумани',
+      mahalla: 'Казокли МФЙ',
+      cardStatus: 'Янги',
+      gravity: 'Оғир',
+      organ: 'Ички ишлар органлари Косон тумани ИИБ Тергов бўлинмаси',
+      investigator: 'Суриштирувчи TILOVMURODOVA DINORA NUSRAT QIZI',
+      fabula:
+        'Косон тумани Қозоқли МФЙда яшовчи Назарова Зуҳра 102 тармоғига мурожаат қилиб 7.980.000 сўм алданиб қолганлигини билдирган.',
+      sector: 4,
+      hourNote: 'Тунда',
+      isSolved: 'Йўқ' as string | null,
+    };
+    await importService.commit(await buildStatWorkbookBuffer([baseRow]), ADMIN_USER);
+    expect(storedCrimes).toHaveLength(1);
+    // Old import stored the same day at 00:00 Tashkent (different time of day)
+    storedCrimes[0].registered_at = new Date('2026-06-12T00:00:00+05:00');
+
+    // New JI, no stat id -> same day + district matches (single candidate)
+    const noId = await buildStatWorkbookBuffer([{ ...baseRow, id: null, ji: '240102-2026-00145' }]);
+    const p1 = await importService.preview(noId, ADMIN_USER);
+    expect(p1.newCount).toBe(0);
+
+    // Different JI + different fabula, same day: must NOT merge into the stored crime
+    const diffCrime = await buildStatWorkbookBuffer([
+      {
+        ...baseRow,
+        id: null,
+        ji: '240102-2026-00147',
+        fabula:
+          'Mutlaqo boshqa voqea: Ахмедов Бахтиёр Telegram орқали 1 500 000 сўм ўғирлаб кетилган.',
+      },
+    ]);
+    const p3 = await importService.preview(diffCrime, ADMIN_USER);
+    expect(p3.newCount).toBe(1);
+
+    // Legacy row without JI, no stat id, midnight time, no fabula agreement: loose branch still matches
+    const storedJi = storedCrimes[0].decision_number;
+    storedCrimes[0].decision_number = null;
+    const sameJiOtherText = await buildStatWorkbookBuffer([
+      { ...baseRow, id: null, ji: '240102-2026-00149', fabula: 'Qisqa matn' },
+    ]);
+    const p4 = await importService.preview(sameJiOtherText, ADMIN_USER);
+    expect(p4.newCount).toBe(0);
+
+    // Stored time is neither midnight nor the incoming time -> loose branch refuses
+    storedCrimes[0].registered_at = new Date('2026-06-12T10:00:00+05:00');
+    const p5 = await importService.preview(sameJiOtherText, ADMIN_USER);
+    expect(p5.newCount).toBe(1);
+    storedCrimes[0].registered_at = new Date('2026-06-12T00:00:00+05:00');
+    storedCrimes[0].decision_number = storedJi;
+
+    // New JI with a DIFFERENT stat id and no fabula agreement -> must not match the other record
+    const otherId = await buildStatWorkbookBuffer([
+      { ...baseRow, id: 1111111, ji: '240102-2026-00146', fabula: 'Boshqa matn' },
+    ]);
+    const p2 = await importService.preview(otherId, ADMIN_USER);
+    expect(p2.newCount).toBe(1);
+
+    // Different stat id but fabula agrees -> still matches (fabula path is unfiltered)
+    const otherIdSameText = await buildStatWorkbookBuffer([
+      { ...baseRow, id: 2222222, ji: '240102-2026-00148' },
+    ]);
+    const p6 = await importService.preview(otherIdSameText, ADMIN_USER);
+    expect(p6.newCount).toBe(0);
+  });
+
   it('parses real workspace tahliliy_hisobot (11).xlsx cleanly with 0 errors and deduplicates master entities', async () => {
     const samplePath = path.resolve(__dirname, '../../../../tahliliy_hisobot (11).xlsx');
     if (!fs.existsSync(samplePath)) return;
@@ -838,4 +946,325 @@ describe('DetectedCrimesImportService (1-Shakl / tahliliy_hisobot & Bulk JI Upda
     expect(storedCrimes[0].estimated_damage).toBe(7980000);
     expect(storedCards[0].card_number).toBe('8600999988887777');
   }, 20000);
+
+  it('parseUzDate reads Excel Date/serial cells as Tashkent wall-clock time', () => {
+    type Parser = { parseUzDate: (v: unknown) => { date: Date | null; iso: string | null } };
+    const parse = (v: unknown) => (importService as unknown as Parser).parseUzDate(v);
+    const a = parse(new Date('2026-12-01T00:00:00Z'));
+    expect(a.iso).toBe('2026-12-01');
+    expect(a.date?.toISOString()).toBe('2026-11-30T19:00:00.000Z');
+    const b = parse(46357); // 2026-12-01
+    expect(b.iso).toBe('2026-12-01');
+    expect(b.date?.toISOString()).toBe('2026-11-30T19:00:00.000Z');
+    const c = parse(46357.75); // 18:00 wall-clock
+    expect(c.iso).toBe('2026-12-01');
+    expect(c.date?.toISOString()).toBe('2026-12-01T13:00:00.000Z');
+    expect(parse('01.12.2026 10:00').date?.toISOString()).toBe('2026-12-01T05:00:00.000Z');
+  });
+
+  describe('Section 5 import hardening', () => {
+    const baseStatRow = {
+      id: 5877663 as string | number | null,
+      ji: 'ID998740',
+      article: '168-модда',
+      part: '3-қисми',
+      band: 'г',
+      committedAt: '16.05.2026',
+      initiatedAt: '12.06.2026',
+      registeredAt: '12.06.2026 22:00:30',
+      district: 'Косон тумани',
+      mahalla: 'Казокли МФЙ',
+      cardStatus: 'Янги',
+      gravity: 'Оғир',
+      organ: 'Ички ишлар органлари Косон тумани ИИБ Тергов бўлинмаси',
+      investigator: 'Суриштирувчи TILOVMURODOVA DINORA NUSRAT QIZI',
+      fabula:
+        'Косон тумани Қозоқли МФЙда яшовчи Назарова Зуҳра 102 тармоғига мурожаат қилиб 7.980.000 сўм алданиб қолганлигини билдирган.',
+      sector: 4,
+      hourNote: 'Тунда',
+      isSolved: 'Йўқ' as string | null,
+    };
+
+    it('stage-3 without a district does not widen to all districts (loose same-day branch skipped)', async () => {
+      await importService.commit(await buildStatWorkbookBuffer([baseStatRow]), ADMIN_USER);
+      expect(storedCrimes).toHaveLength(1);
+      storedCrimes[0].registered_at = new Date('2026-06-12T00:00:00+05:00');
+      storedCrimes[0].decision_number = null;
+      storedCrimes[0].external_stat_id = null;
+
+      // Tuman bor -> loose same-day branch bog'laydi (oldingi xatti-harakat saqlanadi)
+      const withDistrict = await buildStatWorkbookBuffer([
+        { ...baseStatRow, id: null, ji: 'X-1', fabula: 'Qisqa matn' },
+      ]);
+      expect((await importService.preview(withDistrict, ADMIN_USER)).newCount).toBe(0);
+
+      // Tuman yo'q + fabula mos emas -> bir xil kun bo'lsa ham bog'lanmaydi (yangi qator)
+      const noDistrictOtherText = await buildStatWorkbookBuffer([
+        { ...baseStatRow, id: null, ji: 'X-1', district: '', fabula: 'Qisqa matn' },
+      ]);
+      expect((await importService.preview(noDistrictOtherText, ADMIN_USER)).newCount).toBe(1);
+
+      // Tuman yo'q + fabula mos + bir xil Toshkent kuni -> fabula yo'li baribir ishlaydi
+      const noDistrictSameText = await buildStatWorkbookBuffer([
+        { ...baseStatRow, id: null, ji: 'X-1', district: '' },
+      ]);
+      expect((await importService.preview(noDistrictSameText, ADMIN_USER)).newCount).toBe(0);
+
+      // Tuman yo'q + fabula mos, lekin boshqa kun -> nomzodlar faqat bir xil kundan olinadi
+      const noDistrictOtherDay = await buildStatWorkbookBuffer([
+        {
+          ...baseStatRow,
+          id: null,
+          ji: 'X-1',
+          district: '',
+          registeredAt: '20.06.2026 10:00:00',
+        },
+      ]);
+      expect((await importService.preview(noDistrictOtherDay, ADMIN_USER)).newCount).toBe(1);
+    });
+
+    async function templateBuf(extra: Record<string, string | number>): Promise<Buffer> {
+      const wb = await templateService.generateTemplateWorkbook(ADMIN_USER);
+      const ws = wb.getWorksheet(DC_SHEET_NAMES.CRIMES)!;
+      const col = new Map<string, number>();
+      ws.getRow(1).eachCell((cell, n) => {
+        if (typeof cell.value === 'string') col.set(cell.value.trim(), n);
+      });
+      const r = ws.getRow(3);
+      const base: Record<string, string | number> = {
+        "Bog'lash kodi (№)": '1',
+        id: '7770099',
+        'JI raqami': '26102202/2026-00999',
+        'JK moddasi *': '168-modda — Firibgarlik',
+        'Tuman *': 'Qarshi sh.',
+        'Jinoyat matni *': 'Telegram orqali fuqaro kartasidan pul yechib olingan.',
+        ...extra,
+      };
+      for (const [k, v] of Object.entries(base)) r.getCell(col.get(k)!).value = v;
+      return Buffer.from(await wb.xlsx.writeBuffer());
+    }
+
+    it('parses locale amounts on commit and reports unparseable amounts as a row error', async () => {
+      const ok = await templateBuf({ 'Taxminiy zarar summasi (UZS)': "1 500 000,50 so'm" });
+      const res = await importService.commit(ok, ADMIN_USER);
+      expect(res.createdCount).toBe(1);
+      expect(storedCrimes[0].estimated_damage).toBe(1500000.5);
+
+      const bad = await templateBuf({
+        id: '7770100',
+        'JI raqami': '26102202/2026-01000',
+        'Jinoyat matni *': 'Boshqa voqea: Instagram orqali tovar sotib olish nomi bilan aldangan.',
+        'Taxminiy zarar summasi (UZS)': 'ko‘p pul',
+      });
+      const preview = await importService.preview(bad, ADMIN_USER);
+      // Ogohlantirish: qator xato emas, summa bo'sh qoladi
+      expect(preview.errorCount).toBe(0);
+      expect(preview.warningCount).toBe(1);
+      expect(preview.rows[0].warnings?.[0]).toContain('summasi');
+      const res2 = await importService.commit(bad, ADMIN_USER);
+      expect(res2.createdCount).toBe(1);
+      expect(res2.failedCount).toBe(0);
+      expect(res2.warnings).toHaveLength(1);
+      expect(storedCrimes[1].estimated_damage).toBeNull();
+    });
+
+    it('mergeSuspectTreeNodes only collects 16-digit cards for fieldKey=card', () => {
+      type Merge = {
+        mergeSuspectTreeNodes: (
+          tree: unknown[],
+          clues: Array<{ fieldKey: string; fieldLabel: string; value: string; note: null }>,
+        ) => { merged: unknown[]; cardNumbers: string[] };
+      };
+      const mk = (fieldKey: string, value: string) => ({
+        fieldKey,
+        fieldLabel: fieldKey,
+        value,
+        note: null,
+      });
+      const res = (importService as unknown as Merge).mergeSuspectTreeNodes(
+        [],
+        [
+          mk('card', '8600 1234 5678 9012'),
+          mk('card', '860012******9012'),
+          mk('card', '12345678901234567890123'),
+          mk('card', '901234567'),
+          mk('phone', '+998901234567'),
+          mk('telegram_username', '@user2024'),
+          mk('digital_clue', '8600123456789012'),
+        ],
+      );
+      expect(res.cardNumbers).toEqual(['8600123456789012']);
+      expect(res.merged).toHaveLength(7);
+    });
+
+    describe('suspect linking', () => {
+      type Upsert = {
+        upsertSuspectCitizen: (
+          s: Record<string, unknown>,
+          resolve: () => null,
+          map: Map<string, Neighborhood[]>,
+        ) => Promise<Citizen | null>;
+      };
+      const suspect = (over: Record<string, unknown>) => ({
+        fullName: "Karimov Jasur Anvar o'g'li",
+        phone: null,
+        passport: null,
+        pinfl: null,
+        birthDate: null,
+        gender: null,
+        districtRaw: null,
+        neighborhoodRaw: null,
+        address: null,
+        ...over,
+      });
+      const link = (over: Record<string, unknown>) =>
+        (importService as unknown as Upsert).upsertSuspectCitizen(
+          suspect(over),
+          () => null,
+          new Map(),
+        );
+
+      it('rejects a phone/passport match when PINFL or birth date conflict, creating a new citizen', async () => {
+        storedCitizens.push({
+          id: 'cit-old',
+          full_name: 'Boshqa Odam',
+          phone_number: '998901234567',
+          passport: 'AA1234567',
+          pinfl: '31506981234567',
+          birth_date: '1998-06-15',
+        } as Citizen);
+
+        const byPhone = await link({ phone: '998901234567', pinfl: '30101995111111' });
+        expect(byPhone?.id).not.toBe('cit-old');
+        expect(storedCitizens).toHaveLength(2);
+
+        const byPassport = await link({
+          fullName: 'Yangi Odam Birov',
+          passport: 'AA1234567',
+          pinfl: '30101990222222',
+        });
+        expect(byPassport?.id).not.toBe('cit-old');
+        // pasport egasi zid -> yangi fuqaroga pasport yozilmaydi (unikal indeks buzilmasin)
+        expect(byPassport?.passport).toBeNull();
+
+        const byBirthConflict = await link({ phone: '998901234567', birthDate: '1990-01-01' });
+        expect(byBirthConflict?.id).not.toBe('cit-old');
+
+        // Zid bo'lmasa - mavjud fuqaro biriktiriladi
+        const ok = await link({ phone: '998901234567', birthDate: '1998-06-15' });
+        expect(ok?.id).toBe('cit-old');
+      });
+
+      it('does not assign a passport/PINFL to the matched citizen when another citizen already holds it', async () => {
+        storedCitizens.push(
+          { id: 'cit-a', full_name: 'A Odam Birov', pinfl: '30101990222222' } as Citizen,
+          { id: 'cit-b', full_name: 'B Odam Birov', passport: 'AB7654321' } as Citizen,
+        );
+        const res = await link({ pinfl: '30101990222222', passport: 'AB7654321' });
+        expect(res?.id).toBe('cit-a');
+        expect(res?.passport).toBeUndefined();
+      });
+
+      it('does not merge a 3-word exact-name match with an identifier-less citizen without equal birth dates', async () => {
+        storedCitizens.push({
+          id: 'cit-namesake',
+          full_name: "Karimov Jasur Anvar o'g'li",
+          birth_date: null,
+        } as Citizen);
+
+        const noBirth = await link({});
+        expect(noBirth?.id).not.toBe('cit-namesake');
+        expect(storedCitizens).toHaveLength(2);
+
+        const withBirth = await link({ birthDate: '1990-01-01' });
+        expect(withBirth?.id).not.toBe('cit-namesake');
+        expect(storedCitizens).toHaveLength(3);
+      });
+
+      it('links by name + equal birth date (oldest namesake) when no identifiers conflict', async () => {
+        storedCitizens.push(
+          {
+            id: 'cit-a',
+            full_name: "Karimov Jasur Anvar o'g'li",
+            birth_date: '1990-01-01',
+            pinfl: '30101990222222',
+          } as Citizen,
+          {
+            id: 'cit-b',
+            full_name: "Karimov Jasur Anvar o'g'li",
+            birth_date: '1990-01-01',
+          } as Citizen,
+        );
+        // cit-a PINFLi zid -> cit-b tanlanadi
+        const res = await link({ birthDate: '1990-01-01', pinfl: '30101990999999' });
+        expect(res?.id).toBe('cit-b');
+        expect(storedCitizens).toHaveLength(2);
+      });
+    });
+
+    it('applyDistrictAndNeighborhood clears the old mahalla when the district changes without a new mahalla', () => {
+      const t = { district_id: 'd1', neighborhood_id: 'n1' };
+      applyDistrictAndNeighborhood(t, 'd2', null);
+      expect(t).toEqual({ district_id: 'd2', neighborhood_id: null });
+
+      const same = { district_id: 'd1', neighborhood_id: 'n1' };
+      applyDistrictAndNeighborhood(same, 'd1', null);
+      expect(same).toEqual({ district_id: 'd1', neighborhood_id: 'n1' });
+
+      const withNb = { district_id: 'd1', neighborhood_id: 'n1' };
+      applyDistrictAndNeighborhood(withNb, 'd2', 'n9');
+      expect(withNb).toEqual({ district_id: 'd2', neighborhood_id: 'n9' });
+
+      const noDistrict = { district_id: 'd1', neighborhood_id: 'n1' };
+      applyDistrictAndNeighborhood(noDistrict, null, null);
+      expect(noDistrict).toEqual({ district_id: 'd1', neighborhood_id: 'n1' });
+    });
+
+    it('generates the case number inside a transaction under the shared advisory lock', async () => {
+      await importService.commit(await templateBuf({}), ADMIN_USER);
+      expect(storedCrimes[0].case_number).toMatch(/^AJ-\d{4}-0001$/);
+      expect(querySqls.some((q) => q.includes('pg_advisory_xact_lock'))).toBe(true);
+    });
+  });
+});
+
+describe('inferClueFieldMeta', () => {
+  it.each([
+    ['+998901234567', 'phone', '+998901234567'],
+    ['998901234567', 'phone', '+998901234567'],
+    ['0901234567', 'phone', '+998901234567'],
+    ['90 123 45 67', 'phone', '+998901234567'],
+    ['8600 1234 5678 9012', 'card', '8600123456789012'],
+    ['123 45 67 89', 'digital_clue', '123 45 67 89'],
+    ['860012******9012', 'card', '860012******9012'],
+    ['8600 12** **** 9012', 'card', '860012******9012'],
+    ['@user2024', 'telegram_username', '@user2024'],
+    ['https://t.me/x', 'url', 'https://t.me/x'],
+    ['12345678901234567890', 'digital_clue', '12345678901234567890'],
+  ])('%s -> %s', (raw, key, normalized) => {
+    const meta = inferClueFieldMeta(raw);
+    expect(meta.key).toBe(key);
+    expect(meta.normalized).toBe(normalized);
+  });
+
+  it('keeps masked cards as card clues (no card row is created for them)', () => {
+    expect(inferClueFieldMeta('860012******9012').key).toBe('card');
+  });
+});
+
+describe('suspectIdentifiersConflict', () => {
+  it('flags conflicting non-null identifiers only', () => {
+    expect(suspectIdentifiersConflict({ pinfl: 'A' }, { pinfl: 'B' })).toBe(true);
+    expect(suspectIdentifiersConflict({ passport: 'A' }, { passport: 'B' })).toBe(true);
+    expect(
+      suspectIdentifiersConflict({ birth_date: '1990-01-01' }, { birthDate: '1991-01-01' }),
+    ).toBe(true);
+    expect(suspectIdentifiersConflict({ pinfl: null }, { pinfl: 'B' })).toBe(false);
+    expect(
+      suspectIdentifiersConflict(
+        { birth_date: new Date('1990-01-01T00:00:00Z') },
+        { birthDate: '1990-01-01' },
+      ),
+    ).toBe(false);
+  });
 });

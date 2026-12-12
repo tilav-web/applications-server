@@ -2,8 +2,11 @@ import { parseInvestigatorRawLabel } from '../detected-crimes/investigators.serv
 import {
   analyzeCriminalCaseFabula,
   deriveProceduralStageAndSolved,
+  effectiveProceduralStage,
   extractDamageFromText,
   normalizeDistrictKey,
+  parseSolvedBoolean,
+  reconcileProceduralStageWithSolved,
 } from './criminal-cases.utils';
 
 describe('criminal-cases.utils & investigator normalizer', () => {
@@ -113,6 +116,125 @@ describe('criminal-cases.utils & investigator normalizer', () => {
     expect(parseInvestigatorRawLabel('Surishtiruvchi')).toEqual({
       fullName: '',
       position: 'Surishtiruvchi',
+    });
+  });
+
+  it('prefers the total (jami/zarar) amount over a smaller direct amount in the same fabula', () => {
+    expect(
+      extractDamageFromText("Jami 16 mln so'm zarar yetkazilgan, shundan 500 000 so'mni o'tkazgan"),
+    ).toEqual({ damageAmount: 16_000_000, damageCurrency: 'UZS' });
+    expect(
+      extractDamageFromText('Жами 16 млн сўм зарар етказилган, 500 000 сўмни ўтказган'),
+    ).toEqual({ damageAmount: 16_000_000, damageCurrency: 'UZS' });
+    // faqat bitta summa — o'zgarmaydi
+    expect(extractDamageFromText("500 000 so'm yechib olingan")).toEqual({
+      damageAmount: 500_000,
+      damageCurrency: 'UZS',
+    });
+    // kalit so'z yaqinidagi summa kattaroq tasodifiy summadan ustun
+    expect(extractDamageFromText("Hisobda 50 mln so'm bor edi, jami zarar 2 000 000 so'm")).toEqual(
+      { damageAmount: 2_000_000, damageCurrency: 'UZS' },
+    );
+  });
+
+  it('parseSolvedBoolean checks negatives before positives', () => {
+    expect(parseSolvedBoolean('Фош этилмаган')).toBe(false);
+    expect(parseSolvedBoolean('fosh etilmagan')).toBe(false);
+    expect(parseSolvedBoolean('Ёчилмаган, етилмаган')).toBe(false);
+    expect(parseSolvedBoolean('Йўқ')).toBe(false);
+    expect(parseSolvedBoolean("yo'q")).toBe(false);
+    expect(parseSolvedBoolean('нет')).toBe(false);
+    expect(parseSolvedBoolean('Фош этилган')).toBe(true);
+    expect(parseSolvedBoolean('Ҳа')).toBe(true);
+    expect(parseSolvedBoolean('ha')).toBe(true);
+    expect(parseSolvedBoolean(null)).toBe(false);
+  });
+
+  it('maps a NULL stage by is_solved (same as list filter) and reconciles stage with is_solved', () => {
+    expect(effectiveProceduralStage(null, false)).toBe('SUSPENDED_UNKNOWN');
+    expect(effectiveProceduralStage(null, true)).toBe('SENT_TO_COURT');
+    expect(effectiveProceduralStage('WANTED', false)).toBe('WANTED');
+    expect(reconcileProceduralStageWithSolved('SENT_TO_COURT', false)).toBe('IN_INVESTIGATION');
+    expect(reconcileProceduralStageWithSolved('IN_INVESTIGATION', true)).toBe('IN_INVESTIGATION');
+    expect(reconcileProceduralStageWithSolved(null, true)).toBeNull();
+    expect(reconcileProceduralStageWithSolved('WANTED', true)).toBe('WANTED');
+  });
+
+  describe('extractDamageFromText context and multipliers', () => {
+    const uzs = (n: number) => ({ damageAmount: n, damageCurrency: 'UZS' });
+
+    it('does not multiply an already grouped number followed by "минг" (typo)', () => {
+      expect(extractDamageFromText('жами 4.779.000 минг сўм зарар')).toEqual(uzs(4_779_000));
+      expect(extractDamageFromText('соат 20:57 да 500.000 сўм, жами 740 000 минг сўм')).toEqual(
+        uzs(740_000),
+      );
+    });
+
+    it('still multiplies small numbers before "минг"', () => {
+      expect(extractDamageFromText('500 минг сўм ечиб олинган')).toEqual(uzs(500_000));
+      expect(extractDamageFromText('16 млн 500 минг сўм ечиб олинган')).toEqual(uzs(16_500_000));
+    });
+
+    it('treats a grouped full number followed by "млн" as already complete and reads 3-part compounds', () => {
+      expect(extractDamageFromText('картасидан 4.050.000 млн. сўм ечиб олган')).toEqual(
+        uzs(4_050_000),
+      );
+      expect(extractDamageFromText('жами 16 млн. 495 минг 728 сўм ташлаб берган')).toEqual(
+        uzs(16_495_728),
+      );
+      expect(extractDamageFromText('5 млн 452.600 минг сўм ўтказиб берган')).toEqual(
+        uzs(5_452_600),
+      );
+    });
+
+    it('does not take a promised "жами" credit amount over a real loss amount', () => {
+      expect(
+        extractDamageFromText(
+          'жами 50 млн сўм кредит расмийлаштириб беришини айтди, 1 800 000 сўм ташлаб берган',
+        ),
+      ).toEqual(uzs(1_800_000));
+    });
+
+    it('reads three-level млрд/млн/минг amounts and ignores promised lottery prizes', () => {
+      expect(extractDamageFromText('(32 млрд. 214 млн. 952 минг 100 сўм) крипто олиш')).toEqual(
+        uzs(32_214_952_100),
+      );
+      expect(extractDamageFromText('1 млрд 200 млн сўм ечиб олинган')).toEqual(uzs(1_200_000_000));
+      expect(extractDamageFromText('1 миллиард сўм ечиб олинган')).toEqual(uzs(1_000_000_000));
+      expect(
+        extractDamageFromText(
+          '606.240.000 сўм ютуқ чиққанини айтиб, жами 3.000.000 сўм ташлаб берган',
+        ),
+      ).toEqual(uzs(3_000_000));
+      expect(
+        extractDamageFromText('лотерея ютуғи 606.240.000 сўм деди, 300.000 сўм пул ташлаб берган'),
+      ).toEqual(uzs(300_000));
+    });
+
+    it('supports compound "N млн M [минг]" forms', () => {
+      expect(extractDamageFromText('2 млн 288 000 сўм ечиб олинган')).toEqual(uzs(2_288_000));
+      expect(extractDamageFromText('5 млн 740 800 сўм ўтказган')).toEqual(uzs(5_740_800));
+    });
+
+    it('prefers the "жами" total over promised/credit amounts', () => {
+      expect(
+        extractDamageFromText(
+          '33.000.000 сўм кредит ваъда қилди, жами 1.690.000 сўм ўтказиб берди',
+        ),
+      ).toEqual(uzs(1_690_000));
+      expect(
+        extractDamageFromText(
+          '11 фоиз устама билан 300 млн сўм ваъда, 330.000 сўм, жами 1.210.000 сўм',
+        ),
+      ).toEqual(uzs(1_210_000));
+    });
+
+    it('prefers amounts next to loss verbs over promised ones when no total is given', () => {
+      expect(
+        extractDamageFromText(
+          'йиллик 18 фоиз устама билан 100 млн сўм берамиз деди, 600.000 сўм пул ташлаб бериб алданган',
+        ),
+      ).toEqual(uzs(600_000));
     });
   });
 });

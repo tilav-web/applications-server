@@ -17,6 +17,11 @@ describe('identifier-normalizer.util', () => {
       expect(normalizePhoneDigits('+998 (99) 777-88-99')).toBe('998997778899');
     });
 
+    it('normalizes 10-digit 0XXXXXXXXX numbers the same way as normalizeUzPhone', () => {
+      expect(normalizePhoneDigits('0901234567')).toBe('998901234567');
+      expect(normalizePhoneDigits('0 90 123-45-67')).toBe('998901234567');
+    });
+
     it('preserves foreign numbers, caps at 20 digits, and returns empty string for null/blank', () => {
       expect(normalizePhoneDigits('+7 (999) 111-22-33')).toBe('79991112233');
       expect(normalizePhoneDigits('12345678901234567890999')).toHaveLength(20);

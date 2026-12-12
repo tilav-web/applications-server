@@ -38,6 +38,7 @@ import {
   normalizeApostrophes,
 } from '../../common/utils/normalization.util';
 import { parseUuidFilterList } from '../../common/utils/report-filter.util';
+import { resolveTashkentRange, toTashkentYmd } from '../../common/utils/tashkent-date.util';
 import { cyrillicToLatinNormalized } from '../../common/utils/uzbek-latin.util';
 import type { SuspectTreeNode } from '../applications/application.entity';
 import { ApplicationsResolverService } from '../applications/applications-resolver.service';
@@ -79,6 +80,53 @@ export function computeFabulaHash(raw?: string | null): string | null {
     .trim();
   if (!normalized) return null;
   return crypto.createHash('sha256').update(normalized).digest('hex');
+}
+
+/** Toshkent yili bo'yicha ish raqami prefiksi (AJ-YYYY-). */
+export function caseNumberYear(now: Date = new Date()): number {
+  return Number(toTashkentYmd(now).slice(0, 4));
+}
+
+/**
+ * Keyingi ichki ish raqamini (AJ-YYYY-NNNN) beradi. UI yaratish va import bir xil advisory lock
+ * (`detected_crimes_case_number_YYYY`) dan foydalanadi; lock tranzaksiya oxirigacha ushlanadi,
+ * shuning uchun chaqiruvchi raqamni shu tranzaksiyada saqlashi shart.
+ */
+export async function generateDetectedCrimeCaseNumber(
+  manager: Pick<EntityManager, 'query'>,
+  now: Date = new Date(),
+): Promise<string> {
+  const year = caseNumberYear(now);
+  const lockKey = `detected_crimes_case_number_${year}`;
+  await manager.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [lockKey]);
+
+  const prefix = `AJ-${year}-`;
+  const rows: Array<{ max_seq: string | number | null }> = await manager.query(
+    `SELECT MAX(CAST(SUBSTRING(case_number FROM $1) AS BIGINT)) AS max_seq
+       FROM detected_crimes
+       WHERE is_deleted = false AND case_number LIKE $2 AND SUBSTRING(case_number FROM $1) ~ '^[0-9]{1,15}$'`,
+    [`^AJ-${year}-([0-9]+)$`, `${prefix}%`],
+  );
+  const nextSeq = Number(rows[0]?.max_seq || 0) + 1;
+  return `${prefix}${String(nextSeq).padStart(4, '0')}`;
+}
+
+/** Ro'yxat (findAll) filtr parametrlari bilan bir xil (sahifalash va saralashsiz). */
+export interface DetectedCrimeStatsFilters {
+  search?: string;
+  district_id?: string;
+  neighborhood_id?: string;
+  crime_id?: string;
+  detection_source_id?: string;
+  crime_status_id?: string;
+  status_id?: string;
+  qualification_type?: string;
+  is_solved?: string;
+  investigator_id?: string;
+  investigating_organ_id?: string;
+  crime_gravity?: string;
+  date_from?: string;
+  date_to?: string;
 }
 
 export function formatCrimeQualificationLabel(dc: {
@@ -364,20 +412,29 @@ export class DetectedCrimesService {
     }
   }
 
-  private async generateCaseNumber(manager: EntityManager): Promise<string> {
-    const year = new Date().getFullYear();
-    const lockKey = `detected_crimes_case_number_${year}`;
-    await manager.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [lockKey]);
-
-    const prefix = `AJ-${year}-`;
-    const rows: Array<{ max_seq: string | number | null }> = await manager.query(
-      `SELECT MAX(CAST(SUBSTRING(case_number FROM $1) AS BIGINT)) AS max_seq
-       FROM detected_crimes
-       WHERE is_deleted = false AND case_number LIKE $2 AND SUBSTRING(case_number FROM $1) ~ '^[0-9]{1,15}$'`,
-      [`^AJ-${year}-([0-9]+)$`, `${prefix}%`],
+  /** Mahalla tanlangan tumanga tegishli ekanini tekshiradi (AGENTS.md: mahalla = district_id + name). */
+  private async assertNeighborhoodMatchesDistrict(
+    districtId: string | null,
+    neighborhoodId: string | null,
+  ): Promise<void> {
+    if (!neighborhoodId) return;
+    if (!districtId) {
+      throw new BadRequestException('Mahalla tanlash uchun avval tumanni tanlang');
+    }
+    const rows: Array<{ district_id: string | null }> = await this.repo.manager.query(
+      `SELECT district_id FROM neighborhoods WHERE id = $1`,
+      [neighborhoodId],
     );
-    const nextSeq = Number(rows[0]?.max_seq || 0) + 1;
-    return `${prefix}${String(nextSeq).padStart(4, '0')}`;
+    if (!rows?.length) {
+      throw new BadRequestException('Tanlangan mahalla topilmadi');
+    }
+    if (rows[0].district_id !== districtId) {
+      throw new BadRequestException("Tanlangan mahalla ko'rsatilgan tumanga tegishli emas");
+    }
+  }
+
+  private async generateCaseNumber(manager: EntityManager): Promise<string> {
+    return generateDetectedCrimeCaseNumber(manager);
   }
 
   /**
@@ -511,6 +568,11 @@ export class DetectedCrimesService {
     const estimatedDamage = this.parseOptionalDamage(dto.estimated_damage);
     const isFinal = Boolean(crimeStatusObj?.is_final);
     const cleanDesc = dto.description?.trim() || null;
+
+    await this.assertNeighborhoodMatchesDistrict(
+      dto.district_id || null,
+      dto.neighborhood_id || null,
+    );
 
     let savedId: string;
     try {
@@ -896,9 +958,19 @@ export class DetectedCrimesService {
     if (fields.detection_source_id !== undefined) {
       item.detection_source_id = fields.detection_source_id || null;
     }
-    if (fields.district_id !== undefined) item.district_id = fields.district_id || null;
+    if (fields.district_id !== undefined) {
+      const nextDistrictId = fields.district_id || null;
+      // Tuman o'zgarib, mahalla yuborilmagan bo'lsa - eski tuman mahallasi tozalanadi
+      if (nextDistrictId !== (item.district_id || null) && fields.neighborhood_id === undefined) {
+        item.neighborhood_id = null;
+      }
+      item.district_id = nextDistrictId;
+    }
     if (fields.neighborhood_id !== undefined) {
       item.neighborhood_id = fields.neighborhood_id || null;
+    }
+    if (fields.district_id !== undefined || fields.neighborhood_id !== undefined) {
+      await this.assertNeighborhoodMatchesDistrict(item.district_id || null, item.neighborhood_id);
     }
     if (fields.sector !== undefined) item.sector = fields.sector ?? null;
     if (fields.cyber_district_id !== undefined) {
@@ -1283,7 +1355,7 @@ export class DetectedCrimesService {
     return { success: true, affected: targetIds.length };
   }
 
-  async getStats(currentUser?: JwtAccessPayload) {
+  async getStats(currentUser?: JwtAccessPayload, filters: DetectedCrimeStatsFilters = {}) {
     const allowedDistrictIds = await getAllowedDistrictIds(this.userRepo, currentUser);
     if (allowedDistrictIds !== null && allowedDistrictIds.length === 0) {
       return {
@@ -1299,14 +1371,20 @@ export class DetectedCrimesService {
       };
     }
 
+    // Ro'yxat (findAll) bilan bir xil filtr quruvchi: statistika kartalari filtrlangan ro'yxatga mos keladi
     const qb = this.repo
       .createQueryBuilder('dc')
       .leftJoin('dc.crime_status', 'cst')
+      .leftJoin('dc.neighborhood', 'neighborhood')
+      .leftJoin('dc.investigating_organ', 'organ')
+      .leftJoin('dc.investigator', 'investigator')
       .where('dc.is_deleted = false');
 
-    if (allowedDistrictIds !== null) {
-      qb.andWhere('dc.district_id IN (:...assigned)', { assigned: allowedDistrictIds });
-    }
+    this.applyDetectedCrimeFilters(
+      qb,
+      { ...filters, crime_status_id: filters.crime_status_id || filters.status_id },
+      allowedDistrictIds,
+    );
 
     const raw = await qb
       .select('COUNT(dc.id)::int', 'total')
@@ -1441,37 +1519,10 @@ export class DetectedCrimesService {
       });
     }
 
-    const now = new Date();
-    let fromDate: Date | null = null;
-    let toDate: Date | null = null;
-    if (params.period === 'today') {
-      fromDate = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
-    } else if (params.period === 'week') {
-      fromDate = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
-    } else if (params.period === 'month') {
-      fromDate = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
-    } else if (params.period === 'year') {
-      fromDate = new Date(now.getTime() - 365 * 24 * 60 * 60 * 1000);
-    } else if (params.period === 'custom') {
-      if (params.startDate) {
-        const parsedFrom = new Date(params.startDate);
-        if (!Number.isNaN(parsedFrom.getTime())) fromDate = parsedFrom;
-      }
-      if (params.endDate) {
-        const parsedTo = new Date(params.endDate);
-        if (!Number.isNaN(parsedTo.getTime())) {
-          parsedTo.setHours(23, 59, 59, 999);
-          toDate = parsedTo;
-        }
-      }
-      if (fromDate && toDate && toDate.getTime() < fromDate.getTime()) {
-        const tmp = fromDate;
-        fromDate = new Date(toDate);
-        fromDate.setHours(0, 0, 0, 0);
-        toDate = tmp;
-        toDate.setHours(23, 59, 59, 999);
-      }
-    }
+    // Toshkent kalendari bo'yicha chegaralar (UTC server TZ ga bog'liq emas)
+    const periodRange = resolveTashkentRange(params.period, params.startDate, params.endDate);
+    const fromDate: Date | null = periodRange?.start ?? null;
+    const toDate: Date | null = periodRange?.end ?? null;
     if (fromDate) qb.andWhere('dc.detected_at >= :fromDate', { fromDate });
     if (toDate) qb.andWhere('dc.detected_at <= :toDate', { toDate });
 
@@ -1689,37 +1740,10 @@ export class DetectedCrimesService {
       });
     }
 
-    const now = new Date();
-    let fromDate: Date | null = null;
-    let toDate: Date | null = null;
-    if (params.period === 'today') {
-      fromDate = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
-    } else if (params.period === 'week') {
-      fromDate = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
-    } else if (params.period === 'month') {
-      fromDate = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
-    } else if (params.period === 'year') {
-      fromDate = new Date(now.getTime() - 365 * 24 * 60 * 60 * 1000);
-    } else if (params.period === 'custom') {
-      if (params.startDate) {
-        const parsedFrom = new Date(params.startDate);
-        if (!Number.isNaN(parsedFrom.getTime())) fromDate = parsedFrom;
-      }
-      if (params.endDate) {
-        const parsedTo = new Date(params.endDate);
-        if (!Number.isNaN(parsedTo.getTime())) {
-          parsedTo.setHours(23, 59, 59, 999);
-          toDate = parsedTo;
-        }
-      }
-      if (fromDate && toDate && toDate.getTime() < fromDate.getTime()) {
-        const tmp = fromDate;
-        fromDate = new Date(toDate);
-        fromDate.setHours(0, 0, 0, 0);
-        toDate = tmp;
-        toDate.setHours(23, 59, 59, 999);
-      }
-    }
+    // Toshkent kalendari bo'yicha chegaralar (UTC server TZ ga bog'liq emas)
+    const periodRange = resolveTashkentRange(params.period, params.startDate, params.endDate);
+    const fromDate: Date | null = periodRange?.start ?? null;
+    const toDate: Date | null = periodRange?.end ?? null;
     if (fromDate) qb.andWhere('dc.detected_at >= :fromDate', { fromDate });
     if (toDate) qb.andWhere('dc.detected_at <= :toDate', { toDate });
 
@@ -1921,7 +1945,7 @@ export class DetectedCrimesService {
           ? item.previous_decision_numbers.map((p) => p.number).join(', ')
           : '—';
       const committedDateStr = item.committed_at
-        ? new Date(item.committed_at).toISOString().slice(0, 10)
+        ? toTashkentYmd(new Date(item.committed_at))
         : '';
       const committedStr =
         [committedDateStr, item.committed_time_note].filter(Boolean).join(' ') || '—';
@@ -1944,7 +1968,7 @@ export class DetectedCrimesService {
           prev_ji: prevJiStr,
           committed_at: committedStr,
           detected_at: item.detected_at
-            ? new Date(item.detected_at).toISOString().slice(0, 10)
+            ? toTashkentYmd(new Date(item.detected_at))
             : '—',
           title: item.title,
           qualification: qualMap[item.qualification_type] || item.qualification_type,
@@ -2088,7 +2112,7 @@ export class DetectedCrimesService {
       }
     }
 
-    const dateStr = new Date().toISOString().slice(0, 10);
+    const dateStr = toTashkentYmd(new Date());
     res.setHeader(
       'Content-Type',
       'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',

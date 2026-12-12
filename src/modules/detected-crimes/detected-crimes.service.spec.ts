@@ -17,7 +17,11 @@ import type { IntelligenceSyncService } from '../intelligence/intelligence-sync.
 import type { NotificationsService } from '../notifications/notifications.service';
 import type { SlaQueueService } from '../notifications/sla-queue.service';
 import type { User } from '../users/user.entity';
-import { DetectedCrimesService } from './detected-crimes.service';
+import {
+  caseNumberYear,
+  DetectedCrimesService,
+  generateDetectedCrimeCaseNumber,
+} from './detected-crimes.service';
 import { DetectedCrime, DetectedCrimeQualification } from './entities/detected-crime.entity';
 import { DetectedCrimeEvidence } from './entities/detected-crime-evidence.entity';
 import type { DetectedCrimeStatus } from './entities/detected-crime-status.entity';
@@ -621,6 +625,88 @@ describe('DetectedCrimesService', () => {
       await expect(
         service.update('dc-1', { district_id: 'dist-2' }, OPERATOR_USER),
       ).rejects.toThrow(ForbiddenException);
+    });
+  });
+
+  describe('Section 5: mahalla/district consistency, stats filters, case-number year', () => {
+    it('create rejects a neighborhood that does not belong to the district (and one without a district)', async () => {
+      repo.manager.query.mockResolvedValueOnce([{ district_id: 'd-other' }]);
+      await expect(
+        service.create({ title: 'T', district_id: 'd1', neighborhood_id: 'n1' }, ADMIN_USER),
+      ).rejects.toThrow("Tanlangan mahalla ko'rsatilgan tumanga tegishli emas");
+
+      await expect(
+        service.create({ title: 'T', neighborhood_id: 'n1' }, ADMIN_USER),
+      ).rejects.toThrow('Mahalla tanlash uchun avval tumanni tanlang');
+
+      repo.manager.query.mockResolvedValueOnce([]);
+      await expect(
+        service.create({ title: 'T', district_id: 'd1', neighborhood_id: 'n-missing' }, ADMIN_USER),
+      ).rejects.toThrow('Tanlangan mahalla topilmadi');
+    });
+
+    it('update clears the old mahalla when the district changes without a new one, and validates a provided pair', async () => {
+      const existing = { id: 'dc-1', title: 'Old', district_id: 'd1', neighborhood_id: 'n1' };
+      repo.findOne.mockResolvedValue(existing);
+      await service.update('dc-1', { district_id: 'd2' }, ADMIN_USER);
+      const saved = repo.save.mock.calls.at(-1)?.[0] as Record<string, unknown>;
+      expect(saved.district_id).toBe('d2');
+      expect(saved.neighborhood_id).toBeNull();
+
+      repo.findOne.mockResolvedValue({ ...existing });
+      repo.manager.query.mockResolvedValueOnce([{ district_id: 'd1' }]);
+      await expect(
+        service.update('dc-1', { district_id: 'd2', neighborhood_id: 'n1' }, ADMIN_USER),
+      ).rejects.toThrow("Tanlangan mahalla ko'rsatilgan tumanga tegishli emas");
+
+      repo.findOne.mockResolvedValue({ ...existing });
+      repo.manager.query.mockResolvedValueOnce([{ district_id: 'd2' }]);
+      await expect(
+        service.update('dc-1', { district_id: 'd2', neighborhood_id: 'n2' }, ADMIN_USER),
+      ).resolves.toBeDefined();
+    });
+
+    it('getStats applies the same list filters (search, district, status, period) as findAll', async () => {
+      const qb = createMockQb({
+        getRawOne: jest.fn().mockResolvedValue({ total: '3' }),
+      });
+      repo.createQueryBuilder.mockReturnValue(qb);
+      const stats = await service.getStats(ADMIN_USER, {
+        search: 'firibgarlik',
+        district_id: 'dist-1',
+        status_id: 'cst-1',
+        is_solved: 'true',
+        date_from: '2026-01-01',
+        date_to: '2026-01-31',
+      });
+      expect(stats.total).toBe(3);
+      const clauses = qb.andWhere.mock.calls.map((c: unknown[]) => String(c[0])).join(' | ');
+      expect(clauses).toContain('dc.case_number ILIKE :q');
+      expect(clauses).toContain('dc.district_id = :dId');
+      expect(clauses).toContain('dc.crime_status_id = :cstId');
+      expect(clauses).toContain('dc.is_solved = true');
+      expect(clauses).toContain('dc.detected_at >= :dateFrom');
+      expect(clauses).toContain('dc.detected_at <= :dateTo');
+      // Qidiruv ishlatadigan join'lar mavjud
+      const joins = qb.leftJoin.mock.calls.map((c: unknown[]) => String(c[1]));
+      expect(joins).toEqual(expect.arrayContaining(['neighborhood', 'organ', 'investigator']));
+    });
+
+    it('case number year follows the Tashkent calendar and the advisory lock uses that year', async () => {
+      // 2026-12-31 20:00 UTC == 2027-01-01 01:00 Tashkent
+      const boundary = new Date('2026-12-31T20:00:00Z');
+      expect(caseNumberYear(boundary)).toBe(2027);
+      expect(caseNumberYear(new Date('2026-12-31T18:00:00Z'))).toBe(2026);
+
+      const query = jest
+        .fn()
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([{ max_seq: 7 }]);
+      const num = await generateDetectedCrimeCaseNumber({ query } as never, boundary);
+      expect(num).toBe('AJ-2027-0008');
+      expect(query.mock.calls[0][0]).toContain('pg_advisory_xact_lock');
+      expect(query.mock.calls[0][1]).toEqual(['detected_crimes_case_number_2027']);
+      expect(query.mock.calls[1][1]).toEqual(['^AJ-2027-([0-9]+)$', 'AJ-2027-%']);
     });
   });
 });

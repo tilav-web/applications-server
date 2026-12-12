@@ -1,7 +1,7 @@
 import { BadRequestException, Injectable, Logger, Optional } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import * as ExcelJS from 'exceljs';
-import { ILike, IsNull, Repository } from 'typeorm';
+import { ILike, IsNull, Not, Repository } from 'typeorm';
 
 import type { JwtAccessPayload } from '../../common/types/jwt-payload.interface';
 import { getAllowedDistrictIds } from '../../common/utils/district-scope.util';
@@ -415,6 +415,16 @@ export class CriminalCasesImportService {
     const nowIso = now.toISOString();
     let processedCount = 0;
 
+    // Shu fayldagi barcha stat ID lar: ikkala (eski va yangi) ID bir faylda bo'lsa, ular alohida
+    // epizodlar — barmoq izi bo'yicha bir-biriga "ko'chirilmaydi" (flip-flop oldini olish).
+    const fileStatIds = new Set<string>();
+    if (colMap.external_stat_id) {
+      for (let r = headerRowNumber + 1; r <= sheet.rowCount; r++) {
+        const raw = cellToString(sheet.getRow(r).getCell(colMap.external_stat_id).value);
+        if (raw) fileStatIds.add(raw.replace(/\.0+$/, '').trim());
+      }
+    }
+
     for (let r = headerRowNumber + 1; r <= sheet.rowCount; r++) {
       const row = sheet.getRow(r);
       const getRaw = (key: ColumnKey): unknown => {
@@ -609,6 +619,48 @@ export class CriminalCasesImportService {
         const initiatedAt = parseExcelDateFlexible(getRaw('initiated_at'));
         const registeredAt = parseExcelDateFlexible(getRaw('registered_at'));
 
+        // 2b. e-cyber ba'zan xuddi shu ishni YANGI external_stat_id bilan qayta beradi (eski ID keyingi
+        //     eksportdan yo'qoladi). Stat ID bo'yicha topilmasa — "barmoq izi" bo'yicha mavjud faol
+        //     ishni qidirib, yangi qator yaratmasdan yangilaymiz (eski ID tarixga yoziladi).
+        if (
+          !existing &&
+          externalStatId &&
+          caseNumber &&
+          !(
+            detectedArticleSet.has(normalizeArticleFilterKey(crimeArticleRaw)) &&
+            this.detectedCrimeRepo
+          )
+        ) {
+          const twin = await this.findFingerprintTwin({
+            externalStatId,
+            caseNumber,
+            committedAt,
+            victimFullName: insights.victimFullName || null,
+            crimeArticleRaw,
+            damageAmount: insights.damageAmount,
+            fabula: fabulaRaw,
+            fileStatIds,
+          });
+          if (twin) {
+            const twinAllowed =
+              allowedDistrictIds === null ||
+              (!!twin.district_id && allowedDistrictIds.includes(twin.district_id)) ||
+              (!!twin.cyber_district_id && allowedDistrictIds.includes(twin.cyber_district_id));
+            if (!twinAllowed) {
+              result.errorCount++;
+              if (result.errors.length < 100) {
+                result.errors.push({
+                  rowNumber: r,
+                  external_stat_id: externalStatId || null,
+                  message: 'Mavjud jinoyat ishi boshqa tumanga tegishli (yangilash taqiqlangan)',
+                });
+              }
+              continue;
+            }
+            existing = twin;
+          }
+        }
+
         const payload: Partial<CriminalCase> = {
           external_stat_id: externalStatId || existing?.external_stat_id || null,
           account_type: getStr('account_type'),
@@ -796,7 +848,41 @@ export class CriminalCasesImportService {
             }
           }
 
-          Object.assign(existing, payload);
+          // Qayta import qo'lda to'g'rilangan qiymatlarni o'chirmasin: Excel qiymati bo'sh yoki
+          // master bazadan topilmagan bo'lsa, mavjud qiymat saqlanadi (kalit payload'ga kirmaydi).
+          const keepIfEmpty: Array<keyof CriminalCase> = [
+            'district_id',
+            'neighborhood_id',
+            'crime_id',
+            'investigating_organ_id',
+            'investigator_id',
+            'fabula',
+            'crime_part',
+            'crime_band',
+          ];
+          const updatePayload: Partial<CriminalCase> = { ...payload };
+          for (const key of keepIfEmpty) {
+            if (updatePayload[key] === null || updatePayload[key] === undefined) {
+              delete updatePayload[key];
+            }
+          }
+
+          // e-cyber yangi stat ID bergan bo'lsa, eski ID tarixga yoziladi
+          const oldStatId = existing.external_stat_id?.trim() || null;
+          const previousStatIds: string[] = Array.isArray(existing.previous_external_stat_ids)
+            ? [...existing.previous_external_stat_ids]
+            : [];
+          if (
+            oldStatId &&
+            payload.external_stat_id &&
+            oldStatId !== payload.external_stat_id &&
+            !previousStatIds.includes(oldStatId)
+          ) {
+            previousStatIds.push(oldStatId);
+          }
+
+          Object.assign(existing, updatePayload);
+          existing.previous_external_stat_ids = previousStatIds;
           existing.case_number = nextCaseNumber;
           existing.previous_case_numbers = previousNumbers;
           existing.fabula_search_latin = buildCriminalCaseSearchLatin({
@@ -914,6 +1000,49 @@ export class CriminalCasesImportService {
     }
 
     return result;
+  }
+
+  /**
+   * Xuddi shu ish YANGI external_stat_id bilan qayta berilganda mavjud faol qatorni topadi.
+   * Barmoq izi: case_number + committed_at + victim_full_name + crime_article_raw + damage_amount +
+   * fabula (null-safe tenglik). Faqat BITTA mos nomzod topilsa qaytariladi (noaniqlikda — null).
+   */
+  private async findFingerprintTwin(fp: {
+    externalStatId: string;
+    caseNumber: string;
+    committedAt: Date | null;
+    victimFullName: string | null;
+    crimeArticleRaw: string | null;
+    damageAmount: number | null;
+    fabula: string | null;
+    fileStatIds?: ReadonlySet<string>;
+  }): Promise<CriminalCase | null> {
+    const candidates = await this.criminalCaseRepo.find({
+      where: {
+        case_number: ILike(escapeLikePattern(fp.caseNumber)),
+        external_stat_id: Not(fp.externalStatId),
+        committed_at: fp.committedAt ? fp.committedAt : IsNull(),
+        is_deleted: false,
+      },
+    });
+    const norm = (v: string | null | undefined): string => (v ?? '').replace(/\s+/g, ' ').trim();
+    const matches = candidates.filter((c) => {
+      if (!c.external_stat_id) return false;
+      // Nomzodning joriy stat ID si shu faylda ham bor — u hali amalda, ikkilamchi nusxa emas
+      if (fp.fileStatIds?.has(c.external_stat_id)) return false;
+      if (norm(c.victim_full_name) !== norm(fp.victimFullName)) return false;
+      if (norm(c.crime_article_raw) !== norm(fp.crimeArticleRaw)) return false;
+      if (norm(c.fabula) !== norm(fp.fabula)) return false;
+      // Zarar parser versiyasiga qarab o'zgarishi mumkin (fabula tengligi uni allaqachon kafolatlaydi),
+      // shuning uchun faqat ikkala fabula ham bo'sh bo'lganda solishtiriladi.
+      if (!norm(c.fabula) && !norm(fp.fabula)) {
+        const a = c.damage_amount == null ? null : Number(c.damage_amount);
+        const b = fp.damageAmount == null ? null : Number(fp.damageAmount.toFixed(2));
+        return a === b;
+      }
+      return true;
+    });
+    return matches.length === 1 ? matches[0] : null;
   }
 
   private pushCrossTableConflict(

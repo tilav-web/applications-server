@@ -7,6 +7,8 @@ export function normalizePhoneDigits(raw?: string | null): string {
   let digits = String(raw).replace(/\D/g, '');
   if (digits.length === 9) {
     digits = `998${digits}`;
+  } else if (digits.length === 10 && digits.startsWith('0')) {
+    digits = `998${digits.slice(1)}`;
   }
   return digits.slice(0, 20);
 }

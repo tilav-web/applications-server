@@ -132,6 +132,28 @@ describe('CriminalCasesImportService & Utils', () => {
     expect(parseSolvedBoolean('Ha')).toBe(true);
   });
 
+  it('reads Excel Date/serial/ISO cells as Tashkent wall-clock time', () => {
+    // ExcelJS Date: wall-clock 2026-12-01 00:00 stored as UTC components
+    expect(parseExcelDateFlexible(new Date('2026-12-01T00:00:00Z'))?.toISOString()).toBe(
+      '2026-11-30T19:00:00.000Z',
+    );
+    expect(parseExcelDateFlexible(new Date('2026-12-01T14:30:00Z'))?.toISOString()).toBe(
+      '2026-12-01T09:30:00.000Z',
+    );
+    // serial 46357 = 2026-12-01
+    expect(parseExcelDateFlexible(46357)?.toISOString()).toBe('2026-11-30T19:00:00.000Z');
+    expect(parseExcelDateFlexible(46357.5)?.toISOString()).toBe('2026-12-01T07:00:00.000Z');
+    // zone-less ISO strings are Tashkent
+    expect(parseExcelDateFlexible('2026-12-01')?.toISOString()).toBe('2026-11-30T19:00:00.000Z');
+    expect(parseExcelDateFlexible('2026-12-01 10:15:00')?.toISOString()).toBe(
+      '2026-12-01T05:15:00.000Z',
+    );
+    // explicit offset is respected
+    expect(parseExcelDateFlexible('2026-12-01T10:00:00Z')?.toISOString()).toBe(
+      '2026-12-01T10:00:00.000Z',
+    );
+  });
+
   function createHarness() {
     const storedCases: CriminalCase[] = [];
     const storedDistricts: Array<{ id: string; name: string }> = [
@@ -175,6 +197,22 @@ describe('CriminalCasesImportService & Utils', () => {
           );
         }
         return Promise.resolve(null);
+      }),
+      find: jest.fn(({ where }: { where: Record<string, unknown> }) => {
+        const caseVal = (where.case_number as { _value?: string })?._value?.toLowerCase();
+        const notExt = (where.external_stat_id as { _type?: string; _value?: string })?._value;
+        const committed = where.committed_at as Date | { _type?: string };
+        return Promise.resolve(
+          storedCases.filter(
+            (c) =>
+              !c.is_deleted &&
+              (c.case_number || '').toLowerCase() === caseVal &&
+              c.external_stat_id !== notExt &&
+              (committed instanceof Date
+                ? c.committed_at?.getTime() === committed.getTime()
+                : c.committed_at == null),
+          ),
+        );
       }),
       create: jest.fn((data: Partial<CriminalCase>) => ({
         id: `cc-${seq++}`,
@@ -459,6 +497,139 @@ describe('CriminalCasesImportService & Utils', () => {
       expect(res.createdCount).toBe(0);
       expect(res.crossTableConflictCount).toBe(1);
       expect(res.errors[0].message).toContain('Aniqlangan jinoyatlar');
+    });
+  });
+  describe('re-issued stat ID fingerprint guard and manual value preservation', () => {
+    const makeSimpleBuffer = async (
+      rows: Array<Array<string | number | null>>,
+    ): Promise<Buffer> => {
+      const wb = new ExcelJS.Workbook();
+      const ws = wb.addWorksheet('Sheet');
+      ws.addRow(['Ҳисобга олинган жиноятлар рўйхати']);
+      ws.addRow([]);
+      ws.addRow([]);
+      ws.addRow([]);
+      ws.addRow([
+        'id',
+        'ЖИ рақами',
+        'ЖК моддаси',
+        'қисми',
+        'Содир этилган вақти',
+        'туман',
+        'Жиноят матни',
+      ]);
+      for (const r of rows) ws.addRow(r);
+      return Buffer.from(await wb.xlsx.writeBuffer());
+    };
+
+    it('updates the existing case (no second row) when the same case is re-issued under a new stat ID', async () => {
+      const { service, storedCases } = createHarness();
+      const row = (id: number) => [
+        id,
+        'M1/2026-1',
+        '168-модда',
+        '2-қисми',
+        '16.05.2026',
+        'Косон тумани',
+        'Фуқаро Иванов 5 000 000 сўм зарар кўрган',
+      ];
+      await service.importExcel(await makeSimpleBuffer([row(111)]), { sub: 'auth-1' } as never);
+      expect(storedCases).toHaveLength(1);
+
+      const res = await service.importExcel(await makeSimpleBuffer([row(222)]), {
+        sub: 'auth-1',
+      } as never);
+      expect(res.createdCount).toBe(0);
+      expect(res.updatedCount).toBe(1);
+      expect(storedCases).toHaveLength(1);
+      expect(storedCases[0].external_stat_id).toBe('222');
+      expect(storedCases[0].previous_external_stat_ids).toEqual(['111']);
+    });
+
+    it('matches a re-issued case even when the stored damage came from an older parser', async () => {
+      const { service, storedCases } = createHarness();
+      const row = (id: number) => [
+        id,
+        'M3/2026-3',
+        '168-модда',
+        '2-қисми',
+        '16.05.2026',
+        'Косон тумани',
+        'Жами 16 млн сўм зарар, шундан 500 000 сўмни ўтказган',
+      ];
+      await service.importExcel(await makeSimpleBuffer([row(111)]), { sub: 'auth-1' } as never);
+      storedCases[0].damage_amount = '500000.00'; // eski parser natijasi
+      const res = await service.importExcel(await makeSimpleBuffer([row(222)]), {
+        sub: 'auth-1',
+      } as never);
+      expect(res.createdCount).toBe(0);
+      expect(storedCases).toHaveLength(1);
+      expect(storedCases[0].external_stat_id).toBe('222');
+      expect(storedCases[0].previous_external_stat_ids).toEqual(['111']);
+    });
+
+    it('does not merge two rows when both stat IDs are present in the same file', async () => {
+      const { service, storedCases } = createHarness();
+      const row = (id: number) => [
+        id,
+        'M4/2026-4',
+        '168-модда',
+        '2-қисми',
+        '16.05.2026',
+        'Косон тумани',
+        'Бир хил матн',
+      ];
+      await service.importExcel(await makeSimpleBuffer([row(111)]), { sub: 'auth-1' } as never);
+      const res = await service.importExcel(await makeSimpleBuffer([row(111), row(222)]), {
+        sub: 'auth-1',
+      } as never);
+      expect(res.createdCount).toBe(1);
+      expect(storedCases.map((c) => c.external_stat_id).sort()).toEqual(['111', '222']);
+    });
+
+    it('still inserts a new row when the fabula differs (different episode)', async () => {
+      const { service, storedCases } = createHarness();
+      const row = (id: number, fabula: string) => [
+        id,
+        'M1/2026-1',
+        '168-модда',
+        '2-қисми',
+        '16.05.2026',
+        'Косон тумани',
+        fabula,
+      ];
+      await service.importExcel(await makeSimpleBuffer([row(111, 'Биринчи эпизод')]), {
+        sub: 'auth-1',
+      } as never);
+      const res = await service.importExcel(await makeSimpleBuffer([row(222, 'Иккинчи эпизод')]), {
+        sub: 'auth-1',
+      } as never);
+      expect(res.createdCount).toBe(1);
+      expect(storedCases).toHaveLength(2);
+    });
+
+    it('keeps manually set district/crime_part/fabula when the re-import row has them empty', async () => {
+      const { service, storedCases } = createHarness();
+      await service.importExcel(
+        await makeSimpleBuffer([
+          [333, 'M2/2026-2', '168-модда', '1-қисми', '16.05.2026', 'Косон тумани', 'Матн'],
+        ]),
+        { sub: 'auth-1' } as never,
+      );
+      expect(storedCases).toHaveLength(1);
+      storedCases[0].district_id = 'manual-district';
+      storedCases[0].crime_part = '3-қисми';
+
+      const res = await service.importExcel(
+        await makeSimpleBuffer([
+          [333, 'M2/2026-2', '168-модда', null, '16.05.2026', 'Номаълум туман', null],
+        ]),
+        { sub: 'auth-1' } as never,
+      );
+      expect(res.updatedCount).toBe(1);
+      expect(storedCases[0].district_id).toBe('manual-district');
+      expect(storedCases[0].crime_part).toBe('3-қисми');
+      expect(storedCases[0].fabula).toBe('Матн');
     });
   });
 });

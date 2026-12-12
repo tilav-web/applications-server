@@ -1,3 +1,4 @@
+import { toTashkentYmd } from '../../../common/utils/tashkent-date.util';
 import { Controller, Get, Query, Res, UseGuards } from '@nestjs/common';
 import type { Response } from 'express';
 
@@ -27,7 +28,7 @@ export class ApplicationsReportsController {
     @CurrentUser() currentUser?: JwtAccessPayload,
   ) {
     const workbook = await this.reportsService.exportOperationalMatrixExcel(dto, currentUser);
-    const dateStr = dto.date || new Date().toISOString().slice(0, 10);
+    const dateStr = dto.date || toTashkentYmd(new Date());
     res.setHeader(
       'Content-Type',
       'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
@@ -55,7 +56,7 @@ export class ApplicationsReportsController {
     @CurrentUser() currentUser?: JwtAccessPayload,
   ) {
     const workbook = await this.reportsService.exportRegistryExcel(dto, currentUser);
-    const dateStr = new Date().toISOString().slice(0, 10);
+    const dateStr = toTashkentYmd(new Date());
     res.setHeader(
       'Content-Type',
       'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',

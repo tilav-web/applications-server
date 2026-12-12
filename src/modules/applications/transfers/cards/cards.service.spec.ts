@@ -233,6 +233,18 @@ describe('CardsService', () => {
       expect(cardRepo.create).toHaveBeenCalledWith(expect.objectContaining({ card_number: null }));
 
       await expect(service.create({ card_number: '8600 12' })).rejects.toThrow(BadRequestException);
+      await expect(service.create({ card_number: '8600 **** **** 1' })).rejects.toThrow(
+        "Karta raqami 16 ta raqamdan iborat bo'lishi kerak",
+      );
+    });
+
+    it('stores a masked SMS card with card_number NULL and normalized masked_number', async () => {
+      await service.create({ card_number: '8600****1234' });
+
+      expect(cardRepo.findOne).not.toHaveBeenCalled();
+      expect(cardRepo.create).toHaveBeenCalledWith(
+        expect.objectContaining({ card_number: null, masked_number: '8600********1234' }),
+      );
     });
 
     it('refuses to auto-attach victim citizen_id when existing card is already flagged as fraud/receiver', async () => {

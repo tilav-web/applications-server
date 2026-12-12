@@ -16,6 +16,11 @@ import {
   parseOptionalBooleanFlag,
   parseOptionalReportNumber,
 } from '../../../common/utils/report-filter.util';
+import {
+  tashkentDayEnd,
+  tashkentDayStart,
+  toTashkentYmd,
+} from '../../../common/utils/tashkent-date.util';
 import { User } from '../../users/user.entity';
 import { Application } from '../application.entity';
 import { shouldIncludeInDamageTotal } from '../application-chain.util';
@@ -661,19 +666,20 @@ export class ApplicationsReportsService {
     monthStart: Date;
   }> {
     const allowedDistrictIds = await getAllowedDistrictIds(this.userRepo, currentUser);
-    const parseIsoDay = (raw?: string): Date | null => {
+    // Barcha chegaralar Toshkent (UTC+5) kalendari bo'yicha; applications.date UTC yarim tun
+    // sifatida saqlanadi va shu kunning [00:00+05, 23:59:59.999+05] oralig'iga tushadi.
+    const parseIsoDay = (raw?: string): string | null => {
       if (!raw) return null;
-      const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(raw.trim());
-      if (m) {
-        return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 0, 0, 0, 0);
-      }
+      const m = /^(\d{4}-\d{2}-\d{2})/.exec(raw.trim());
+      if (m) return m[1];
       const d = new Date(raw);
-      return Number.isNaN(d.getTime()) ? null : d;
+      return Number.isNaN(d.getTime()) ? null : toTashkentYmd(d);
     };
 
     const isAllPeriod = dto?.period === 'all';
     const hasExplicitRange = Boolean(dto?.startDate || dto?.endDate);
     const now = new Date();
+    const todayYmd = toTashkentYmd(now);
 
     let dayStart: Date;
     let dayEnd: Date;
@@ -682,54 +688,33 @@ export class ApplicationsReportsService {
     let targetDateStr: string;
 
     if (isAllPeriod) {
-      dayStart = new Date(1970, 0, 1, 0, 0, 0, 0);
-      dayEnd = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
-      monthStart = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0);
-      yearStart = new Date(1970, 0, 1, 0, 0, 0, 0);
-      targetDateStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+      dayStart = tashkentDayStart('1970-01-01');
+      dayEnd = tashkentDayEnd(todayYmd);
+      monthStart = tashkentDayStart(`${todayYmd.slice(0, 7)}-01`);
+      yearStart = tashkentDayStart('1970-01-01');
+      targetDateStr = todayYmd;
     } else if (hasExplicitRange) {
       const parsedStart = parseIsoDay(dto?.startDate);
       const parsedEnd = parseIsoDay(dto?.endDate);
-      const startRef = parsedStart || parsedEnd || now;
-      const endRef = parsedEnd || parsedStart || now;
-      const [minRef, maxRef] =
-        startRef.getTime() <= endRef.getTime() ? [startRef, endRef] : [endRef, startRef];
+      const startRef = parsedStart || parsedEnd || todayYmd;
+      const endRef = parsedEnd || parsedStart || todayYmd;
+      const [minRef, maxRef] = startRef <= endRef ? [startRef, endRef] : [endRef, startRef];
 
-      dayStart = new Date(minRef.getFullYear(), minRef.getMonth(), minRef.getDate(), 0, 0, 0, 0);
-      dayEnd = new Date(maxRef.getFullYear(), maxRef.getMonth(), maxRef.getDate(), 23, 59, 59, 999);
-      const naturalMonthStart = new Date(maxRef.getFullYear(), maxRef.getMonth(), 1, 0, 0, 0, 0);
+      dayStart = tashkentDayStart(minRef);
+      dayEnd = tashkentDayEnd(maxRef);
+      const naturalMonthStart = tashkentDayStart(`${maxRef.slice(0, 7)}-01`);
       monthStart = dayStart < naturalMonthStart ? dayStart : naturalMonthStart;
-      const naturalYearStart = new Date(maxRef.getFullYear(), 0, 1, 0, 0, 0, 0);
+      const naturalYearStart = tashkentDayStart(`${maxRef.slice(0, 4)}-01-01`);
       yearStart = dayStart < naturalYearStart ? dayStart : naturalYearStart;
 
-      const sStr = `${dayStart.getFullYear()}-${String(dayStart.getMonth() + 1).padStart(2, '0')}-${String(dayStart.getDate()).padStart(2, '0')}`;
-      const eStr = `${dayEnd.getFullYear()}-${String(dayEnd.getMonth() + 1).padStart(2, '0')}-${String(dayEnd.getDate()).padStart(2, '0')}`;
-      targetDateStr = sStr === eStr ? sStr : `${sStr} — ${eStr}`;
+      targetDateStr = minRef === maxRef ? minRef : `${minRef} — ${maxRef}`;
     } else {
-      const parsedTarget = dto?.date ? parseIsoDay(dto.date) : now;
-      const targetDate = parsedTarget || now;
-      targetDateStr = `${targetDate.getFullYear()}-${String(targetDate.getMonth() + 1).padStart(2, '0')}-${String(targetDate.getDate()).padStart(2, '0')}`;
-
-      dayStart = new Date(
-        targetDate.getFullYear(),
-        targetDate.getMonth(),
-        targetDate.getDate(),
-        0,
-        0,
-        0,
-        0,
-      );
-      dayEnd = new Date(
-        targetDate.getFullYear(),
-        targetDate.getMonth(),
-        targetDate.getDate(),
-        23,
-        59,
-        59,
-        999,
-      );
-      monthStart = new Date(targetDate.getFullYear(), targetDate.getMonth(), 1, 0, 0, 0, 0);
-      yearStart = new Date(targetDate.getFullYear(), 0, 1, 0, 0, 0, 0);
+      const targetYmd = (dto?.date ? parseIsoDay(dto.date) : null) || todayYmd;
+      targetDateStr = targetYmd;
+      dayStart = tashkentDayStart(targetYmd);
+      dayEnd = tashkentDayEnd(targetYmd);
+      monthStart = tashkentDayStart(`${targetYmd.slice(0, 7)}-01`);
+      yearStart = tashkentDayStart(`${targetYmd.slice(0, 4)}-01-01`);
     }
 
     // Barcha arizalarni munosabatlari bilan olamiz
@@ -1348,21 +1333,16 @@ export class ApplicationsReportsService {
       }
     }
 
-    if (dto.startDate) {
-      const parsedStart = new Date(dto.startDate);
-      if (!Number.isNaN(parsedStart.getTime())) {
-        qb.andWhere('COALESCE(app.date, app.created_at) >= :startDate', {
-          startDate: parsedStart,
-        });
-      }
+    if (dto.startDate && /^\d{4}-\d{2}-\d{2}/.test(dto.startDate.trim())) {
+      qb.andWhere('COALESCE(app.date, app.created_at) >= :startDate', {
+        startDate: tashkentDayStart(dto.startDate.trim().slice(0, 10)),
+      });
     }
 
-    if (dto.endDate) {
-      const e = new Date(dto.endDate);
-      if (!Number.isNaN(e.getTime())) {
-        e.setHours(23, 59, 59, 999);
-        qb.andWhere('COALESCE(app.date, app.created_at) <= :endDate', { endDate: e });
-      }
+    if (dto.endDate && /^\d{4}-\d{2}-\d{2}/.test(dto.endDate.trim())) {
+      qb.andWhere('COALESCE(app.date, app.created_at) <= :endDate', {
+        endDate: tashkentDayEnd(dto.endDate.trim().slice(0, 10)),
+      });
     }
 
     qb.orderBy('app.date', 'DESC', 'NULLS LAST').addOrderBy('app.created_at', 'DESC');
@@ -1420,9 +1400,7 @@ export class ApplicationsReportsService {
         }
       }
 
-      const dateStr = app.date
-        ? new Date(app.date).toISOString().substring(0, 10)
-        : new Date(app.created_at).toISOString().substring(0, 10);
+      const dateStr = toTashkentYmd(new Date(app.date || app.created_at));
 
       const officerName = app.created_by
         ? [app.created_by.last_name, app.created_by.first_name].filter(Boolean).join(' ').trim() ||

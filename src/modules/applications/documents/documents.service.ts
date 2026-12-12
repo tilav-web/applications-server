@@ -16,6 +16,7 @@ import {
 } from '../../../common/utils/district-scope.util';
 import { escapeLikePattern } from '../../../common/utils/normalization.util';
 import { parseUuidFilterList } from '../../../common/utils/report-filter.util';
+import { tashkentDayEnd, tashkentDayStart } from '../../../common/utils/tashkent-date.util';
 import { DetectedCrime } from '../../detected-crimes/entities/detected-crime.entity';
 import { MinioService } from '../../minio/minio.service';
 import { User } from '../../users/user.entity';
@@ -1355,13 +1356,23 @@ export class DocumentsService {
           desc: `%${escapeLikePattern(filters.description.toLowerCase().trim())}%`,
         });
       }
-      if (typeof filters.date_from === 'string' && filters.date_from.trim()) {
-        qb.andWhere('app.date >= :dateFrom', { dateFrom: new Date(filters.date_from) });
+      if (
+        typeof filters.date_from === 'string' &&
+        /^\d{4}-\d{2}-\d{2}$/.test(filters.date_from.trim().slice(0, 10)) &&
+        filters.date_from.trim().length >= 10
+      ) {
+        qb.andWhere('app.date >= :dateFrom', {
+          dateFrom: tashkentDayStart(String(filters.date_from).trim().slice(0, 10)),
+        });
       }
-      if (typeof filters.date_to === 'string' && filters.date_to.trim()) {
-        const endDate = new Date(filters.date_to);
-        endDate.setHours(23, 59, 59, 999);
-        qb.andWhere('app.date <= :dateTo', { dateTo: endDate });
+      if (
+        typeof filters.date_to === 'string' &&
+        /^\d{4}-\d{2}-\d{2}$/.test(filters.date_to.trim().slice(0, 10)) &&
+        filters.date_to.trim().length >= 10
+      ) {
+        qb.andWhere('app.date <= :dateTo', {
+          dateTo: tashkentDayEnd(String(filters.date_to).trim().slice(0, 10)),
+        });
       }
 
       qb.orderBy('app.date', 'DESC').addOrderBy('app.created_at', 'DESC');
@@ -1532,13 +1543,23 @@ export class DocumentsService {
           { s },
         );
       }
-      if (typeof filters.date_from === 'string' && filters.date_from.trim()) {
-        qb.andWhere('dc.detected_at >= :dateFrom', { dateFrom: new Date(filters.date_from) });
+      if (
+        typeof filters.date_from === 'string' &&
+        /^\d{4}-\d{2}-\d{2}$/.test(filters.date_from.trim().slice(0, 10)) &&
+        filters.date_from.trim().length >= 10
+      ) {
+        qb.andWhere('dc.detected_at >= :dateFrom', {
+          dateFrom: tashkentDayStart(String(filters.date_from).trim().slice(0, 10)),
+        });
       }
-      if (typeof filters.date_to === 'string' && filters.date_to.trim()) {
-        const endDate = new Date(filters.date_to);
-        endDate.setHours(23, 59, 59, 999);
-        qb.andWhere('dc.detected_at <= :dateTo', { dateTo: endDate });
+      if (
+        typeof filters.date_to === 'string' &&
+        /^\d{4}-\d{2}-\d{2}$/.test(filters.date_to.trim().slice(0, 10)) &&
+        filters.date_to.trim().length >= 10
+      ) {
+        qb.andWhere('dc.detected_at <= :dateTo', {
+          dateTo: tashkentDayEnd(String(filters.date_to).trim().slice(0, 10)),
+        });
       }
 
       qb.orderBy('dc.detected_at', 'DESC').addOrderBy('dc.created_at', 'DESC');

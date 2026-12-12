@@ -528,4 +528,52 @@ describe('ApplicationsImportService & ApplicationsImportTemplateService', () => 
     // "Xatolik sababi" ustuni ignoredExtraColumns ga ham tushmasdan jimgina e'tiborsiz qoldiriladi
     expect(reuploadPreview.ignoredExtraColumns).toEqual([]);
   });
+
+  it('upsertCitizenInTx merges by name only when birth dates match and a single candidate exists', async () => {
+    const existing = {
+      id: 'cit-1',
+      full_name: 'Курбонов Шахзод Тулкин угли',
+      birth_date: '1990-01-02',
+    } as Citizen;
+    const getMany = jest.fn().mockResolvedValue([existing]);
+    const qb: Record<string, jest.Mock> = {};
+    for (const k of ['where', 'andWhere', 'orderBy', 'take']) qb[k] = jest.fn(() => qb);
+    qb.getMany = getMany;
+    const repo = {
+      findOne: jest.fn().mockResolvedValue(null),
+      createQueryBuilder: jest.fn(() => qb),
+      save: jest.fn((c: Citizen) => Promise.resolve({ ...c, id: c.id || 'cit-new' })),
+      create: jest.fn((c: Partial<Citizen>) => c),
+    };
+    const manager = { getRepository: () => repo } as never;
+    const call = (row: Record<string, unknown>) =>
+      (
+        importService as unknown as {
+          upsertCitizenInTx: (m: unknown, r: unknown) => Promise<Citizen>;
+        }
+      ).upsertCitizenInTx(manager, row);
+    const base = {
+      citizenLastName: 'Kurbonov',
+      citizenFirstName: 'Shahzod',
+      citizenMiddleName: 'Tulkin ugli',
+      citizenPassport: null,
+      citizenPinfl: null,
+      citizenPhone: null,
+    };
+
+    // Sana bor va teng -> mavjud fuqaro
+    const merged = await call({ ...base, citizenBirthDate: '1990-01-02' });
+    expect(merged.id).toBe('cit-1');
+
+    // Sana yo'q -> ism bo'yicha qidirilmaydi, yangi fuqaro
+    repo.createQueryBuilder.mockClear();
+    const noDate = await call({ ...base, citizenBirthDate: null });
+    expect(repo.createQueryBuilder).not.toHaveBeenCalled();
+    expect(noDate.id).not.toBe('cit-1');
+
+    // Bir nechta bir xil nomzod -> eng eskisi (birinchisi) tanlanadi
+    getMany.mockResolvedValue([existing, { ...existing, id: 'cit-2' }]);
+    const multi = await call({ ...base, citizenBirthDate: '1990-01-02' });
+    expect(multi.id).toBe('cit-1');
+  });
 });

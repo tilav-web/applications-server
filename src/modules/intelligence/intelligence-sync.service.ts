@@ -2,7 +2,7 @@ import { Injectable, Logger, Optional } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, Repository } from 'typeorm';
 
-import { isPgUniqueViolation } from '../../common/utils/normalization.util';
+import { classifyCardInput, isPgUniqueViolation } from '../../common/utils/normalization.util';
 import { Application } from '../applications/application.entity';
 import { Citizen } from '../applications/citizens/citizen.entity';
 import { SuspectFieldConfig } from '../applications/suspect-fields/suspect-field-config.entity';
@@ -252,10 +252,34 @@ export class IntelligenceSyncService {
       fullName?: string | null;
       expireDate?: string | null;
       bankId?: string | null;
+      /** Yashirin kartani yaratishga faqat aniq (qo'lda) bog'lash chaqiruvlarida ruxsat; fon sinxronlarida yo'q */
+      allowMasked?: boolean;
     },
   ): Promise<Card | null> {
-    const clean = (rawCardNumber || '').replace(/\D/g, '');
-    if (clean.length < 8) return null;
+    // Faqat aniq 16 raqam (haqiqiy karta) yoki yashirin (niqoblangan) karta qabul qilinadi
+    const input = classifyCardInput(rawCardNumber);
+    if (input.kind === 'masked') {
+      if (!opts?.allowMasked) return null;
+      // Yashirin karta: global unikal emas; bir xil fuqaro uchun mavjud qator qayta ishlatiladi
+      if (opts?.citizenId) {
+        const sameMasked = await this.cardRepo.findOne({
+          where: { masked_number: input.masked, citizen_id: opts.citizenId },
+        });
+        if (sameMasked && !sameMasked.card_number) return sameMasked;
+      }
+      return this.cardRepo.save(
+        this.cardRepo.create({
+          card_number: null,
+          masked_number: input.masked,
+          citizen_id: opts?.citizenId || null,
+          full_name: opts?.fullName || null,
+          expire_date: opts?.expireDate || null,
+          bank_id: opts?.bankId || null,
+        }),
+      );
+    }
+    if (input.kind !== 'full' || !input.cardNumber) return null;
+    const clean = input.cardNumber;
 
     let card = await this.cardRepo.findOne({ where: { card_number: clean } });
     if (!card) {

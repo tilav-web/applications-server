@@ -14,12 +14,15 @@ import { TransferStatus } from '../../common/enums/transfer-status.enum';
 import type { JwtAccessPayload } from '../../common/types/jwt-payload.interface';
 import { formatTitleCase, formatUzbekName } from '../../common/utils/name-formatter.util';
 import {
+  CARD_NUMBER_16_MESSAGE,
+  classifyCardInput,
   escapeLikePattern,
   isPgUniqueViolation,
   normalizePassport,
   normalizePinfl,
   normalizeUzPhone,
 } from '../../common/utils/normalization.util';
+import { toTashkentYmd } from '../../common/utils/tashkent-date.util';
 import { Application } from '../applications/application.entity';
 import { Citizen } from '../applications/citizens/citizen.entity';
 import { Bank } from '../applications/transfers/banks/bank.entity';
@@ -207,10 +210,11 @@ export class IntelligenceBindingService extends IntelligenceBaseService {
     if (!citizen) throw new NotFoundException('Fuqaro topilmadi');
     await this.assertOfficerCanMutateCitizen(citizen, currentUser);
 
-    const clean = (dto.card_number || '').replace(/\D/g, '');
-    if (clean.length < 8) {
-      throw new BadRequestException('Karta raqami notoʻgʻri kiritildi');
+    const cardInput = classifyCardInput(dto.card_number);
+    if (cardInput.kind === 'invalid' || cardInput.kind === 'empty') {
+      throw new BadRequestException(CARD_NUMBER_16_MESSAGE);
     }
+    const clean = cardInput.kind === 'full' ? (cardInput.cardNumber ?? '') : '';
 
     let bankId = dto.bank_id || null;
     if (!bankId && dto.bank_name?.trim()) {
@@ -233,7 +237,9 @@ export class IntelligenceBindingService extends IntelligenceBaseService {
       bankId = bank.id;
     }
 
-    const existingBefore = await this.cardRepo.findOne({ where: { card_number: clean } });
+    const existingBefore = clean
+      ? await this.cardRepo.findOne({ where: { card_number: clean } })
+      : null;
     this.assertCanReassignOwnership(
       existingBefore?.citizen_id,
       citizen.id,
@@ -244,7 +250,8 @@ export class IntelligenceBindingService extends IntelligenceBaseService {
       ? formatUzbekName(dto.full_name)
       : this.formatCitizenFullName(citizen);
 
-    let card = await this.syncService.upsertCard(clean, {
+    let card = await this.syncService.upsertCard(clean || dto.card_number, {
+      allowMasked: true,
       citizenId: citizen.id,
       fullName: defaultHolderName,
       expireDate: dto.expire_date || null,
@@ -776,7 +783,11 @@ export class IntelligenceBindingService extends IntelligenceBaseService {
     if (sourceType === TransferDestinationType.CARD) {
       const senderBankId = await resolveBankId(dto.sender_bank_name);
       if (!senderCardId && dto.sender_card_number) {
+        if (classifyCardInput(dto.sender_card_number).kind === 'invalid') {
+          throw new BadRequestException(CARD_NUMBER_16_MESSAGE);
+        }
         const sc = await this.syncService.upsertCard(dto.sender_card_number, {
+          allowMasked: true,
           fullName: dto.sender_owner_name ? formatUzbekName(dto.sender_owner_name) : null,
           bankId: senderBankId,
         });
@@ -815,7 +826,11 @@ export class IntelligenceBindingService extends IntelligenceBaseService {
     if (destType === TransferDestinationType.CARD) {
       const receiverBankId = await resolveBankId(dto.receiver_bank_name);
       if (!receiverCardId && dto.receiver_card_number) {
+        if (classifyCardInput(dto.receiver_card_number).kind === 'invalid') {
+          throw new BadRequestException(CARD_NUMBER_16_MESSAGE);
+        }
         const rc = await this.syncService.upsertCard(dto.receiver_card_number, {
+          allowMasked: true,
           fullName: dto.receiver_owner_name ? formatUzbekName(dto.receiver_owner_name) : null,
           bankId: receiverBankId,
         });
@@ -972,7 +987,7 @@ export class IntelligenceBindingService extends IntelligenceBaseService {
       amount: parsedAmount,
       currency: (dto.currency || 'UZS').toUpperCase(),
       status: TransferStatus.MUVAFFAQIYATLI,
-      transfer_date: dto.transfer_date || new Date().toISOString().slice(0, 10),
+      transfer_date: dto.transfer_date || toTashkentYmd(new Date()),
       transfer_time: dto.transfer_time || null,
       payment_provider_id: providerId,
       sender_card_id: senderCardId,

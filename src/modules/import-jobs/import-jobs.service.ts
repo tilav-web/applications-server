@@ -108,12 +108,26 @@ export class ImportJobsService implements OnModuleInit, OnModuleDestroy {
 
   private getStatsDomainsForEntity(entityType: ImportJobEntityType): StatsDomain[] {
     if (entityType === 'CRIMINAL_CASES') {
-      return ['criminal_cases', 'applications'];
+      // Import tanlangan moddalarni «Aniqlangan jinoyatlar»ga ham yo'naltirishi mumkin
+      return ['criminal_cases', 'applications', 'detected_crimes'];
     }
     if (entityType === 'APPLICATIONS') {
       return ['applications'];
     }
     return ['detected_crimes'];
+  }
+
+  private async invalidateStatsSafely(entityType: ImportJobEntityType): Promise<void> {
+    if (!this.statsCache) return;
+    try {
+      await this.statsCache.invalidate(this.getStatsDomainsForEntity(entityType), {
+        reason: 'excel_import',
+      });
+    } catch (err) {
+      this.logger.warn(
+        `Import stats invalidation failed (${entityType}): ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
   }
 
   private async streamToBuffer(stream: AsyncIterable<Uint8Array | Buffer>): Promise<Buffer> {
@@ -430,6 +444,10 @@ export class ImportJobsService implements OnModuleInit, OnModuleDestroy {
       void this.saveState(state, force);
     };
 
+    // Jinoyat ishlari importi aniqlangan jinoyatlar qatorlarini yaratgan/yangilagan bo'lsa (createdCount
+    // ga kirmaydi) kesh baribir yangilanishi kerak.
+    let detectedRowsTouched = false;
+
     try {
       state.status = 'PARSING';
       state.phaseLabel = 'Excel fayli o‘qilmoqda va tahlil qilinmoqda...';
@@ -459,6 +477,8 @@ export class ImportJobsService implements OnModuleInit, OnModuleDestroy {
         state.skippedCount = res.skippedCount;
         state.errorCount = res.errorCount;
         state.caseNumberChangedCount = res.caseNumberChangedCount;
+        detectedRowsTouched =
+          (res.detectedCreatedCount ?? 0) > 0 || (res.detectedUpdatedCount ?? 0) > 0;
         state.details = {
           detectedHeaderRow: res.detectedHeaderRow,
           changedCases: res.changedCases.slice(0, 100),
@@ -515,6 +535,17 @@ export class ImportJobsService implements OnModuleInit, OnModuleDestroy {
         };
       }
 
+      // Kesh COMPLETED holati ko'rinishidan OLDIN yangilanadi: mijoz job tugaganini ko'rib statistikani
+      // so'raganda eski keshni olmasligi uchun.
+      if (
+        state.createdCount > 0 ||
+        state.updatedCount > 0 ||
+        state.caseNumberChangedCount > 0 ||
+        detectedRowsTouched
+      ) {
+        await this.invalidateStatsSafely(entityType);
+      }
+
       state.status = 'COMPLETED';
       state.percent = 100;
       state.phaseLabel = 'Import muvaffaqiyatli yakunlandi';
@@ -522,15 +553,6 @@ export class ImportJobsService implements OnModuleInit, OnModuleDestroy {
       state.elapsedMs = Math.max(0, Date.now() - startMs);
       state.estimatedRemainingSec = 0;
       await this.saveState(state, true);
-
-      if (
-        this.statsCache &&
-        (state.createdCount > 0 || state.updatedCount > 0 || state.caseNumberChangedCount > 0)
-      ) {
-        await this.statsCache.invalidate(this.getStatsDomainsForEntity(entityType), {
-          reason: 'excel_import',
-        });
-      }
 
       await this.sendCompletionNotification(state);
     } catch (err) {
@@ -549,6 +571,20 @@ export class ImportJobsService implements OnModuleInit, OnModuleDestroy {
         },
       });
 
+      // Qisman commit qilingan qatorlar bo'lishi mumkin (qatorlar alohida saqlanadi): kesh FAILED
+      // saqlanishidan oldin yangilanadi. Aniqlangan jinoyatlar importida natija qaytmagani uchun
+      // xatoda doim yangilanadi.
+      if (
+        state.createdCount > 0 ||
+        state.updatedCount > 0 ||
+        state.caseNumberChangedCount > 0 ||
+        detectedRowsTouched ||
+        entityType === 'CRIMINAL_CASES' ||
+        entityType === 'DETECTED_CRIMES'
+      ) {
+        await this.invalidateStatsSafely(entityType);
+      }
+
       state.status = 'FAILED';
       state.phaseLabel = 'Import xatolik bilan to‘xtadi';
       state.errorMessage = errMsg;
@@ -556,15 +592,6 @@ export class ImportJobsService implements OnModuleInit, OnModuleDestroy {
       state.elapsedMs = Math.max(0, Date.now() - startMs);
       state.estimatedRemainingSec = null;
       await this.saveState(state, true);
-
-      if (
-        this.statsCache &&
-        (state.createdCount > 0 || state.updatedCount > 0 || state.caseNumberChangedCount > 0)
-      ) {
-        await this.statsCache.invalidate(this.getStatsDomainsForEntity(entityType), {
-          reason: 'excel_import',
-        });
-      }
 
       await this.sendCompletionNotification(state);
     } finally {

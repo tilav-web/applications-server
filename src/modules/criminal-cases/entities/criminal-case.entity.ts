@@ -74,6 +74,10 @@ export class CriminalCase extends BaseEntity {
   @Column({ name: 'previous_case_numbers', type: 'jsonb', default: () => "'[]'" })
   previous_case_numbers: PreviousCaseNumberEntry[];
 
+  /** e-cyber ishni yangi stat ID bilan qayta bergan bo'lsa — avvalgi `external_stat_id` lar */
+  @Column({ name: 'previous_external_stat_ids', type: 'text', array: true, default: () => "'{}'" })
+  previous_external_stat_ids: string[];
+
   /** D ustuni: ЖК 25 м. (suiqasd belgisi) */
   @Column({ name: 'is_attempt_jk25', type: 'varchar', length: 60, nullable: true })
   is_attempt_jk25: string | null;
@@ -316,4 +320,7 @@ export class CriminalCase extends BaseEntity {
 
   /** Ro'yxatda tezkor ko'rsatish uchun virtual maydon */
   linked_applications_count?: number;
+
+  /** Faqat ro'yxat javobida: fabulaning dastlabki 200 belgisi (to'liq matn faqat detailda) */
+  fabula_preview?: string | null;
 }

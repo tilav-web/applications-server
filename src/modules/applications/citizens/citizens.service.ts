@@ -16,7 +16,10 @@ import { getAllowedDistrictIds } from '../../../common/utils/district-scope.util
 import {
   buildDualScriptLikeParam,
   normalizeForDualScriptSearch,
+  pickNameBirthMatch,
+  splitNormalizedNameTokens,
   sqlDualScriptLike,
+  sqlDualScriptTokensLike,
 } from '../../../common/utils/dual-script-search.util';
 import { formatUzbekName } from '../../../common/utils/name-formatter.util';
 import {
@@ -102,23 +105,29 @@ export class CitizensService {
         });
         if (exact) return exact;
       }
-      if (formattedFullName && formattedFullName.split(/\s+/).length >= 3) {
-        const targetNorm = normalizeForDualScriptSearch(formattedFullName);
-        if (targetNorm && typeof this.citizenRepo.createQueryBuilder === 'function') {
+      // Faqat ism bo'yicha avto-moslashtirish: tug'ilgan sana ikkala tomonda bor va teng bo'lsa,
+      // bir nechta bir xil nomzod bo'lsa eng eskisi tanlanadi.
+      if (
+        formattedFullName &&
+        splitNormalizedNameTokens(formattedFullName).length >= 3 &&
+        dto.birth_date
+      ) {
+        const nameCond = sqlDualScriptTokensLike('c.full_name', 'nameTok', formattedFullName);
+        if (nameCond && typeof this.citizenRepo.createQueryBuilder === 'function') {
           const byNameQb = this.citizenRepo
             .createQueryBuilder('c')
-            .where('uz_search_norm(c.full_name) = :targetNorm', { targetNorm });
-          if (dto.birth_date) {
-            byNameQb.andWhere('(c.birth_date = :bDate OR c.birth_date IS NULL)', {
-              bDate: dto.birth_date,
-            });
-          }
+            .where(nameCond.sql, nameCond.params)
+            .andWhere('c.birth_date = :bDate', { bDate: dto.birth_date });
           if (dto.district_id) {
             byNameQb.andWhere('(c.district_id = :dId OR c.district_id IS NULL)', {
               dId: dto.district_id,
             });
           }
-          const byName = await byNameQb.getOne();
+          const nameCandidates = await byNameQb.orderBy('c.created_at', 'ASC').take(20).getMany();
+          const byName = pickNameBirthMatch(nameCandidates, formattedFullName, {
+            passport: cleanPassport,
+            pinfl: cleanPinfl,
+          });
           if (
             byName &&
             (!cleanPassport || !byName.passport || byName.passport === cleanPassport) &&
@@ -183,18 +192,25 @@ export class CitizensService {
     if (search?.trim()) {
       const q = `%${escapeLikePattern(search.trim())}%`;
       const qNorm = buildDualScriptLikeParam(search.trim());
+      // So'z tartibidan mustaqil ism qidiruvi: "Familiya Ism" == "Ism Familiya"
+      const tokens = sqlDualScriptTokensLike('citizen.full_name', 'qTok', search.trim());
+      const nameExpr = tokens
+        ? `(citizen.full_name ILIKE :q OR ${sqlDualScriptLike('citizen.full_name', 'qNorm')} OR ${tokens.sql})`
+        : `(citizen.full_name ILIKE :q OR ${sqlDualScriptLike('citizen.full_name', 'qNorm')})`;
       qb.andWhere(
-        `(citizen.full_name ILIKE :q OR ${sqlDualScriptLike('citizen.full_name', 'qNorm')} OR citizen.passport ILIKE :q OR citizen.pinfl ILIKE :q OR citizen.phone_number ILIKE :q)`,
-        { q, qNorm },
+        `(${nameExpr} OR citizen.passport ILIKE :q OR citizen.pinfl ILIKE :q OR citizen.phone_number ILIKE :q)`,
+        { q, qNorm, ...(tokens?.params ?? {}) },
       );
     }
 
     if (filters?.fullName?.trim()) {
+      const tokens = sqlDualScriptTokensLike('citizen.full_name', 'fullNameTok', filters.fullName);
       qb.andWhere(
-        `(citizen.full_name ILIKE :fullName OR ${sqlDualScriptLike('citizen.full_name', 'fullNameNorm')})`,
+        `(citizen.full_name ILIKE :fullName OR ${sqlDualScriptLike('citizen.full_name', 'fullNameNorm')}${tokens ? ` OR ${tokens.sql}` : ''})`,
         {
           fullName: `%${escapeLikePattern(filters.fullName.trim())}%`,
           fullNameNorm: buildDualScriptLikeParam(filters.fullName.trim()),
+          ...(tokens?.params ?? {}),
         },
       );
     }

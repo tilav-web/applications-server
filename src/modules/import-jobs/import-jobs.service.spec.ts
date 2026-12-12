@@ -240,4 +240,158 @@ describe('ImportJobsService', () => {
     } as never);
     expect(adminView.jobId).toBe('job-multi');
   });
+
+  it('invalidates detected_crimes too when a criminal-cases import only created/updated detected rows', async () => {
+    const redisStore = new Map<string, string>();
+    const redisService = {
+      get: jest.fn((k: string) => Promise.resolve(redisStore.get(k) ?? null)),
+      set: jest.fn((k: string, v: string) => {
+        redisStore.set(k, v);
+        return Promise.resolve();
+      }),
+    };
+    let resolveNotified!: () => void;
+    const notifiedPromise = new Promise<void>((resolve) => {
+      resolveNotified = resolve;
+    });
+    const notificationsService = {
+      notifyUser: jest.fn(() => {
+        resolveNotified();
+        return Promise.resolve({});
+      }),
+    };
+    const statsCache = { invalidate: jest.fn(() => Promise.resolve()) };
+
+    const service = new ImportJobsService(
+      { get: jest.fn(() => '') } as never,
+      redisService as never,
+      notificationsService as never,
+      {
+        importExcel: jest.fn(() =>
+          Promise.resolve({
+            detectedHeaderRow: 5,
+            totalRows: 1,
+            createdCount: 0,
+            updatedCount: 0,
+            detectedCreatedCount: 1,
+            detectedUpdatedCount: 0,
+            caseNumberChangedCount: 0,
+            skippedCount: 0,
+            errorCount: 0,
+            changedCases: [],
+            errors: [],
+          }),
+        ),
+      } as never,
+      {} as never,
+      {} as never,
+      { findOne: jest.fn(() => Promise.resolve({ id: 'u-1', auth_id: 'auth-1' })) } as never,
+      undefined,
+      statsCache as never,
+    );
+
+    await service.enqueueImport({
+      entityType: 'CRIMINAL_CASES',
+      buffer: Buffer.from([0x50, 0x4b, 0x03, 0x04]),
+      fileName: 'detected-only.xlsx',
+      currentUser: { sub: 'auth-1', role: Role.ADMIN } as never,
+    });
+    await notifiedPromise;
+    await (service as unknown as { fallbackChain: Promise<void> }).fallbackChain;
+
+    expect(statsCache.invalidate).toHaveBeenCalledWith(
+      expect.arrayContaining(['criminal_cases', 'applications', 'detected_crimes']),
+      expect.objectContaining({ reason: 'excel_import' }),
+    );
+  });
+
+  describe('stats invalidation ordering for detected-crimes imports', () => {
+    function build(detectedCommit: () => Promise<unknown>) {
+      const events: string[] = [];
+      const redisService = {
+        get: jest.fn(() => Promise.resolve(null)),
+        set: jest.fn((_k: string, v: string) => {
+          const status = (JSON.parse(v) as { status?: string }).status;
+          if (status === 'COMPLETED' || status === 'FAILED') events.push(`save:${status}`);
+          return Promise.resolve();
+        }),
+      };
+      let resolveNotified!: () => void;
+      const notifiedPromise = new Promise<void>((resolve) => {
+        resolveNotified = resolve;
+      });
+      const notificationsService = {
+        notifyUser: jest.fn(() => {
+          resolveNotified();
+          return Promise.resolve({});
+        }),
+      };
+      const statsCache = {
+        invalidate: jest.fn(() => {
+          events.push('invalidate');
+          return Promise.resolve();
+        }),
+      };
+      const service = new ImportJobsService(
+        { get: jest.fn(() => '') } as never,
+        redisService as never,
+        notificationsService as never,
+        {} as never,
+        {} as never,
+        { commit: jest.fn(detectedCommit) } as never,
+        { findOne: jest.fn(() => Promise.resolve({ id: 'u-1', auth_id: 'auth-1' })) } as never,
+        undefined,
+        statsCache as never,
+      );
+      return { service, events, statsCache, notifiedPromise };
+    }
+
+    const commitOk = () =>
+      Promise.resolve({
+        totalRows: 1,
+        createdCount: 1,
+        updatedJiCount: 0,
+        updatedMetaCount: 0,
+        unchangedCount: 0,
+        failedCount: 0,
+        jiUpdates: [],
+        errors: [],
+      });
+
+    it('invalidates stats BEFORE the job is saved as COMPLETED', async () => {
+      const { service, events, statsCache, notifiedPromise } = build(commitOk);
+      await service.enqueueImport({
+        entityType: 'DETECTED_CRIMES',
+        buffer: Buffer.from([0x50, 0x4b, 0x03, 0x04]),
+        fileName: 'dc.xlsx',
+        currentUser: { sub: 'auth-1', role: Role.ADMIN } as never,
+      });
+      await notifiedPromise;
+      await (service as unknown as { fallbackChain: Promise<void> }).fallbackChain;
+
+      expect(statsCache.invalidate).toHaveBeenCalledWith(
+        ['detected_crimes'],
+        expect.objectContaining({ reason: 'excel_import' }),
+      );
+      expect(events.indexOf('invalidate')).toBeGreaterThanOrEqual(0);
+      expect(events.indexOf('invalidate')).toBeLessThan(events.indexOf('save:COMPLETED'));
+    });
+
+    it('invalidates stats BEFORE saving FAILED when a detected-crimes import fails after partial commit', async () => {
+      const { service, events, statsCache, notifiedPromise } = build(() =>
+        Promise.reject(new Error('connection lost mid-import')),
+      );
+      await service.enqueueImport({
+        entityType: 'DETECTED_CRIMES',
+        buffer: Buffer.from([0x50, 0x4b, 0x03, 0x04]),
+        fileName: 'dc.xlsx',
+        currentUser: { sub: 'auth-1', role: Role.ADMIN } as never,
+      });
+      await notifiedPromise;
+      await (service as unknown as { fallbackChain: Promise<void> }).fallbackChain;
+
+      expect(statsCache.invalidate).toHaveBeenCalledTimes(1);
+      expect(events.indexOf('invalidate')).toBeLessThan(events.indexOf('save:FAILED'));
+    });
+  });
 });

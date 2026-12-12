@@ -25,6 +25,8 @@ import {
 } from '../../../../common/utils/dual-script-search.util';
 import { formatUzbekName } from '../../../../common/utils/name-formatter.util';
 import {
+  CARD_NUMBER_16_MESSAGE,
+  classifyCardInput,
   escapeLikePattern,
   isPgUniqueViolation,
   normalizeCardNumber,
@@ -32,6 +34,7 @@ import {
   normalizePinfl,
   normalizeUzPhone,
 } from '../../../../common/utils/normalization.util';
+import { toTashkentYmd } from '../../../../common/utils/tashkent-date.util';
 import { PhoneEntity } from '../../../intelligence/entities/phone.entity';
 import { IntelligenceSyncService } from '../../../intelligence/intelligence-sync.service';
 import { normalizePhoneDigits } from '../../../intelligence/utils/identifier-normalizer.util';
@@ -289,14 +292,13 @@ export class CardsService {
     if (currentUser?.role === Role.BOSS || currentUser?.role === Role.USER) {
       throw new ForbiddenException("Ushbu foydalanuvchi hisobi faqat ko'rish rejimida ishlaydi");
     }
-    const cleanNum = normalizeCardNumber(dto.card_number) || '';
-    if (cleanNum.length > 0 && cleanNum.length < 8) {
-      throw new BadRequestException(
-        "Plastik karta raqami kamida 8 ta raqamdan iborat bo'lishi shart",
-      );
+    const cardInput = classifyCardInput(dto.card_number);
+    if (cardInput.kind === 'invalid') {
+      throw new BadRequestException(CARD_NUMBER_16_MESSAGE);
     }
+    const cleanNum = cardInput.kind === 'full' ? (cardInput.cardNumber ?? '') : '';
     const attachIfExisting = async (): Promise<Card | null> => {
-      if (cleanNum.length < 8) return null;
+      if (cleanNum.length !== 16) return null;
       const existing = await this.cardRepo.findOne({
         where: { card_number: cleanNum },
         relations: { citizen: true, bank: true },
@@ -341,6 +343,7 @@ export class CardsService {
       ...dto,
       full_name: dto.full_name ? formatUzbekName(dto.full_name) : null,
       card_number: cleanNum || null,
+      ...(cardInput.kind === 'masked' ? { masked_number: cardInput.masked } : {}),
     });
     try {
       return await this.cardRepo.save(card);
@@ -649,18 +652,33 @@ export class CardsService {
       updatedData.full_name = cardFields.full_name ? formatUzbekName(cardFields.full_name) : null;
     }
     if (cardFields.card_number !== undefined) {
-      const normalizedCardNumber = normalizeCardNumber(cardFields.card_number);
-      if (normalizedCardNumber) {
-        const duplicate = await this.cardRepo.findOne({
-          where: { card_number: normalizedCardNumber },
-        });
-        if (duplicate && duplicate.id !== id) {
-          throw new ConflictException(
-            `"${normalizedCardNumber}" raqamli plastik karta bazada allaqachon mavjud`,
-          );
-        }
+      // Faqat o'zgargan qiymat tekshiriladi (eski 8-15 xonali kartalarni qayta saqlash mumkin)
+      const unchanged =
+        normalizeCardNumber(cardFields.card_number) === (card.card_number ?? null) ||
+        (!cardFields.card_number?.trim() && !card.card_number);
+      if (!unchanged && classifyCardInput(cardFields.card_number).kind === 'invalid') {
+        throw new BadRequestException(CARD_NUMBER_16_MESSAGE);
       }
-      updatedData.card_number = normalizedCardNumber;
+      const maskedInput = classifyCardInput(cardFields.card_number);
+      if (!unchanged && maskedInput.kind === 'masked') {
+        // Yashirin raqam to'liq raqamni almashtira olmaydi; faqat raqamsiz kartaga niqob yoziladi
+        if (card.card_number) throw new BadRequestException(CARD_NUMBER_16_MESSAGE);
+        updatedData.card_number = null;
+        updatedData.masked_number = maskedInput.masked;
+      } else {
+        const normalizedCardNumber = normalizeCardNumber(cardFields.card_number);
+        if (normalizedCardNumber && !unchanged) {
+          const duplicate = await this.cardRepo.findOne({
+            where: { card_number: normalizedCardNumber },
+          });
+          if (duplicate && duplicate.id !== id) {
+            throw new ConflictException(
+              `"${normalizedCardNumber}" raqamli plastik karta bazada allaqachon mavjud`,
+            );
+          }
+        }
+        updatedData.card_number = normalizedCardNumber;
+      }
     }
 
     // Stale loaded relation ob'ektlarini tozalash (TypeORM FK yangilanishini bosib ketmasligi uchun)
@@ -1045,7 +1063,7 @@ export class CardsService {
     }
 
     const workbook = await this.excelService.generateWorkbook(items, cardStatsMap);
-    const dateStr = new Date().toISOString().slice(0, 10);
+    const dateStr = toTashkentYmd(new Date());
     const fileName = `Plastik_Kartalar_${dateStr}.xlsx`;
 
     if (res) {

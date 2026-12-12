@@ -23,6 +23,7 @@ import {
   styleExcelHeaderRow,
   styleExcelTotalRow,
 } from '../../common/utils/excel-style.util';
+import { toTashkentYmd } from '../../common/utils/tashkent-date.util';
 import type { FullDossierResponse } from './intelligence.types';
 
 @Injectable()
@@ -359,7 +360,7 @@ export class IntelligenceExportService {
       row.getCell('value').numFmt = '@';
     }
 
-    const dateStr = new Date().toISOString().slice(0, 10);
+    const dateStr = toTashkentYmd(new Date());
     const filename = `${meta.fileSlug}_${dateStr}.xlsx`;
     res.setHeader(
       'Content-Type',
@@ -558,7 +559,7 @@ export class IntelligenceExportService {
     });
 
     const buffer = await Packer.toBuffer(doc);
-    const dateStr = new Date().toISOString().slice(0, 10);
+    const dateStr = toTashkentYmd(new Date());
     const filename = `${meta.fileSlug}_${dateStr}.docx`;
     res.setHeader(
       'Content-Type',

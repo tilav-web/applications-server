@@ -1077,4 +1077,282 @@ describe('ApplicationsResolverService (multi-transfer create & edit)', () => {
     expect(store.transfers.get('tr-own')?.amount).toBe(750000);
     expect(store.transfers.get('tr-own')?.transaction_id).toBe('92800892');
   });
+
+  describe('audit section 3 regressions', () => {
+    it('keeps stored status when update DTO has neither status_id nor status', async () => {
+      store.applications.set('app-1', {
+        id: 'app-1',
+        status_id: 'st-1',
+        status: 'JARAYONDA',
+      });
+
+      const resolved = await service.resolvePrimaryModels(
+        { description: 'yangi tavsif' },
+        'app-1',
+        manager,
+      );
+
+      expect('status_id' in resolved).toBe(false);
+      expect('status' in resolved).toBe(false);
+      const merged = Object.assign(
+        { id: 'app-1', status_id: 'st-1', status: 'JARAYONDA' },
+        { description: 'yangi tavsif' },
+        resolved,
+      );
+      expect(merged.status_id).toBe('st-1');
+      expect(merged.status).toBe('JARAYONDA');
+    });
+
+    it('creates real cards only from exactly 16 digits and rejects partial numbers', async () => {
+      const ok = await service.resolvePrimaryModels(
+        { card_data: { card_number: '8600 1111 2222 3333' } },
+        undefined,
+        manager,
+      );
+      expect(store.cards.get(ok.card_id!)?.card_number).toBe('8600111122223333');
+
+      for (const bad of ['86001234', '86001111222233334', '8600 **** **** 1']) {
+        await expect(
+          service.resolvePrimaryModels({ card_data: { card_number: bad } }, undefined, manager),
+        ).rejects.toThrow("Karta raqami 16 ta raqamdan iborat bo'lishi kerak");
+      }
+      await expect(
+        service.resolvePrimaryModels(
+          { transfer_data: { amount: 1000, receiver_card_number: '1234' } },
+          undefined,
+          manager,
+        ),
+      ).rejects.toThrow(BadRequestException);
+      await expect(
+        service.processCustomFields(
+          [{ type: CustomFieldType.CARD, inline_card: { card_number: '12345' } }],
+          'app-1',
+          manager,
+        ),
+      ).rejects.toThrow(BadRequestException);
+      expect(store.cards.size).toBe(1);
+    });
+
+    it('stores masked SMS cards with card_number NULL (no global unique lookup) and reuses the own one', async () => {
+      const r1 = await service.resolvePrimaryModels(
+        { card_data: { card_number: '8600 12** **** 3333' } },
+        undefined,
+        manager,
+      );
+      const created = store.cards.get(r1.card_id!);
+      expect(created?.card_number).toBeNull();
+      expect(created?.masked_number).toBe('860012******3333');
+
+      // Boshqa arizada o'sha niqob alohida qator bo'ladi (global unikal emas)
+      const r2 = await service.resolvePrimaryModels(
+        { card_data: { card_number: '860012xxxxxx3333' } },
+        undefined,
+        manager,
+      );
+      expect(r2.card_id).not.toBe(r1.card_id);
+
+      // Shu arizaning o'z kartasi qayta ishlatiladi
+      store.applications.set('app-m', { id: 'app-m', card_id: r1.card_id });
+      const r3 = await service.resolvePrimaryModels(
+        { card_data: { card_number: '860012******3333' } },
+        'app-m',
+        manager,
+      );
+      expect(r3.card_id).toBe(r1.card_id);
+
+      const transfer = await service.resolvePrimaryModels(
+        { transfer_data: { amount: 1000, receiver_card_number: '8600****1234' } },
+        undefined,
+        manager,
+      );
+      expect(transfer.transfer_id).toBeTruthy();
+    });
+
+    it('re-saving an application whose existing card has 8 digits does not fail', async () => {
+      store.cards.set('card-legacy', { id: 'card-legacy', card_number: '86001234' });
+      store.applications.set('app-legacy', {
+        id: 'app-legacy',
+        card_id: 'card-legacy',
+      });
+
+      // card_id yuborilgan holat
+      const withId = await service.resolvePrimaryModels(
+        { card_id: 'card-legacy', card_data: { card_number: '8600 1234' } },
+        'app-legacy',
+        manager,
+      );
+      expect(withId.card_id).toBe('card-legacy');
+
+      // card_id yuborilmagan, raqam o'zgarmagan holat
+      const withoutId = await service.resolvePrimaryModels(
+        { card_data: { card_number: '8600 1234' } },
+        'app-legacy',
+        manager,
+      );
+      expect(withoutId.card_id).toBe('card-legacy');
+
+      // Raqam o'zgartirilgan va noto'g'ri bo'lsa rad etiladi
+      await expect(
+        service.resolvePrimaryModels(
+          { card_data: { card_number: '8600 9999' } },
+          'app-legacy',
+          manager,
+        ),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('does not reject unchanged legacy citizen passport/PINFL on re-save but rejects new bad ones', async () => {
+      store.citizens.set('cit-old', {
+        id: 'cit-old',
+        full_name: 'Test Person',
+        passport: 'AD338738',
+        pinfl: '1234567890123',
+      });
+      const ok = await service.resolvePrimaryModels(
+        {
+          citizen_id: 'cit-old',
+          citizen_data: { passport: 'AD338738', pinfl: '1234567890123', address: 'x' },
+        },
+        undefined,
+        manager,
+      );
+      expect(ok.citizen_id).toBe('cit-old');
+
+      await expect(
+        service.resolvePrimaryModels(
+          { citizen_id: 'cit-old', citizen_data: { passport: 'AD33873' } },
+          undefined,
+          manager,
+        ),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('explicit status_id/status null in the update DTO does not wipe the stored status', async () => {
+      store.applications.set('app-s', {
+        id: 'app-s',
+        status_id: 'st-1',
+        status: 'JARAYONDA',
+      });
+      const resolved = await service.resolvePrimaryModels(
+        { status_id: null, status: null } as never,
+        'app-s',
+        manager,
+      );
+      expect('status_id' in resolved).toBe(false);
+    });
+
+    it('rejects a DTO transfer_id owned by another application even without a card', async () => {
+      store.transfers.set('tr-foreign', { id: 'tr-foreign', application_id: 'app-other' });
+      store.transfers.set('tr-free', { id: 'tr-free', application_id: null });
+
+      await expect(
+        service.resolvePrimaryModels({ transfer_id: 'tr-foreign' }, 'app-mine', manager),
+      ).rejects.toThrow(ForbiddenException);
+      await expect(
+        service.resolvePrimaryModels({ transfer_id: 'tr-foreign' }, undefined, manager),
+      ).rejects.toThrow(ForbiddenException);
+
+      const free = await service.resolvePrimaryModels(
+        { transfer_id: 'tr-free' },
+        'app-mine',
+        manager,
+      );
+      expect(free.transfer_id).toBe('tr-free');
+    });
+
+    describe('citizen name-only matching', () => {
+      const existing = {
+        id: 'cit-name',
+        full_name: 'Курбонов Шахзод Тулкин угли',
+        birth_date: '1990-01-02',
+      } as Partial<Citizen>;
+      let getMany: jest.Mock;
+      let qbFactory: jest.Mock;
+
+      beforeEach(() => {
+        getMany = jest.fn().mockResolvedValue([existing]);
+        const qb: Record<string, jest.Mock> = {};
+        for (const k of ['where', 'andWhere', 'orderBy', 'take']) qb[k] = jest.fn(() => qb);
+        qb.getMany = getMany;
+        qbFactory = jest.fn(() => qb);
+        (
+          manager.getRepository(Citizen) as unknown as { createQueryBuilder: jest.Mock }
+        ).createQueryBuilder = qbFactory;
+        store.citizens.set('cit-name', existing);
+      });
+
+      const run = (inline: Record<string, unknown>) =>
+        service.processCustomFields(
+          [{ type: CustomFieldType.CITIZEN, inline_citizen: inline }],
+          'app-1',
+          manager,
+        );
+
+      it('links to the existing citizen when birth dates are equal (any word order/script)', async () => {
+        await run({ full_name: 'Shahzod Kurbonov Tulkin ugli', birth_date: '1990-01-02' });
+        expect(getMany).toHaveBeenCalled();
+        expect(store.citizens.size).toBe(1);
+      });
+
+      it('never matches by name when the incoming birth date is missing', async () => {
+        await run({ full_name: 'Kurbonov Shahzod Tulkin ugli' });
+        expect(qbFactory).not.toHaveBeenCalled();
+        expect(store.citizens.size).toBe(2);
+      });
+
+      it("does not name-match when only 2 real words remain after the patronymic suffix (Ali Valiyev o'g'li)", async () => {
+        store.citizens.set('cit-valiyev', {
+          id: 'cit-valiyev',
+          full_name: 'Valiyev Ali',
+          birth_date: '1990-01-02',
+        });
+        getMany.mockResolvedValue([store.citizens.get('cit-valiyev')]);
+        await run({ full_name: "Ali Valiyev o'g'li", birth_date: '1990-01-02' });
+        expect(qbFactory).not.toHaveBeenCalled();
+        expect(store.citizens.size).toBe(3);
+      });
+
+      it('never matches by name when the stored birth date is missing', async () => {
+        getMany.mockResolvedValue([{ ...existing, birth_date: null }]);
+        await run({ full_name: 'Kurbonov Shahzod Tulkin ugli', birth_date: '1990-01-02' });
+        expect(store.citizens.size).toBe(2);
+      });
+
+      it('picks the oldest candidate when several identical ones match', async () => {
+        getMany.mockResolvedValue([existing, { ...existing, id: 'cit-name-2' }]);
+        await run({ full_name: 'Kurbonov Shahzod Tulkin ugli', birth_date: '1990-01-02' });
+        expect(store.citizens.size).toBe(1);
+      });
+    });
+
+    it('links a new bank name with an existing MFO to the existing bank', async () => {
+      const bankRepo = manager.getRepository(Bank) as unknown as { findOne: jest.Mock };
+      bankRepo.findOne.mockImplementation(({ where }: { where: unknown }) =>
+        !Array.isArray(where) && (where as { mfo?: string }).mfo === '00014'
+          ? Promise.resolve({ id: 'bank-existing', name: 'Xalq banki', mfo: '00014' })
+          : Promise.resolve(null),
+      );
+
+      const resolved = await service.resolvePrimaryModels(
+        { card_data: { card_number: '8600 1111 2222 3333', bank_name: 'NBU', bank_mfo: '00014' } },
+        undefined,
+        manager,
+      );
+
+      expect(store.cards.get(resolved.card_id!)?.bank_id).toBe('bank-existing');
+      expect(store.banks.size).toBe(0);
+    });
+
+    it('rejects malformed PINFL / passport / gender in citizen_data', async () => {
+      for (const citizen_data of [
+        { full_name: 'Test Person', pinfl: '123' },
+        { full_name: 'Test Person', passport: 'A123' },
+        { full_name: 'Test Person', gender: 'x' },
+      ]) {
+        await expect(
+          service.resolvePrimaryModels({ citizen_data }, undefined, manager),
+        ).rejects.toThrow(BadRequestException);
+      }
+    });
+  });
 });
