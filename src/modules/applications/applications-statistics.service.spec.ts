@@ -325,6 +325,98 @@ describe('ApplicationsStatisticsService', () => {
     });
   });
 
+  describe("regression: Bo'lim 6", () => {
+    function mkApp(id: string, district: unknown, nb?: unknown) {
+      return {
+        id,
+        repeat_type: ApplicationRepeatType.PRIMARY,
+        status: ApplicationStatus.YANGI,
+        date: new Date('2026-11-10T05:00:00Z'),
+        created_at: new Date('2026-11-10T05:00:00Z'),
+        district,
+        district_id: (district as { id?: string } | null)?.id ?? null,
+        citizen: nb ? { neighborhood: nb } : null,
+        crime: null,
+        transfer: null,
+        application_status: null,
+        awareness_status: null,
+      };
+    }
+
+    it('returns unassignedCount so district rows + unassigned = total, and takes mahalla district_name from the mahalla district', async () => {
+      const d1 = { id: 'd1', name: 'Qarshi sh.' };
+      const nb = {
+        id: 'n1',
+        name: 'Yangi MFY',
+        district_id: 'd2',
+        district: { id: 'd2', name: 'Koson t.' },
+      };
+      const appsQb = createMockQb({
+        getMany: jest
+          .fn()
+          .mockResolvedValue([mkApp('a1', d1, nb), mkApp('a2', null), mkApp('a3', null)]),
+      });
+      applicationRepo.createQueryBuilder
+        .mockReturnValueOnce(appsQb)
+        .mockImplementation(() =>
+          createMockQb({ getRawOne: jest.fn().mockResolvedValue({ count: '0' }) }),
+        );
+
+      const res = await service.getStatistics('custom', '2026-11-01', '2026-11-30', ADMIN_USER);
+
+      expect(res.summary.totalApplications).toBe(3);
+      expect(res.unassignedCount).toBe(2);
+      expect(res.byDistrict.reduce((s, d) => s + d.count, 0) + res.unassignedCount).toBe(3);
+      expect(res.byNeighborhood[0].district_name).toBe('Koson t.');
+    });
+
+    it('applies crimeMethodId to the previous-period comparison queries too', async () => {
+      const appsQb = createMockQb();
+      const prevQb = createMockQb({ getRawOne: jest.fn().mockResolvedValue({ count: '0' }) });
+      applicationRepo.createQueryBuilder.mockReturnValueOnce(appsQb).mockReturnValueOnce(prevQb);
+      const lossQb = createMockQb({ getRawOne: jest.fn().mockResolvedValue({ loss: '0' }) });
+      const dmgQb = createMockQb({ getRawOne: jest.fn().mockResolvedValue({ loss: '0' }) });
+      transferRepo.createQueryBuilder.mockReturnValue(lossQb);
+      damageRepo.createQueryBuilder.mockReturnValue(dmgQb);
+
+      await service.getStatistics('custom', '2026-11-01', '2026-11-30', ADMIN_USER, 'method-1');
+
+      for (const qb of [prevQb, lossQb, dmgQb]) {
+        const clauses = qb.andWhere.mock.calls.map((c: unknown[]) => String(c[0]));
+        expect(clauses).toContain('app.crime_method_id = :crimeMethodId');
+      }
+    });
+
+    it('getNeighborhoodApplications applies take(250) only after the category filter', async () => {
+      const mk = (id: string, article: string) => ({
+        id,
+        description: null,
+        repeat_type: ApplicationRepeatType.PRIMARY,
+        date: new Date('2026-11-10T05:00:00Z'),
+        created_at: new Date('2026-11-10T05:00:00Z'),
+        crime: { article, title: null },
+        citizen: { full_name: 'A' },
+        transfer: null,
+      });
+      const rows = [
+        ...Array.from({ length: 300 }, (_, i) => mk(`o${i}`, '100-modda')),
+        ...Array.from({ length: 300 }, (_, i) => mk(`f${i}`, '168-modda')),
+      ];
+      const qb = createMockQb({ getMany: jest.fn().mockResolvedValue(rows) });
+      applicationRepo.createQueryBuilder.mockReturnValue(qb);
+
+      const res = await service.getNeighborhoodApplications(
+        'nb-1',
+        { crimeCategory: 'fraud', period: 'all' },
+        ADMIN_USER,
+      );
+      expect(qb.take).not.toHaveBeenCalled();
+      expect(res).toHaveLength(250);
+      expect(res.every((r) => r.id.startsWith('f'))).toBe(true);
+      expect(qb.addOrderBy).toHaveBeenCalledWith('app.id', 'ASC');
+    });
+  });
+
   describe('getDistrictReport', () => {
     it('aggregates district rows, crime & method counts, statuses, SLA overdue, and excludes duplicate loss', async () => {
       const now = new Date();

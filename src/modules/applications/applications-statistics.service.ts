@@ -359,6 +359,7 @@ export class ApplicationsStatisticsService {
       .leftJoinAndSelect('app.transfer', 'transfer')
       .leftJoinAndSelect('app.citizen', 'citizen')
       .leftJoinAndSelect('citizen.neighborhood', 'citizen_neighborhood')
+      .leftJoinAndSelect('citizen_neighborhood.district', 'citizen_neighborhood_district')
       .leftJoinAndSelect('app.district', 'district')
       .leftJoinAndSelect('app.crime', 'crime')
       .leftJoinAndSelect('app.crime_method', 'crime_method')
@@ -473,6 +474,10 @@ export class ApplicationsStatisticsService {
       }
     }
 
+    if (crimeMethodId) {
+      prevQb.andWhere('app.crime_method_id = :crimeMethodId', { crimeMethodId });
+    }
+
     const prevRaw = await prevQb.getRawOne<{ count?: string | number }>();
     const prevCount = Number(prevRaw?.count ?? 0);
 
@@ -517,6 +522,11 @@ export class ApplicationsStatisticsService {
         prevLossQb.andWhere('1 = 0');
         prevDamageQb.andWhere('1 = 0');
       }
+    }
+
+    if (crimeMethodId) {
+      prevLossQb.andWhere('app.crime_method_id = :crimeMethodId', { crimeMethodId });
+      prevDamageQb.andWhere('app.crime_method_id = :crimeMethodId', { crimeMethodId });
     }
 
     const [prevLossRaw, prevDamageRaw] = await Promise.all([
@@ -592,6 +602,8 @@ export class ApplicationsStatisticsService {
     let awarenessInformedCount = 0;
     let awarenessNotInformedCount = 0;
     let awarenessUnspecifiedCount = 0;
+    // Tumani ko'rsatilmagan arizalar: tuman bo'yicha yig'indi umumiy songa teng bo'lishi uchun
+    let unassignedCount = 0;
 
     for (const app of applications) {
       const bucket = classifyAppBucket(app);
@@ -669,6 +681,8 @@ export class ApplicationsStatisticsService {
           d.methodCounts[mKey] = (d.methodCounts[mKey] || 0) + 1;
         }
         districtMap.set(app.district.id, d);
+      } else {
+        unassignedCount++;
       }
 
       if (app.citizen?.neighborhood) {
@@ -677,7 +691,7 @@ export class ApplicationsStatisticsService {
           id: app.citizen.neighborhood.id,
           name: app.citizen.neighborhood.name,
           district_id: app.citizen.neighborhood.district_id,
-          district_name: app.district?.name || null,
+          district_name: app.citizen.neighborhood.district?.name || app.district?.name || null,
           latitude: app.citizen.neighborhood.latitude ?? null,
           longitude: app.citizen.neighborhood.longitude ?? null,
           count: 0,
@@ -1209,6 +1223,7 @@ export class ApplicationsStatisticsService {
       timeline,
       byStatus,
       byDistrict,
+      unassignedCount,
       byNeighborhood,
       byCrime,
       byCrimeAndMethod,
@@ -2078,7 +2093,17 @@ export class ApplicationsStatisticsService {
       .andWhere('COALESCE(app.date, app.created_at) BETWEEN :start AND :end', { start, end })
       .orderBy('app.date', 'DESC', 'NULLS LAST')
       .addOrderBy('app.created_at', 'DESC')
-      .take(250);
+      .addOrderBy('app.id', 'ASC');
+
+    const categoryFilter =
+      params.crimeCategory === 'fraud' ||
+      params.crimeCategory === 'theft' ||
+      params.crimeCategory === 'other'
+        ? params.crimeCategory
+        : null;
+    // Kategoriya filtri JS da qo'llanadi, shuning uchun LIMIT faqat filtrsiz holatda SQL da;
+    // aks holda 250 ta faqat filtrdan keyin kesiladi.
+    if (!categoryFilter) qb.take(250);
 
     if (assignedDistrictIds !== null) {
       qb.andWhere('app.district_id IN (:...userDistricts)', {
@@ -2093,17 +2118,13 @@ export class ApplicationsStatisticsService {
     }
 
     const rawApps = await qb.getMany();
-    const categoryFilter =
-      params.crimeCategory === 'fraud' ||
-      params.crimeCategory === 'theft' ||
-      params.crimeCategory === 'other'
-        ? params.crimeCategory
-        : null;
 
     const filteredApps = categoryFilter
-      ? rawApps.filter(
-          (app) => classifyCrimeCategory(app.crime?.article, app.crime?.title) === categoryFilter,
-        )
+      ? rawApps
+          .filter(
+            (app) => classifyCrimeCategory(app.crime?.article, app.crime?.title) === categoryFilter,
+          )
+          .slice(0, 250)
       : rawApps;
 
     if (filteredApps.length === 0) return [];

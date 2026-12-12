@@ -1587,10 +1587,18 @@ export class DetectedCrimesService {
       }
     >();
 
+    // Mahalla tumani nomi: mahallaning o'z tumanidan (jinoyat tumani bilan farq qilishi mumkin)
+    const districtNameById = new Map<string, string>();
+    for (const d of allDistrictsRaw) {
+      if (d.name) districtNameById.set(d.id, d.name);
+    }
+
     let totalDamage = 0;
+    let unassignedCount = 0;
     for (const dc of items) {
       const dmg = Number(dc.estimated_damage) || 0;
       totalDamage += dmg;
+      if (!dc.district_id || !districtMap.has(dc.district_id)) unassignedCount++;
       const crimeCategory = classifyCrimeCategory(dc.crime?.article, dc.crime?.title);
 
       if (dc.district_id && districtMap.has(dc.district_id)) {
@@ -1612,7 +1620,10 @@ export class DetectedCrimesService {
           id: n.id,
           name: n.name,
           district_id: n.district_id || dc.district_id || '',
-          district_name: dc.district?.name || null,
+          district_name:
+            (n.district_id ? districtNameById.get(n.district_id) : null) ||
+            dc.district?.name ||
+            null,
           latitude: n.latitude ?? null,
           longitude: n.longitude ?? null,
           count: 0,
@@ -1636,7 +1647,11 @@ export class DetectedCrimesService {
             id: n.id,
             name: n.name,
             district_id: n.district_id || s.citizen?.district_id || dc.district_id || '',
-            district_name: s.citizen?.district?.name || dc.district?.name || null,
+            district_name:
+              (n.district_id ? districtNameById.get(n.district_id) : null) ||
+              s.citizen?.district?.name ||
+              dc.district?.name ||
+              null,
             latitude: n.latitude ?? null,
             longitude: n.longitude ?? null,
             count: 0,
@@ -1671,6 +1686,7 @@ export class DetectedCrimesService {
     return {
       total,
       totalDamage,
+      unassignedCount,
       byDistrict,
       byNeighborhood,
     };
@@ -1722,7 +1738,16 @@ export class DetectedCrimesService {
         { neighborhoodId },
       )
       .orderBy('dc.detected_at', 'DESC')
-      .take(250);
+      .addOrderBy('dc.id', 'ASC');
+
+    const categoryFilter =
+      params.crimeCategory === 'fraud' ||
+      params.crimeCategory === 'theft' ||
+      params.crimeCategory === 'other'
+        ? params.crimeCategory
+        : null;
+    // Kategoriya filtri JS da qo'llanadi: LIMIT faqat filtrsiz holatda SQL da, aks holda filtrdan keyin kesiladi
+    if (!categoryFilter) qb.take(250);
 
     if (isDistrictScopedRole(currentUser?.role)) {
       const user = await this.getUserWithDistricts(currentUser);
@@ -1748,17 +1773,13 @@ export class DetectedCrimesService {
     if (toDate) qb.andWhere('dc.detected_at <= :toDate', { toDate });
 
     const items = await qb.getMany();
-    const categoryFilter =
-      params.crimeCategory === 'fraud' ||
-      params.crimeCategory === 'theft' ||
-      params.crimeCategory === 'other'
-        ? params.crimeCategory
-        : null;
 
     const filtered = categoryFilter
-      ? items.filter(
-          (dc) => classifyCrimeCategory(dc.crime?.article, dc.crime?.title) === categoryFilter,
-        )
+      ? items
+          .filter(
+            (dc) => classifyCrimeCategory(dc.crime?.article, dc.crime?.title) === categoryFilter,
+          )
+          .slice(0, 250)
       : items;
 
     return filtered.map((dc) => {
@@ -1944,9 +1965,7 @@ export class DetectedCrimesService {
         Array.isArray(item.previous_decision_numbers) && item.previous_decision_numbers.length > 0
           ? item.previous_decision_numbers.map((p) => p.number).join(', ')
           : '—';
-      const committedDateStr = item.committed_at
-        ? toTashkentYmd(new Date(item.committed_at))
-        : '';
+      const committedDateStr = item.committed_at ? toTashkentYmd(new Date(item.committed_at)) : '';
       const committedStr =
         [committedDateStr, item.committed_time_note].filter(Boolean).join(' ') || '—';
       const invStr = item.investigator
@@ -1967,9 +1986,7 @@ export class DetectedCrimesService {
           ji_number: item.decision_number || '—',
           prev_ji: prevJiStr,
           committed_at: committedStr,
-          detected_at: item.detected_at
-            ? toTashkentYmd(new Date(item.detected_at))
-            : '—',
+          detected_at: item.detected_at ? toTashkentYmd(new Date(item.detected_at)) : '—',
           title: item.title,
           qualification: qualMap[item.qualification_type] || item.qualification_type,
           article: formatCrimeQualificationLabel(item) || '—',

@@ -2350,6 +2350,7 @@ export class ApplicationsService {
     );
     return {
       byDistrict: stats.byDistrict,
+      unassignedCount: stats.unassignedCount,
       byNeighborhood: stats.byNeighborhood,
       scopedDistrictNames: stats.scopedDistrictNames,
     };

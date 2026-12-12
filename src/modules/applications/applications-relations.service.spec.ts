@@ -444,6 +444,28 @@ describe('ApplicationsRelationsService (Fraudster-Centric Relations)', () => {
     expect(result.linked_applications.some((a) => a.id === 'app-text-2')).toBe(false);
   });
 
+  it('getRelations candidate SQL uses the same is_linkable rule as the list badge and orders deterministically before LIMIT', async () => {
+    const { service, managerQueryMock } = createRelationsServiceHarness({ candidateApps: [] });
+    await service.getRelations(buildBaseApp({ id: 'app-1' }));
+
+    const candidateSql = String(
+      managerQueryMock.mock.calls
+        .map((c) => String(c[0]))
+        .find((s) => s.includes('SELECT DISTINCT a2.id AS app_id')),
+    );
+    expect(candidateSql).toContain('COALESCE(sfc.is_linkable, true) = true');
+    const orderIdx = candidateSql.indexOf('ORDER BY sort_date DESC');
+    const limitIdx = candidateSql.indexOf('LIMIT 200');
+    expect(orderIdx).toBeGreaterThan(-1);
+    expect(limitIdx).toBeGreaterThan(orderIdx);
+
+    const { service: svc2, managerQueryMock: q2 } = createRelationsServiceHarness({
+      candidateApps: [],
+    });
+    await svc2.attachRelationsSummaries([buildBaseApp({ id: 'app-1' })]);
+    expect(String(q2.mock.calls[0][0])).toContain('COALESCE(sfc.is_linkable, true) = true');
+  });
+
   it('enforces fraudster/cross-role SQL filtering and maps detected_crimes_count in attachRelationsSummaries', async () => {
     const queryMock = jest
       .fn()

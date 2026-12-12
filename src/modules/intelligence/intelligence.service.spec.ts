@@ -562,6 +562,63 @@ describe('IntelligenceService', () => {
     });
   });
 
+  describe('getCardDossier soft-delete & access', () => {
+    it('excludes transfers that belong to soft-deleted applications', async () => {
+      const card = {
+        id: 'card-x',
+        card_number: '9860111122223333',
+        citizen_id: null,
+        citizen: null,
+        bank: { name: 'Uzum Bank' },
+      };
+      cardRepo.findOne.mockResolvedValueOnce(card);
+      linkRepo.find.mockResolvedValue([]);
+      const mkTr = (id: string, application: unknown, application_id: string | null) => ({
+        id,
+        transaction_id: id,
+        amount: 1000000,
+        currency: 'UZS',
+        transfer_date: '2026-11-29',
+        sender_card_id: 'card-x',
+        sender_card: card,
+        receiver_card_id: null,
+        receiver_card: null,
+        application,
+        application_id,
+        custom_fields: [],
+      });
+      (transferRepo as unknown as { find: jest.Mock }).find = jest
+        .fn()
+        .mockResolvedValueOnce([
+          mkTr('tr-live', null, null),
+          mkTr('tr-deleted', { id: 'app-del', is_deleted: true }, 'app-del'),
+        ]);
+      (appRepo as unknown as { find: jest.Mock }).find = jest.fn().mockResolvedValue([]);
+
+      const dossier = await service.getCardDossier('card-x', ADMIN_USER);
+
+      expect(dossier.transfers.map((t) => t.id)).toEqual(['tr-live']);
+    });
+
+    it('still enforces district access for DISTRICT_OFFICER on card dossier', async () => {
+      userRepo.findOne.mockResolvedValue({ assigned_districts: [] });
+      cardRepo.findOne.mockResolvedValueOnce({
+        id: 'card-y',
+        card_number: '9860111122223333',
+        citizen_id: null,
+        citizen: null,
+        bank: null,
+      });
+      linkRepo.find.mockResolvedValue([]);
+      (transferRepo as unknown as { find: jest.Mock }).find = jest.fn().mockResolvedValue([]);
+      (appRepo as unknown as { find: jest.Mock }).find = jest.fn().mockResolvedValue([]);
+
+      await expect(service.getCardDossier('card-y', OFFICER_USER)).rejects.toThrow(
+        ForbiddenException,
+      );
+    });
+  });
+
   describe('createTransitTransfer', () => {
     it('rejects negative amount, self-transfer (same sender/receiver card), and missing endpoints', async () => {
       await expect(

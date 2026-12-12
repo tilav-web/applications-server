@@ -535,6 +535,70 @@ describe('DetectedCrimesService', () => {
       expect(res.byNeighborhood[0].count).toBe(1);
     });
 
+    it('getMapStats returns unassignedCount and takes mahalla district_name from the mahalla own district', async () => {
+      const qb = createMockQb({
+        getMany: jest.fn().mockResolvedValue([
+          {
+            id: 'dc-1',
+            district_id: 'd1',
+            district: { id: 'd1', name: 'Qarshi sh.' },
+            estimated_damage: 100,
+            neighborhood: { id: 'nb-9', name: 'Yangi MFY', district_id: 'd2' },
+            suspects: [{ citizen: { neighborhood: { id: 'nb-x', name: 'X', district_id: 'd1' } } }],
+          },
+          { id: 'dc-2', district_id: null, estimated_damage: 50, suspects: [] },
+          { id: 'dc-3', district_id: null, estimated_damage: 0, suspects: [] },
+        ]),
+      });
+      repo.createQueryBuilder.mockReturnValue(qb);
+      districtRepo.find.mockResolvedValue([
+        { id: 'd1', name: 'Qarshi sh.', region: { code: 'QASHQADARYO' } },
+        { id: 'd2', name: 'Koson t.', region: { code: 'QASHQADARYO' } },
+      ]);
+
+      const res = await service.getMapStats({ period: 'all' }, ADMIN_USER);
+
+      expect(res.total).toBe(3);
+      expect(res.unassignedCount).toBe(2);
+      expect(res.byDistrict.reduce((s, d) => s + d.count, 0) + res.unassignedCount).toBe(res.total);
+      // dc o'z mahallasiga ega bo'lsa gumonlanuvchi mahallasi qo'shilmaydi (ko'paytirilmaydi)
+      expect(res.byNeighborhood).toHaveLength(1);
+      expect(res.byNeighborhood[0]).toMatchObject({
+        id: 'nb-9',
+        count: 1,
+        district_name: 'Koson t.',
+      });
+    });
+
+    it('getNeighborhoodCrimes applies take(250) only after the category filter (no SQL limit when filtering)', async () => {
+      const mk = (id: string, article: string) => ({
+        id,
+        estimated_damage: 1,
+        crime: { article, title: null },
+        suspects: [],
+      });
+      const rows = [
+        ...Array.from({ length: 300 }, (_, i) => mk(`o${i}`, '100-modda')),
+        ...Array.from({ length: 300 }, (_, i) => mk(`f${i}`, '168-modda')),
+      ];
+      const qb = createMockQb({ getMany: jest.fn().mockResolvedValue(rows) });
+      repo.createQueryBuilder.mockReturnValue(qb);
+
+      const filtered = await service.getNeighborhoodCrimes(
+        'nb-1',
+        { crimeCategory: 'fraud', period: 'all' },
+        ADMIN_USER,
+      );
+      expect(qb.take).not.toHaveBeenCalled();
+      expect(filtered).toHaveLength(250);
+      expect(filtered.every((r) => String(r.id).startsWith('f'))).toBe(true);
+
+      const qb2 = createMockQb({ getMany: jest.fn().mockResolvedValue([]) });
+      repo.createQueryBuilder.mockReturnValue(qb2);
+      await service.getNeighborhoodCrimes('nb-1', { period: 'all' }, ADMIN_USER);
+      expect(qb2.take).toHaveBeenCalledWith(250);
+    });
+
     it('exportExcel builds 3 sheets, sanitizes formula injection, escapes search wildcards, and adds SUM formulas', async () => {
       const qb = createMockQb({
         getMany: jest.fn().mockResolvedValue([

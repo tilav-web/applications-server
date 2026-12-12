@@ -787,7 +787,7 @@ export class ApplicationsRelationsService {
 
     // Nomzod bog'liq arizalar: faqat firibgar / dropper / rol-to'qnashuvi bo'yicha!
     const candidateRows: Array<{ app_id: string }> = await this.applicationRepo.manager.query(
-      `SELECT DISTINCT a2.id AS app_id
+      `SELECT DISTINCT a2.id AS app_id, COALESCE(a2.date, a2.created_at) AS sort_date
        FROM applications a2
        LEFT JOIN citizens c2 ON c2.id = a2.citizen_id
        LEFT JOIN transfers t2 ON t2.id = a2.transfer_id OR t2.application_id = a2.id
@@ -807,8 +807,15 @@ export class ApplicationsRelationsService {
                 OR (l1.identifier_id IS NOT NULL AND l1.identifier_id = l2.identifier_id)
               )
              LEFT JOIN digital_identifiers di ON di.id = l1.identifier_id
+             LEFT JOIN suspect_field_configs sfc ON sfc.key = di.type
              WHERE l1.application_id = $1::uuid
-               AND (di.id IS NULL OR di.type NOT IN ('telegram_bio', 'other_info'))
+               AND (
+                 di.id IS NULL
+                 OR (
+                   di.type NOT IN ('telegram_bio', 'other_info')
+                   AND COALESCE(sfc.is_linkable, true) = true
+                 )
+               )
            )
            OR (cardinality($2::uuid[]) > 0 AND (
              a2.card_id = ANY($2::uuid[])
@@ -827,6 +834,7 @@ export class ApplicationsRelationsService {
            ))
            OR (cardinality($8::text[]) > 0 AND a2.suspect_tree IS NOT NULL AND LOWER(a2.suspect_tree::text) LIKE ANY($8::text[]))
          )
+       ORDER BY sort_date DESC NULLS LAST, app_id ASC
        LIMIT 200`,
       [
         id,

@@ -321,6 +321,7 @@ describe('CriminalCasesStatisticsService', () => {
     } as never);
 
     expect(mapStats.total).toBe(2);
+    expect(mapStats.unassignedCount).toBe(0);
     expect(mapStats.totalDamage).toBe(7_500_000);
     expect(mapStats.byDistrict.find((d) => d.id === 'd-qarshi')).toMatchObject({
       count: 1,
@@ -347,6 +348,59 @@ describe('CriminalCasesStatisticsService', () => {
         crimeLoss: { fraud: 0, theft: 0, other: 5_000_000 },
       },
     ]);
+  });
+
+  it('map stats: counts cases with neither district_id nor cyber_district_id as unassigned so totals add up', async () => {
+    const mk = (id: string, d: string | null, cd: string | null) => ({
+      id,
+      district_id: d,
+      district_name: null,
+      cyber_district_id: cd,
+      cyber_district_name: null,
+      neighborhood_id: null,
+      neighborhood_name: null,
+      neighborhood_district_id: null,
+      neighborhood_latitude: null,
+      neighborhood_longitude: null,
+      damage_amount: '0',
+      damage_currency: 'UZS',
+    });
+    const ccQb = {
+      leftJoin: jest.fn().mockReturnThis(),
+      select: jest.fn().mockReturnThis(),
+      addSelect: jest.fn().mockReturnThis(),
+      where: jest.fn().mockReturnThis(),
+      andWhere: jest.fn().mockReturnThis(),
+      getRawMany: jest
+        .fn()
+        .mockResolvedValue([mk('a', 'd-1', null), mk('b', null, null), mk('c', null, null)]),
+    };
+    const service = new CriminalCasesStatisticsService(
+      { createQueryBuilder: jest.fn(() => ccQb) } as never,
+      {
+        find: jest
+          .fn()
+          .mockResolvedValue([
+            {
+              id: 'd-1',
+              name: 'Qarshi sh.',
+              region_id: 'r',
+              latitude: 1,
+              longitude: 1,
+              population: 1,
+              region: { code: 'QASHQADARYO' },
+            },
+          ]),
+      } as never,
+      { findOne: jest.fn().mockResolvedValue(null) } as never,
+    );
+    const res = await service.getMapStats({ period: 'month' }, {
+      sub: 'a',
+      role: Role.ADMIN,
+    } as never);
+    expect(res.total).toBe(3);
+    expect(res.unassignedCount).toBe(2);
+    expect(res.byDistrict.reduce((s, d) => s + d.count, 0) + res.unassignedCount).toBe(res.total);
   });
 
   it('caches the district report under both criminal_cases and applications domains (has_apps depends on applications)', async () => {

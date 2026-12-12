@@ -89,6 +89,8 @@ export interface CriminalCasesDistrictReportFilters {
 export interface CriminalCaseMapStatsResponse {
   total: number;
   totalDamage: number;
+  /** Tuman ham, kiber-tuman ham ko'rsatilmagan ishlar soni (tuman yig'indisi + shu = total). */
+  unassignedCount: number;
   byDistrict: Array<{
     id: string;
     name: string;
@@ -1053,6 +1055,7 @@ export class CriminalCasesStatisticsService {
     >();
 
     let totalDamage = 0;
+    let unassignedCount = 0;
     for (const c of cases) {
       const loss = getUzsLoss(c.damage_amount, c.damage_currency);
       totalDamage += loss;
@@ -1061,6 +1064,8 @@ export class CriminalCasesStatisticsService {
       const resolvedDistrictId =
         (c.district_id && districtMap.has(c.district_id) ? c.district_id : null) ||
         (c.cyber_district_id && districtMap.has(c.cyber_district_id) ? c.cyber_district_id : null);
+      // Hudud ko'rsatilmagan yoki qamrovdan tashqari tuman: tumanlar yig'indisi + shu = jami
+      if (!resolvedDistrictId) unassignedCount++;
 
       if (resolvedDistrictId) {
         const entry = districtMap.get(resolvedDistrictId)!;
@@ -1085,6 +1090,9 @@ export class CriminalCasesStatisticsService {
             c.cyber_district_id ||
             '',
           district_name:
+            (c.neighborhood_district_id
+              ? districtMap.get(c.neighborhood_district_id)?.name
+              : null) ||
             (resolvedDistrictId ? districtMap.get(resolvedDistrictId)?.name : null) ||
             c.district_name ||
             c.cyber_district_name ||
@@ -1128,6 +1136,7 @@ export class CriminalCasesStatisticsService {
     return {
       total,
       totalDamage,
+      unassignedCount,
       byDistrict,
       byNeighborhood,
     };

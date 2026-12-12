@@ -532,7 +532,7 @@ export class IntelligenceDossierService extends IntelligenceBaseService {
       }
     }
 
-    const rawTransfers = await this.transferRepo.find({
+    const allCardTransfers = await this.transferRepo.find({
       where: [{ sender_card_id: card.id }, { receiver_card_id: card.id }, { card_id: card.id }],
       relations: {
         payment_provider: true,
@@ -543,6 +543,8 @@ export class IntelligenceDossierService extends IntelligenceBaseService {
       },
       order: { created_at: 'DESC' },
     });
+    // O'chirilgan (soft-delete) arizalarga tegishli o'tkazmalar dosye, statistika va grafga kirmaydi
+    const rawTransfers = allCardTransfers.filter((tr) => !tr.application?.is_deleted);
 
     for (const tr of rawTransfers) {
       if (tr.application_id && !appRoleMap.has(tr.application_id)) {
