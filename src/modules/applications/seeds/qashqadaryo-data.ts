@@ -3904,4 +3904,12 @@ export const DEFAULT_QASHQADARYO_NEIGHBORHOODS: SeedNeighborhoodItem[] = [
     name: 'Qushhovuz MFY',
     tracking_id: 'YQgtpteH62cmZKq_Gm4elA',
   },
+  {
+    district: 'Qarshi t.',
+    name: 'Yangi Batosh MFY',
+  },
+  {
+    district: 'Chiroqchi t.',
+    name: 'Yangiobod MFY',
+  },
 ];
