@@ -316,9 +316,12 @@ export class RegionalSummariesService {
     const rows = await this.summaryRepo
       .createQueryBuilder('s')
       .innerJoin('s.created_by', 'u')
-      .select('DISTINCT u.id', 'id')
+      // `.distinct(true)`, not 'DISTINCT u.id': TypeORM reorders selections, which put DISTINCT
+      // mid-list and produced invalid SQL in production.
+      .select('u.id', 'id')
       .addSelect('u.first_name', 'first_name')
       .addSelect('u.last_name', 'last_name')
+      .distinct(true)
       .getRawMany<{ id: string; first_name: string | null; last_name: string | null }>();
     return rows
       .map((r) => ({ id: r.id, name: userDisplayName(r) || 'Noma’lum xodim' }))
