@@ -86,6 +86,21 @@ describe('ExtensionsService', () => {
     return { service, extensionRepo, userExtensionRepo, userRepo };
   };
 
+  it('moves an existing agent extension version forward on seed, never backward', async () => {
+    const { service, extensionRepo } = createService();
+    const older = makeExtension({ version: '0.4.0' });
+    extensionRepo.findOne.mockResolvedValueOnce(older);
+    await service.ensureDefaultExtensions();
+    expect(extensionRepo.save).toHaveBeenCalledWith(expect.objectContaining({ version: '0.4.1' }));
+
+    extensionRepo.save.mockClear();
+    const newer = makeExtension({ version: '9.0.0' });
+    extensionRepo.findOne.mockResolvedValueOnce(newer);
+    await service.ensureDefaultExtensions();
+    expect(extensionRepo.save).not.toHaveBeenCalled();
+    expect(newer.version).toBe('9.0.0');
+  });
+
   it('returns only extensions allowed for the user role and merges user config', async () => {
     const { service, extensionRepo, userExtensionRepo, userRepo } = createService();
     const voiceExt = makeExtension();

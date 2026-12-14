@@ -161,11 +161,11 @@ const DEFAULT_VOICE_MODELS: ReadonlyArray<PublicExtensionModelAsset> = [
     id: 'e_cyber_qwen3_4b',
     name: "E-Cyber Qwen3-4B Maxsus AI (O'zbek/Rus · RTX/CPU)",
     kind: 'llm',
-    filename: 'e-cyber-qwen3-4b-q4_k_m.gguf',
+    filename: 'e-cyber-qwen3-4b-v2-q4_k_m.gguf',
     langs: ['uz', 'ru', 'en'],
     size_bytes: 2_497_280_768,
-    download_url: '/downloads/models/e-cyber-qwen3-4b-q4_k_m.gguf',
-    sha256: 'b2ca27645b851540e023e31e76269965a0df628f05acb37b6bfd5eac2d861f86',
+    download_url: '/downloads/models/e-cyber-qwen3-4b-v2-q4_k_m.gguf',
+    sha256: 'aa6936c9b313ecf4fd0d9fbdca507b93f188b81a516a89ff83462977d1139bd9',
     required: false,
   },
   {
@@ -225,6 +225,28 @@ const DEFAULT_VOICE_MODELS: ReadonlyArray<PublicExtensionModelAsset> = [
   },
 ];
 
+function semverParts(raw: string | null | undefined): [number, number, number] {
+  const parts = String(raw ?? '')
+    .trim()
+    .replace(/^v/i, '')
+    .split('.')
+    .map((p) => Number.parseInt(p, 10));
+  return [0, 1, 2].map((i) => (Number.isFinite(parts[i]) ? parts[i] : 0)) as [
+    number,
+    number,
+    number,
+  ];
+}
+
+function isOlderSemver(current: string | null | undefined, next: string): boolean {
+  const a = semverParts(current);
+  const b = semverParts(next);
+  for (let i = 0; i < 3; i += 1) {
+    if (a[i] !== b[i]) return a[i] < b[i];
+  }
+  return false;
+}
+
 const DEFAULT_EXTENSIONS: Array<Partial<Extension> & { code: string; name: string }> = [
   {
     code: 'local_voice_bridge',
@@ -232,7 +254,7 @@ const DEFAULT_EXTENSIONS: Array<Partial<Extension> & { code: string; name: strin
     description:
       'Windows kompyuterda lokal ishlaydigan ixcham yordamchi agent — ovozdan-matnga va kelajakdagi lokal modullar uchun.',
     kind: 'local_bridge',
-    version: '0.4.0',
+    version: '0.4.1',
     download_url: '/downloads/applications-agent.exe',
     is_globally_enabled: true,
     allowed_roles: Object.values(Role),
@@ -280,14 +302,23 @@ export class ExtensionsService implements OnModuleInit {
       if (!existing) {
         const entity = this.extensionRepo.create(item);
         await this.extensionRepo.save(entity);
-      } else if (
-        (!Array.isArray(existing.config_schema) || existing.config_schema.length === 0) &&
-        Array.isArray(item.config_schema) &&
-        item.config_schema.length > 0
-      ) {
-        existing.kind = item.kind ?? existing.kind ?? 'local_bridge';
-        existing.config_schema = item.config_schema;
-        await this.extensionRepo.save(existing);
+      } else {
+        let changed = false;
+        if (
+          (!Array.isArray(existing.config_schema) || existing.config_schema.length === 0) &&
+          Array.isArray(item.config_schema) &&
+          item.config_schema.length > 0
+        ) {
+          existing.kind = item.kind ?? existing.kind ?? 'local_bridge';
+          existing.config_schema = item.config_schema;
+          changed = true;
+        }
+        // A new agent release ships with the server: only ever move the version forward.
+        if (item.version && isOlderSemver(existing.version, item.version)) {
+          existing.version = item.version;
+          changed = true;
+        }
+        if (changed) await this.extensionRepo.save(existing);
       }
     }
   }
