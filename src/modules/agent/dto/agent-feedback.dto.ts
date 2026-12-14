@@ -1,5 +1,17 @@
 import { Type } from 'class-transformer';
-import { IsIn, IsInt, IsNumber, IsOptional, IsString, Max, MaxLength, Min } from 'class-validator';
+import {
+  ArrayMaxSize,
+  IsArray,
+  IsIn,
+  IsInt,
+  IsNumber,
+  IsObject,
+  IsOptional,
+  IsString,
+  Max,
+  MaxLength,
+  Min,
+} from 'class-validator';
 
 import type {
   AgentFeedbackRating,
@@ -45,6 +57,35 @@ export class CreateAgentFeedbackDto {
   @IsString()
   @MaxLength(400)
   user_note?: string;
+
+  /** Page route the command was issued from, e.g. `/applications/create`. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  current_route?: string;
+
+  /** Tool ids offered to the router model (max 32). */
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(32)
+  @IsString({ each: true })
+  @MaxLength(80, { each: true })
+  candidate_tool_ids?: string[];
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(16)
+  lang?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(32)
+  prompt_version?: string;
+
+  /** Parameters chosen by the model (district_name, topic, period, ...). */
+  @IsOptional()
+  @IsObject()
+  routed_params?: Record<string, unknown>;
 }
 
 export class AgentFeedbackQueueQueryDto {
@@ -68,4 +109,10 @@ export class ReviewAgentFeedbackDto {
   @IsString()
   @MaxLength(80)
   corrected_tool_id?: string;
+}
+
+export class ExportAgentFeedbackQueryDto {
+  @IsOptional()
+  @IsIn(['train', 'gold-test'])
+  split?: 'train' | 'gold-test' = 'train';
 }

@@ -24,6 +24,7 @@ import { AgentFeedbackService } from './agent-feedback.service';
 import {
   AgentFeedbackQueueQueryDto,
   CreateAgentFeedbackDto,
+  ExportAgentFeedbackQueryDto,
   ReviewAgentFeedbackDto,
 } from './dto/agent-feedback.dto';
 
@@ -74,10 +75,12 @@ export class AgentFeedbackController {
   @Get('export')
   @Roles(Role.SUPER_ADMIN)
   @Header('Content-Type', 'application/x-ndjson; charset=utf-8')
-  async exportTrainingJsonl(@Res() res: Response) {
-    const exported = await this.feedbackService.exportTrainingJsonl();
+  async exportTrainingJsonl(@Query() query: ExportAgentFeedbackQueryDto, @Res() res: Response) {
+    const exported = await this.feedbackService.exportTrainingJsonl(query.split ?? 'train');
     res.setHeader('Content-Disposition', `attachment; filename="${exported.filename}"`);
     res.setHeader('X-Training-Row-Count', String(exported.count));
+    res.setHeader('X-Training-Skipped-Count', String(exported.skipped));
+    res.setHeader('X-Training-Split', exported.split);
     res.send(exported.content);
   }
 }

@@ -64,4 +64,22 @@ export class AgentFeedbackLog {
 
   @Column({ type: 'timestamptz', nullable: true })
   reviewed_at!: Date | null;
+
+  /** Page route the command was issued from (UUIDs allowed — not PII). */
+  @Column({ type: 'varchar', length: 200, nullable: true })
+  current_route!: string | null;
+
+  /** Tool ids the router model was offered (rebuilds the real model input). */
+  @Column({ type: 'jsonb', nullable: true })
+  candidate_tool_ids!: string[] | null;
+
+  @Column({ type: 'varchar', length: 16, nullable: true })
+  lang!: string | null;
+
+  @Column({ type: 'varchar', length: 32, nullable: true })
+  prompt_version!: string | null;
+
+  /** Parameters the model chose (district_name, topic, period, ...), PII-masked strings. */
+  @Column({ type: 'jsonb', nullable: true })
+  routed_params!: Record<string, string | number | boolean | null> | null;
 }

@@ -1,4 +1,3 @@
-import { toTashkentYmd } from '../../common/utils/tashkent-date.util';
 import * as crypto from 'node:crypto';
 
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
@@ -6,7 +5,9 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { LessThan, Repository } from 'typeorm';
 
 import type { JwtAccessPayload } from '../../common/types/jwt-payload.interface';
+import { toTashkentYmd } from '../../common/utils/tashkent-date.util';
 import { AGENT_TOOLS_CATALOG } from './agent-tools.catalog';
+import { TOOL_ROUTER_CATALOG, type ToolRouterCatalogEntry } from './data/tool-router-catalog';
 import { type KnowledgeBaseChunk, UZ_LEGAL_KB_ITEMS } from './data/uz-legal-kb';
 import type {
   AgentFeedbackQueueQueryDto,
@@ -17,8 +18,33 @@ import {
   AgentFeedbackLog,
   type AgentFeedbackReviewStatus,
 } from './entities/agent-feedback-log.entity';
+import { TOOL_ROUTER_SYSTEM_PROMPT } from './prompts/tool-router.prompt';
 
 const RETENTION_DAYS = 180;
+
+/** Share of queries (by hash of the normalized masked query) routed to the gold-test split. */
+const GOLD_TEST_PERCENT = 20;
+
+/** Parameters the router model fills in (null when unused); order matches the runtime JSON schema. */
+const ROUTER_PARAM_KEYS = [
+  'district_name',
+  'topic',
+  'period',
+  'card_number',
+  'record_number',
+  'resource',
+  'latest',
+  'edit',
+  'page',
+  'search_text',
+] as const;
+type RouterParamValue = string | number | boolean | null;
+
+export type FeedbackExportSplit = 'train' | 'gold-test';
+
+const TOOL_CATALOG_BY_ID: ReadonlyMap<string, ToolRouterCatalogEntry> = new Map(
+  TOOL_ROUTER_CATALOG.map((t) => [t.id, t]),
+);
 
 export interface KnowledgePackPrototype {
   tool_id: string;
@@ -68,6 +94,45 @@ export function maskPiiForTraining(raw: string): string {
   return s.replace(/\s+/g, ' ').trim().slice(0, 300);
 }
 
+/** Keeps only known router params with primitive values; free text is PII-masked. */
+function sanitizeRouterParams(raw: unknown): Record<string, RouterParamValue> | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const src = raw as Record<string, unknown>;
+  const out: Record<string, RouterParamValue> = {};
+  for (const key of ROUTER_PARAM_KEYS) {
+    const v = src[key];
+    if (typeof v === 'string') {
+      const masked = maskPiiForTraining(v);
+      if (masked) out[key] = masked;
+    } else if (typeof v === 'boolean') {
+      out[key] = v;
+    } else if (typeof v === 'number' && Number.isFinite(v)) {
+      out[key] = v;
+    }
+  }
+  return Object.keys(out).length > 0 ? out : null;
+}
+
+function sanitizeToolIds(raw: unknown): string[] | null {
+  if (!Array.isArray(raw)) return null;
+  const ids = Array.from(
+    new Set(
+      raw
+        .filter((x): x is string => typeof x === 'string')
+        .map((x) => x.trim().slice(0, 80))
+        .filter(Boolean),
+    ),
+  ).slice(0, 32);
+  return ids.length > 0 ? ids : null;
+}
+
+/** Deterministic split: the same (normalized) query always lands in the same split. */
+export function resolveFeedbackSplit(maskedQuery: string): FeedbackExportSplit {
+  const norm = maskedQuery.toLowerCase().replace(/\s+/g, ' ').trim();
+  const digest = crypto.createHash('sha256').update(norm).digest();
+  return digest.readUInt32BE(0) % 100 < GOLD_TEST_PERCENT ? 'gold-test' : 'train';
+}
+
 function buildQueryHash(maskedQuery: string, targetToolId: string): string {
   const norm = maskedQuery.toLowerCase().replace(/\s+/g, ' ').trim();
   return crypto.createHash('sha256').update(`${norm}::${targetToolId}`).digest('hex');
@@ -112,6 +177,11 @@ export class AgentFeedbackService {
       masked_user_note: maskedNote,
       review_status: reviewStatus,
       user_role: user.role ?? 'STAFF',
+      current_route: dto.current_route?.trim() ? dto.current_route.trim().slice(0, 200) : null,
+      candidate_tool_ids: sanitizeToolIds(dto.candidate_tool_ids),
+      lang: dto.lang?.trim() ? dto.lang.trim().slice(0, 16) : null,
+      prompt_version: dto.prompt_version?.trim() ? dto.prompt_version.trim().slice(0, 32) : null,
+      routed_params: sanitizeRouterParams(dto.routed_params),
     });
 
     const saved = await this.feedbackRepo.save(entity);
@@ -256,10 +326,18 @@ export class AgentFeedbackService {
   }
 
   /**
-   * Exports deduplicated, PII-scrubbed ChatML `.jsonl` lines ready for offline Unsloth/QLoRA
-   * training (only `auto_gold` and Super Admin `approved` entries).
+   * Exports deduplicated, PII-scrubbed ChatML `.jsonl` lines in the exact format the router model
+   * is served with (system prompt + user JSON `{command,current_route,tools}` + assistant JSON).
+   * Only `auto_gold` and Super Admin `approved` rows that carry router context
+   * (`candidate_tool_ids` + `current_route`) are exported; legacy rows are counted as skipped.
    */
-  async exportTrainingJsonl(): Promise<{ filename: string; count: number; content: string }> {
+  async exportTrainingJsonl(split: FeedbackExportSplit = 'train'): Promise<{
+    filename: string;
+    count: number;
+    skipped: number;
+    split: FeedbackExportSplit;
+    content: string;
+  }> {
     const rows = await this.feedbackRepo
       .createQueryBuilder('f')
       .where('f.review_status IN (:...statuses)', { statuses: ['approved', 'auto_gold'] })
@@ -269,40 +347,89 @@ export class AgentFeedbackService {
 
     const seen = new Set<string>();
     const lines: string[] = [];
-    const systemPrompt =
-      'Sen IIV E-Cyber tizimini boshqaruvchi AI agentsan. Foydalanuvchi buyrug‘i asosida eng mos tool_id va parametrlarni JSON formatida qaytar.';
+    let skipped = 0;
+    const systemPrompt = `${TOOL_ROUTER_SYSTEM_PROMPT} /no_think`;
 
     for (const r of rows) {
-      const targetTool =
-        r.review_status === 'approved' && r.corrected_tool_id
-          ? r.corrected_tool_id
-          : r.routed_tool_id;
+      const isCorrected =
+        r.review_status === 'approved' &&
+        Boolean(r.corrected_tool_id) &&
+        r.corrected_tool_id !== r.routed_tool_id;
+      const targetTool = isCorrected ? (r.corrected_tool_id as string) : r.routed_tool_id;
       if (!targetTool || targetTool === 'none') continue;
 
-      const dedupKey = buildQueryHash(r.masked_query, targetTool);
+      const candidateIds = sanitizeToolIds(r.candidate_tool_ids);
+      const currentRoute = r.current_route?.trim();
+      if (!candidateIds || !currentRoute) {
+        skipped++;
+        continue;
+      }
+
+      const maskedQuery = maskPiiForTraining(r.masked_query);
+
+      // The correct answer must be among the offered tools. Insert it at a query-derived position
+      // (not always last) so the model cannot learn "the appended tool is the answer".
+      let toolIds = candidateIds;
+      if (!candidateIds.includes(targetTool)) {
+        const pos =
+          crypto.createHash('sha256').update(maskedQuery).digest().readUInt32BE(0) %
+          (candidateIds.length + 1);
+        toolIds = [...candidateIds.slice(0, pos), targetTool, ...candidateIds.slice(pos)];
+      }
+      const tools: Array<{ id: string; title: string; desc: string; route: string | null }> = [];
+      let unknownTool = false;
+      for (const id of toolIds) {
+        const entry = TOOL_CATALOG_BY_ID.get(id);
+        if (!entry) {
+          unknownTool = true;
+          break;
+        }
+        tools.push({ id: entry.id, title: entry.title, desc: entry.desc, route: entry.route });
+      }
+      if (unknownTool) {
+        skipped++;
+        continue;
+      }
+
+      if (resolveFeedbackSplit(maskedQuery) !== split) continue;
+
+      const dedupKey = buildQueryHash(maskedQuery, targetTool);
       if (seen.has(dedupKey)) continue;
       seen.add(dedupKey);
 
-      const line = JSON.stringify({
-        messages: [
-          { role: 'system', content: systemPrompt },
-          { role: 'user', content: r.masked_query },
-          {
-            role: 'assistant',
-            content: JSON.stringify({
-              tool_id: targetTool,
-              source: r.review_status,
-            }),
-          },
-        ],
-      });
-      lines.push(line);
+      const params = isCorrected ? null : sanitizeRouterParams(r.routed_params);
+      const answer: Record<string, unknown> = {
+        tool_id: targetTool,
+        reply: (TOOL_CATALOG_BY_ID.get(targetTool)?.title ?? targetTool).slice(0, 160),
+      };
+      for (const key of ROUTER_PARAM_KEYS) {
+        answer[key] = params?.[key] ?? null;
+      }
+
+      lines.push(
+        JSON.stringify({
+          messages: [
+            { role: 'system', content: systemPrompt },
+            {
+              role: 'user',
+              content: JSON.stringify({
+                command: maskedQuery,
+                current_route: currentRoute,
+                tools,
+              }),
+            },
+            { role: 'assistant', content: JSON.stringify(answer) },
+          ],
+        }),
+      );
     }
 
     const today = toTashkentYmd(new Date());
     return {
-      filename: `e-cyber-agent-training-${today}.jsonl`,
+      filename: `e-cyber-agent-${split}-${today}.jsonl`,
       count: lines.length,
+      skipped,
+      split,
       content: lines.join('\n'),
     };
   }
