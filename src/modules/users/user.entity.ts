@@ -60,4 +60,8 @@ export class User extends BaseEntity {
 
   @Column({ name: 'notification_prefs', type: 'jsonb', default: () => "'{}'" })
   notification_prefs: Record<string, boolean>;
+
+  /** Interfeys ko'rinishi: rejim, asosiy rang, sirt uslubi (UpdateUiPreferencesDto). */
+  @Column({ name: 'ui_prefs', type: 'jsonb', default: () => "'{}'" })
+  ui_prefs: Record<string, unknown>;
 }

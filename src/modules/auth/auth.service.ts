@@ -7,7 +7,6 @@ import {
   OnApplicationBootstrap,
   UnauthorizedException,
 } from '@nestjs/common';
-import { recordFieldChange } from '../audit/audit-change.helper';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -19,11 +18,13 @@ import { Repository } from 'typeorm';
 import { Role } from '../../common/enums/role.enum';
 import type { JwtAccessPayload, JwtRefreshPayload } from '../../common/types/jwt-payload.interface';
 import type { UserProfileResponse } from '../../common/types/user-profile.interface';
+import { recordFieldChange } from '../audit/audit-change.helper';
 import { RedisService } from '../redis/redis.service';
 import { User } from '../users/user.entity';
 import { Auth } from './auth.entity';
 import { LoginDto } from './dto/login.dto';
 import { UpdateProfileDto } from './dto/update-profile.dto';
+import type { UiPreferences, UpdateUiPreferencesDto } from './dto/update-ui-preferences.dto';
 
 // Noma'lum login holatida timing farqini kamaytirish uchun statik dummy bcrypt hash
 const DUMMY_BCRYPT_HASH = '$2b$10$CwTycUXWue0Thq9StjUM0uJ8d7E2e2b5H8J3L4M5N6P7Q8R9S0T1U';
@@ -774,6 +775,34 @@ export class AuthService implements OnApplicationBootstrap {
     await this.redisService.setJson(cacheKey, profileData, 3600);
 
     return profileData;
+  }
+
+  /** Hodimning interfeys ko'rinishi sozlamasi (profil keshidan alohida, yengil so'rov). */
+  async getUiPreferences(authId: string): Promise<UiPreferences> {
+    const user = await this.userRepository.findOne({
+      where: { auth_id: authId },
+      select: { id: true, ui_prefs: true },
+    });
+    return user?.ui_prefs ?? {};
+  }
+
+  async updateUiPreferences(authId: string, dto: UpdateUiPreferencesDto): Promise<UiPreferences> {
+    const user = await this.userRepository.findOne({
+      where: { auth_id: authId },
+      select: { id: true, ui_prefs: true },
+    });
+    if (!user) {
+      throw new NotFoundException('Hodim profili topilmadi');
+    }
+    // Faqat ma'lum kalitlar saqlanadi (ValidationPipe whitelist ham boshqalarini kesadi)
+    const patch: UiPreferences = {};
+    if (dto.theme_preference !== undefined) patch.theme_preference = dto.theme_preference;
+    if (dto.accent !== undefined) patch.accent = dto.accent;
+    if (dto.custom_hue !== undefined) patch.custom_hue = dto.custom_hue;
+    if (dto.surface !== undefined) patch.surface = dto.surface;
+    const next = { ...((user.ui_prefs ?? {}) as UiPreferences), ...patch };
+    await this.userRepository.update({ id: user.id }, { ui_prefs: next });
+    return next;
   }
 
   async updateProfile(authId: string, dto: UpdateProfileDto): Promise<UserProfileResponse> {

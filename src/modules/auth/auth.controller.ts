@@ -21,6 +21,7 @@ import type { JwtAccessPayload } from '../../common/types/jwt-payload.interface'
 import { AuthService } from './auth.service';
 import { LoginDto } from './dto/login.dto';
 import { UpdateProfileDto } from './dto/update-profile.dto';
+import { UpdateUiPreferencesDto } from './dto/update-ui-preferences.dto';
 
 @Controller('auth')
 export class AuthController {
@@ -42,6 +43,21 @@ export class AuthController {
   @UseGuards(JwtAuthGuard)
   async getProfile(@CurrentUser('sub') authId: string) {
     return this.authService.getProfile(authId);
+  }
+
+  @Get('me/ui-preferences')
+  @UseGuards(JwtAuthGuard)
+  async getUiPreferences(@CurrentUser('sub') authId: string) {
+    return this.authService.getUiPreferences(authId);
+  }
+
+  @Put('me/ui-preferences')
+  @UseGuards(JwtAuthGuard)
+  async updateUiPreferences(
+    @CurrentUser('sub') authId: string,
+    @Body() dto: UpdateUiPreferencesDto,
+  ) {
+    return this.authService.updateUiPreferences(authId, dto);
   }
 
   @Put('me')
