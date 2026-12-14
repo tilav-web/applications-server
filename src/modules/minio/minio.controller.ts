@@ -45,7 +45,12 @@ const FILE_UPLOAD_ROLES = [
   Role.OPERATOR,
 ];
 
-const RESTRICTED_DIRECT_PREFIXES = ['documents/', 'templates/', 'audit-archives/'];
+const RESTRICTED_DIRECT_PREFIXES = [
+  'documents/',
+  'templates/',
+  'audit-archives/',
+  'regional-summaries/',
+];
 
 function assertValidMagicBytes(file: Express.Multer.File): void {
   const buf = file.buffer;

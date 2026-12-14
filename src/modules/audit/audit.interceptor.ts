@@ -3,15 +3,15 @@ import type { Request, Response } from 'express';
 import { Observable, tap } from 'rxjs';
 
 import type { JwtAccessPayload } from '../../common/types/jwt-payload.interface';
+import { AuditService } from './audit.service';
 import {
+  generateRequestId,
   getAuditContext,
   runWithAuditContext,
   sanitizeRequestId,
-  generateRequestId,
 } from './audit-context';
-import { isNoiseAuditEvent } from './audit-noise.util';
-import { AuditService } from './audit.service';
 import type { AuditSeverity } from './audit-log.entity';
+import { isNoiseAuditEvent } from './audit-noise.util';
 
 const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 const SENSITIVE_KEYS = new Set([
@@ -72,6 +72,7 @@ const ENTITY_KINDS: Array<{ prefix: string; type: string; label: string }> = [
   { prefix: '/transfers', type: 'transfer', label: 'Pul o‘tkazmasi' },
   { prefix: '/users', type: 'user', label: 'Foydalanuvchi' },
   { prefix: '/documents', type: 'document', label: 'Rasmiy hujjat' },
+  { prefix: '/regional-summaries', type: 'regional_summary', label: 'Viloyat svodkasi' },
   { prefix: '/templates', type: 'template', label: 'Shablon' },
   { prefix: '/files', type: 'file', label: 'Fayl' },
   { prefix: '/intelligence', type: 'intelligence', label: 'Dosye / Razvedka' },
@@ -234,6 +235,18 @@ export function classifyAuditEvent(
   const kind = resolveEntityKind(path);
   const entityType: string | null = kind.type;
   const entityLabelUz = kind.label;
+
+  // ONLYOFFICE callback (JWT yo'q): RegionalSummariesService muharrir bilan o'zi yozadi
+  if (!isError && method === 'POST' && /^\/regional-summaries\/[^/]+\/callback\/?$/.test(path)) {
+    return {
+      action: 'API_REQUEST',
+      entity_type: entityType,
+      entity_id: entityId,
+      summary: '',
+      severity: 'INFO',
+      shouldAudit: false,
+    };
+  }
 
   // Eksportlar
   if (path.includes('/export')) {
@@ -420,24 +433,24 @@ export class AuditInterceptor implements NestInterceptor {
             if (classified.shouldAudit) {
               const dispatch = (): void =>
                 void this.auditService.log({
-                user_id: req.user?.sub ?? null,
-                username,
-                role: req.user?.role ?? null,
-                action: classified.action,
-                entity_type: classified.entity_type,
-                entity_id: entityId,
-                summary,
-                details: MUTATING_METHODS.has(method) ? sanitizePayload(req.body) : null,
-                method,
-                path: rawPath,
-                ip,
-                user_agent: userAgent,
-                status_code: statusCode,
-                is_success: true,
-                severity: classified.severity,
-                duration_ms: Date.now() - startedAt,
-                request_id: requestId,
-              });
+                  user_id: req.user?.sub ?? null,
+                  username,
+                  role: req.user?.role ?? null,
+                  action: classified.action,
+                  entity_type: classified.entity_type,
+                  entity_id: entityId,
+                  summary,
+                  details: MUTATING_METHODS.has(method) ? sanitizePayload(req.body) : null,
+                  method,
+                  path: rawPath,
+                  ip,
+                  user_agent: userAgent,
+                  status_code: statusCode,
+                  is_success: true,
+                  severity: classified.severity,
+                  duration_ms: Date.now() - startedAt,
+                  request_id: requestId,
+                });
               if (classified.action === 'AGENT_TOKEN_ISSUED') {
                 // soatiga 1 marta; Redis ishlamasa baribir yoziladi
                 void this.auditService

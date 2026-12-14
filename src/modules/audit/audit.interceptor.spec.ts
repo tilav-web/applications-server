@@ -1,9 +1,7 @@
 import { type CallHandler, type ExecutionContext, UnauthorizedException } from '@nestjs/common';
-
-import { TOKEN_EXPIRED_CODE } from '../../common/guards/token-expired.constant';
 import { lastValueFrom, of, throwError } from 'rxjs';
 
-import { getAuditContext } from './audit-context';
+import { TOKEN_EXPIRED_CODE } from '../../common/guards/token-expired.constant';
 import {
   AuditInterceptor,
   classifyAuditEvent,
@@ -12,8 +10,9 @@ import {
   resolveEntityKind,
   sanitizePayload,
 } from './audit.interceptor';
-import { isNoiseAuditEvent } from './audit-noise.util';
+import { getAuditContext } from './audit-context';
 import { sanitizeRequestId } from './audit-context';
+import { isNoiseAuditEvent } from './audit-noise.util';
 
 const UUID = '3f2b8c1e-1111-4222-8333-444455556666';
 
@@ -78,7 +77,11 @@ describe('AuditInterceptor', () => {
   });
 
   it('runs the handler inside an audit context carrying the user and request id', async () => {
-    const { interceptor, ctx } = setup({ method: 'PATCH', path: `/applications/${UUID}`, status: 200 });
+    const { interceptor, ctx } = setup({
+      method: 'PATCH',
+      path: `/applications/${UUID}`,
+      status: 200,
+    });
     let seen: ReturnType<typeof getAuditContext>;
     const next: CallHandler = {
       handle: () =>
@@ -88,7 +91,12 @@ describe('AuditInterceptor', () => {
         }),
     };
     await lastValueFrom(interceptor.intercept(ctx, next));
-    expect(seen!).toMatchObject({ user_id: 'auth-1', username: 'ali', role: 'ADMIN', source: 'HTTP' });
+    expect(seen!).toMatchObject({
+      user_id: 'auth-1',
+      username: 'ali',
+      role: 'ADMIN',
+      source: 'HTTP',
+    });
     expect(seen!.request_id).toBeTruthy();
   });
 
@@ -102,7 +110,9 @@ describe('AuditInterceptor', () => {
   it('logs /auth/agent-token as AGENT_TOKEN_ISSUED once per user per hour (Redis dedupe)', async () => {
     const first = setup({ path: '/auth/agent-token', status: 201 });
     first.auditService.shouldLogAgentToken = jest.fn().mockResolvedValue(true);
-    await lastValueFrom(first.interceptor.intercept(first.ctx, { handle: () => of({ token: 't' }) }));
+    await lastValueFrom(
+      first.interceptor.intercept(first.ctx, { handle: () => of({ token: 't' }) }),
+    );
     await new Promise((r) => setImmediate(r));
     expect(first.auditService.log).toHaveBeenCalledWith(
       expect.objectContaining({ action: 'AGENT_TOKEN_ISSUED' }),
@@ -116,7 +126,9 @@ describe('AuditInterceptor', () => {
   });
 
   it('GET 401: skipped only for expired tokens; missing/invalid tokens are still audited', async () => {
-    expect(isNoiseAuditEvent('GET', '/applications', 401, { name: 'TokenExpiredError' })).toBe(true);
+    expect(isNoiseAuditEvent('GET', '/applications', 401, { name: 'TokenExpiredError' })).toBe(
+      true,
+    );
     expect(isNoiseAuditEvent('GET', '/applications', 401, new Error('jwt expired'))).toBe(true);
     // JwtAuthGuard: muddati o'tgan access token -> 401 { code: 'TOKEN_EXPIRED' }
     const expiredFromGuard = new UnauthorizedException({
@@ -127,9 +139,16 @@ describe('AuditInterceptor', () => {
     expect(isNoiseAuditEvent('GET', '/applications', 401, expiredFromGuard)).toBe(true);
     // token yo'q / soxta: oddiy 401 — yoziladi
     expect(
-      isNoiseAuditEvent('GET', '/applications', 401, new UnauthorizedException('Autentifikatsiyadan o\'tilmagan')),
+      isNoiseAuditEvent(
+        'GET',
+        '/applications',
+        401,
+        new UnauthorizedException("Autentifikatsiyadan o'tilmagan"),
+      ),
     ).toBe(false);
-    expect(isNoiseAuditEvent('GET', '/applications', 401, new Error('invalid signature'))).toBe(false);
+    expect(isNoiseAuditEvent('GET', '/applications', 401, new Error('invalid signature'))).toBe(
+      false,
+    );
     expect(isNoiseAuditEvent('GET', '/applications', 401)).toBe(false);
 
     const forged = setup({ method: 'GET', path: '/applications', status: 401 });
@@ -148,7 +167,8 @@ describe('AuditInterceptor', () => {
     await expect(
       lastValueFrom(
         expired.interceptor.intercept(expired.ctx, {
-          handle: () => throwError(() => ({ status: 401, name: 'TokenExpiredError', message: 'jwt expired' })),
+          handle: () =>
+            throwError(() => ({ status: 401, name: 'TokenExpiredError', message: 'jwt expired' })),
         }),
       ),
     ).rejects.toBeDefined();
@@ -179,7 +199,12 @@ describe('AuditInterceptor', () => {
       ),
     ).rejects.toBeDefined();
     expect(a.auditService.log).not.toHaveBeenCalled();
-    expect(a.auditService.recordTraffic).toHaveBeenCalledWith('10.0.0.1', 'POST', '/auth/refresh', 401);
+    expect(a.auditService.recordTraffic).toHaveBeenCalledWith(
+      '10.0.0.1',
+      'POST',
+      '/auth/refresh',
+      401,
+    );
 
     expect(isNoiseAuditEvent('GET', '/applications', 401)).toBe(false);
     expect(isNoiseAuditEvent('GET', '/applications', 403)).toBe(false);
@@ -216,7 +241,24 @@ describe('AuditInterceptor', () => {
     expect(resolveEntityKind('/crimes').type).toBe('crime');
     expect(resolveEntityKind('/regions').type).toBe('region');
     expect(resolveEntityKind('/unknown').type).toBe('system');
-    expect(classifyAuditEvent('POST', '/criminal-cases', 201, 'a').entity_type).toBe('criminal_case');
+    expect(classifyAuditEvent('POST', '/criminal-cases', 201, 'a').entity_type).toBe(
+      'criminal_case',
+    );
+  });
+
+  it('regional summaries: entity kind mapped; OnlyOffice callback not auto-audited on success', () => {
+    expect(resolveEntityKind('/regional-summaries').type).toBe('regional_summary');
+    expect(classifyAuditEvent('POST', '/regional-summaries', 201, 'a')).toMatchObject({
+      action: 'CREATE',
+      entity_type: 'regional_summary',
+      shouldAudit: true,
+    });
+    expect(
+      classifyAuditEvent('POST', `/regional-summaries/${UUID}/callback`, 200, null).shouldAudit,
+    ).toBe(false);
+    expect(
+      classifyAuditEvent('POST', `/regional-summaries/${UUID}/callback`, 401, null).shouldAudit,
+    ).toBe(true);
   });
 
   it('logs VIEW_* for single record GETs only once per window', async () => {
@@ -231,7 +273,12 @@ describe('AuditInterceptor', () => {
       entity_id: UUID,
     });
 
-    const dup = setup({ method: 'GET', path: `/criminal-cases/${UUID}`, status: 200, viewFirst: false });
+    const dup = setup({
+      method: 'GET',
+      path: `/criminal-cases/${UUID}`,
+      status: 200,
+      viewFirst: false,
+    });
     await lastValueFrom(dup.interceptor.intercept(dup.ctx, { handle: () => of({ id: UUID }) }));
     await new Promise((r) => setImmediate(r));
     expect(dup.auditService.log).not.toHaveBeenCalled();

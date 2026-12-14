@@ -52,6 +52,7 @@ export const AUDITED_TABLES: Record<string, AuditedTableMeta> = {
   investigators: { entity_type: 'investigator', summary_keys: ['full_name'] },
   extensions: { entity_type: 'extension', summary_keys: ['name'] },
   document_templates: { entity_type: 'document_template', summary_keys: ['name'] },
+  regional_summaries: { entity_type: 'regional_summary', summary_keys: ['title'] },
 };
 
 /** Shovqin: o'zgarishlar tarixiga kirmaydigan ustunlar. */
@@ -95,10 +96,13 @@ export function maskPhone(raw: string): string {
 
 /** Yolg'iz surrogate va NUL belgilarni olib tashlaydi (jsonb/UTF-8 uchun yaroqsiz). */
 export function stripInvalidChars(text: string): string {
-  return text
-    .replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/g, '')
-    .replace(/(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '')
-    .replace(/\u0000/g, '');
+  return (
+    text
+      .replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/g, '')
+      .replace(/(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '')
+      // eslint-disable-next-line no-control-regex -- NUL is stripped on purpose (PostgreSQL rejects it in text)
+      .replace(/\u0000/g, '')
+  );
 }
 
 /** jsonb ga yoziladigan har qanday qiymatni (rekursiv) tozalaydi. */
@@ -146,7 +150,7 @@ export function redactAndTruncate(
       return '[object]';
     }
     if (/(passport|pinfl|pnfl|jshshir|card_number|phone)/.test(name)) return '[REDACTED]';
-    return json.length > limit ? truncate(json, limit) : (value as unknown);
+    return json.length > limit ? truncate(json, limit) : value;
   }
 
   if (typeof value === 'string') {
@@ -224,7 +228,12 @@ export function valuesEqual(a: unknown, b: unknown, kind: ColumnKind = 'generic'
     const db = toDate(b);
     if (da && db) return da.getTime() === db.getTime();
   }
-  if (typeof a === 'string' && typeof b === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(a) && /^\d{4}-\d{2}-\d{2}T/.test(b)) {
+  if (
+    typeof a === 'string' &&
+    typeof b === 'string' &&
+    /^\d{4}-\d{2}-\d{2}T/.test(a) &&
+    /^\d{4}-\d{2}-\d{2}T/.test(b)
+  ) {
     const da = toDate(a);
     const db = toDate(b);
     if (da && db) return da.getTime() === db.getTime();
@@ -238,7 +247,10 @@ export function valuesEqual(a: unknown, b: unknown, kind: ColumnKind = 'generic'
     }
   }
 
+  // Objects were handled above; anything left is compared by its plain string form.
+  // eslint-disable-next-line @typescript-eslint/no-base-to-string
   const aStr = String(a);
+  // eslint-disable-next-line @typescript-eslint/no-base-to-string
   const bStr = String(b);
   const oneIsNumber = typeof a === 'number' || typeof b === 'number';
   if (kind === 'decimal' || oneIsNumber) {
@@ -267,7 +279,8 @@ export function diffForUpdate(
   after: unknown,
   candidates?: ReadonlyArray<{ propertyName: string }>,
 ): EntityChangeMap {
-  const allowed = candidates && candidates.length > 0 ? new Set(candidates.map((c) => c.propertyName)) : null;
+  const allowed =
+    candidates && candidates.length > 0 ? new Set(candidates.map((c) => c.propertyName)) : null;
   const out: EntityChangeMap = {};
   let n = 0;
   for (const col of columns) {
@@ -325,7 +338,7 @@ export function resolveSummary(
   if (!entity) return null;
   if (meta.entity_type === 'user') {
     const parts = ['last_name', 'first_name']
-      .map((k) => (typeof entity[k] === 'string' ? (entity[k] as string).trim() : ''))
+      .map((k) => (typeof entity[k] === 'string' ? entity[k].trim() : ''))
       .filter(Boolean);
     return parts.length ? parts.join(' ').slice(0, 512) : null;
   }
@@ -340,7 +353,9 @@ export function resolveSummary(
 }
 
 /** is_deleted o'zgarishidan SOFT_DELETE / RESTORE ni aniqlaydi. */
-export function classifyUpdateAction(changes: EntityChangeMap): 'UPDATE' | 'SOFT_DELETE' | 'RESTORE' {
+export function classifyUpdateAction(
+  changes: EntityChangeMap,
+): 'UPDATE' | 'SOFT_DELETE' | 'RESTORE' {
   const flag = changes['is_deleted'];
   if (flag) {
     if (flag.new === true) return 'SOFT_DELETE';

@@ -25,6 +25,7 @@ import { MinioModule } from './modules/minio/minio.module';
 import { NotificationsModule } from './modules/notifications/notifications.module';
 import { RedisModule } from './modules/redis/redis.module';
 import { StatisticsInvalidationInterceptor } from './modules/redis/statistics-invalidation.interceptor';
+import { RegionalSummariesModule } from './modules/regional-summaries/regional-summaries.module';
 import { UsersModule } from './modules/users/users.module';
 
 @Module({
@@ -95,6 +96,7 @@ import { UsersModule } from './modules/users/users.module';
     HealthModule,
     ImportJobsModule,
     IntelligenceModule,
+    RegionalSummariesModule,
   ],
   controllers: [],
   providers: [

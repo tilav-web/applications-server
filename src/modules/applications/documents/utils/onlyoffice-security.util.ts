@@ -171,7 +171,7 @@ export async function fetchSafeOnlyOfficeFile(
 }
 
 export function createSignedFileAccessQuery(
-  resourceType: 'doc' | 'tpl' | 'tpl_krill',
+  resourceType: 'doc' | 'tpl' | 'tpl_krill' | 'rsum',
   id: string,
   secret: string,
   ttlSeconds = 3600,
@@ -182,7 +182,7 @@ export function createSignedFileAccessQuery(
 }
 
 export function verifySignedFileAccessQuery(
-  resourceType: 'doc' | 'tpl' | 'tpl_krill',
+  resourceType: 'doc' | 'tpl' | 'tpl_krill' | 'rsum',
   id: string,
   expStr: string | undefined,
   sig: string | undefined,
