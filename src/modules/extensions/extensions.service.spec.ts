@@ -91,7 +91,7 @@ describe('ExtensionsService', () => {
     const older = makeExtension({ version: '0.4.0' });
     extensionRepo.findOne.mockResolvedValueOnce(older);
     await service.ensureDefaultExtensions();
-    expect(extensionRepo.save).toHaveBeenCalledWith(expect.objectContaining({ version: '0.4.1' }));
+    expect(extensionRepo.save).toHaveBeenCalledWith(expect.objectContaining({ version: '0.4.2' }));
 
     extensionRepo.save.mockClear();
     const newer = makeExtension({ version: '9.0.0' });
