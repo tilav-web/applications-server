@@ -1,7 +1,7 @@
 import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import * as crypto from 'crypto';
-import { Repository } from 'typeorm';
+import { In, Repository } from 'typeorm';
 
 import { ApplicationStatus } from '../../common/enums/application-status.enum';
 import { Role } from '../../common/enums/role.enum';
@@ -43,6 +43,18 @@ const DEFAULT_PREFS: NotificationPrefs = {
   daily_digest: true,
   security: true,
 };
+
+/** Notification types each per-category preference controls. */
+const PREF_TYPES = {
+  high_value: ['HIGH_VALUE_ALERT'],
+  cross_case: ['CROSS_CASE_MATCH'],
+  sla: ['SLA_WARNING', 'SLA_OVERDUE'],
+  new_application: ['NEW_APPLICATION'],
+  crime_method_assigned: ['CRIME_METHOD_ASSIGNED'],
+  status_changed: ['STATUS_CHANGED'],
+  daily_digest: ['DAILY_DIGEST'],
+  security: ['SECURITY_ALERT'],
+} satisfies Partial<Record<keyof NotificationPrefs, NotificationType[]>>;
 
 @Injectable()
 export class NotificationsService implements OnModuleInit, OnModuleDestroy {
@@ -112,7 +124,11 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
   }
 
   private shouldSendTelegramForType(type: NotificationType, prefs: NotificationPrefs): boolean {
-    if (!prefs.telegram_enabled) return false;
+    return prefs.telegram_enabled && this.isCategoryEnabled(type, prefs);
+  }
+
+  /** The user's per-category switch governs both the in-app bell and Telegram. */
+  private isCategoryEnabled(type: NotificationType, prefs: NotificationPrefs): boolean {
     switch (type) {
       case 'HIGH_VALUE_ALERT':
         return prefs.high_value;
@@ -186,8 +202,11 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
       forceTelegram?: boolean;
       telegramReplyMarkup?: Record<string, unknown>;
     },
-  ): Promise<Notification> {
+  ): Promise<Notification | null> {
     const prefs = this.mergePrefs(user.notification_prefs);
+    if (!payload.forceTelegram && !this.isCategoryEnabled(payload.type, prefs)) {
+      return null;
+    }
     let sentToTelegram = false;
 
     if (
@@ -1072,8 +1091,20 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
         merged[key] = prefs[key];
       }
     }
+    const before = this.mergePrefs(user.notification_prefs);
     user.notification_prefs = { ...merged };
     await this.userRepo.save(user);
+
+    // Turning a category off also clears its unread backlog from the bell.
+    const silencedTypes = (Object.keys(PREF_TYPES) as Array<keyof typeof PREF_TYPES>)
+      .filter((key) => before[key] && !merged[key])
+      .flatMap((key) => PREF_TYPES[key]);
+    if (silencedTypes.length > 0) {
+      await this.notifRepo.update(
+        { user_id: user.id, is_read: false, type: In(silencedTypes) },
+        { is_read: true, read_at: new Date() },
+      );
+    }
     return this.getMyPreferences(authId);
   }
 
@@ -1129,7 +1160,7 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
       link_url: '/profile',
       forceTelegram: true,
     });
-    return { success: true, sentToTelegram: notif.sent_to_telegram };
+    return { success: true, sentToTelegram: notif?.sent_to_telegram ?? false };
   }
 
   // ===== SUPER ADMIN SETTINGS =====

@@ -120,7 +120,8 @@ describe('NotificationsService', () => {
         message: 'Body',
       });
       expect(telegramBot.sendMessage).not.toHaveBeenCalled();
-      expect(saved1.sent_to_telegram).toBe(false);
+      expect(saved1).toBeNull();
+      expect(notifRepo.save).not.toHaveBeenCalled();
 
       const saved2 = await service.notifyUser(user, {
         type: 'HIGH_VALUE_ALERT',
@@ -134,7 +135,38 @@ describe('NotificationsService', () => {
         expect.stringContaining('&lt;tag&gt;'),
         undefined,
       );
-      expect(saved2.sent_to_telegram).toBe(true);
+      expect(saved2?.sent_to_telegram).toBe(true);
+    });
+
+    it('keeps the in-app notification when only Telegram is turned off', async () => {
+      const user = makeUser({ notification_prefs: { telegram_enabled: false, sla: true } });
+      const saved = await service.notifyUser(user, {
+        type: 'SLA_OVERDUE',
+        priority: 'CRITICAL',
+        title: 'ESKALATSIYA',
+        message: 'Body',
+      });
+      expect(telegramBot.sendMessage).not.toHaveBeenCalled();
+      expect(saved).not.toBeNull();
+      expect(saved?.sent_to_telegram).toBe(false);
+    });
+
+    it('turning the SLA category off marks its unread backlog as read', async () => {
+      const user = makeUser({ notification_prefs: { sla: true } });
+      userRepo.findOne.mockResolvedValue(user);
+      jest.spyOn(service, 'getMyPreferences').mockResolvedValue({} as never);
+
+      await service.updateMyPreferences('a-1', { sla: false });
+
+      expect(notifRepo.update).toHaveBeenCalledWith(
+        expect.objectContaining({ user_id: user.id, is_read: false }),
+        expect.objectContaining({ is_read: true }),
+      );
+      const calls = notifRepo.update.mock.calls as unknown as Array<
+        [{ type: { value: string[] } }]
+      >;
+      const where = calls[0][0];
+      expect(where.type.value).toEqual(['SLA_WARNING', 'SLA_OVERDUE']);
     });
   });
 
