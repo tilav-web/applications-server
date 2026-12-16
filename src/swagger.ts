@@ -8,6 +8,10 @@ import { AuthService } from './modules/auth/auth.service';
 
 const DOCS_PATH = 'docs';
 const ADMIN_ROLES = new Set<string>([Role.SUPER_ADMIN, Role.ADMIN]);
+const SWAGGER_CSP =
+  "default-src 'self'; base-uri 'self'; frame-ancestors 'self'; object-src 'none'; " +
+  "img-src 'self' data:; font-src 'self' data:; style-src 'self' 'unsafe-inline'; " +
+  "script-src 'self'; script-src-attr 'none'; connect-src 'self'";
 const HTTP_METHODS = ['get', 'post', 'put', 'patch', 'delete', 'head', 'options'] as const;
 
 /**
@@ -41,6 +45,9 @@ export function setupSwagger(app: NestExpressApplication): void {
         .verifyActiveAccessRequest(req)
         .then((user) => {
           if (user && (user.is_root || ADMIN_ROLES.has(String(user.role)))) {
+            // Helmet'ning standart CSP'si `upgrade-insecure-requests` qo'shadi — HTTP'da (LAN) brauzer
+            // Swagger JS/CSS'ni https:// ga majburan o'tkazib, sahifa bo'sh qoladi.
+            res.setHeader('Content-Security-Policy', SWAGGER_CSP);
             next();
             return;
           }
