@@ -91,7 +91,7 @@ describe('ExtensionsService', () => {
     const older = makeExtension({ version: '0.4.0' });
     extensionRepo.findOne.mockResolvedValueOnce(older);
     await service.ensureDefaultExtensions();
-    expect(extensionRepo.save).toHaveBeenCalledWith(expect.objectContaining({ version: '0.4.3' }));
+    expect(extensionRepo.save).toHaveBeenCalledWith(expect.objectContaining({ version: '0.4.4' }));
 
     extensionRepo.save.mockClear();
     const newer = makeExtension({ version: '9.0.0' });
@@ -284,6 +284,8 @@ describe('ExtensionsService', () => {
       'gemma3_4b',
       'qwen25_1_5b',
       'qwen25_7b',
+      'tts_uz',
+      'onnxruntime',
     ]);
     expect(release.models?.find((m) => m.id === 'uz')?.download_url).toBe(
       '/downloads/models/uz.tzf.gz',
@@ -298,7 +300,7 @@ describe('ExtensionsService', () => {
     );
     const aliased = await service.getPublicRelease('applications_agent');
     expect(aliased.code).toBe('local_voice_bridge');
-    expect(aliased.models).toHaveLength(12);
+    expect(aliased.models).toHaveLength(14);
     expect(extensionRepo.findOne).toHaveBeenLastCalledWith({
       where: { code: 'local_voice_bridge', kind: 'local_bridge' },
     });

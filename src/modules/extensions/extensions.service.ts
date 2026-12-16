@@ -28,7 +28,7 @@ import { UserExtension } from './user-extension.entity';
 export interface PublicExtensionModelAsset {
   id: string;
   name: string;
-  kind: 'asr' | 'vad' | 'punct' | 'llm' | 'llm_runtime';
+  kind: 'asr' | 'vad' | 'punct' | 'llm' | 'llm_runtime' | 'tts' | 'ort_runtime';
   filename: string;
   langs: string[];
   size_bytes: number | null;
@@ -223,6 +223,28 @@ const DEFAULT_VOICE_MODELS: ReadonlyArray<PublicExtensionModelAsset> = [
     sha256: null,
     required: false,
   },
+  {
+    id: 'tts_uz',
+    name: "O'zbekcha ovoz (MMS-TTS)",
+    kind: 'tts',
+    filename: 'mms-tts-uzb.onnx',
+    langs: ['uz'],
+    size_bytes: 114_318_253,
+    download_url: '/downloads/models/mms-tts-uzb.onnx',
+    sha256: '4ce95120a31a41a546919bc19e54bc3f57de613db306dbd36265f17fb36d2414',
+    required: false,
+  },
+  {
+    id: 'onnxruntime',
+    name: 'ONNX Runtime (ovoz va semantik qidiruv uchun)',
+    kind: 'ort_runtime',
+    filename: 'onnxruntime.dll',
+    langs: [],
+    size_bytes: 17_253_728,
+    download_url: '/downloads/models/onnxruntime.dll',
+    sha256: 'cb2fa518b18356617f6f9f460c012501da2819ec7e5c1d80bd8f5de20492db0c',
+    required: false,
+  },
 ];
 
 function semverParts(raw: string | null | undefined): [number, number, number] {
@@ -254,7 +276,7 @@ const DEFAULT_EXTENSIONS: Array<Partial<Extension> & { code: string; name: strin
     description:
       'Windows kompyuterda lokal ishlaydigan ixcham yordamchi agent — ovozdan-matnga va kelajakdagi lokal modullar uchun.',
     kind: 'local_bridge',
-    version: '0.4.3',
+    version: '0.4.4',
     download_url: '/downloads/applications-agent.exe',
     is_globally_enabled: true,
     allowed_roles: Object.values(Role),
