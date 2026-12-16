@@ -14,6 +14,7 @@ import { CriminalCasesService } from '../criminal-cases/criminal-cases.service';
 import { IntelligenceService } from '../intelligence/intelligence.service';
 import { StatisticsCacheService, type StatsDomain } from '../redis/statistics-cache.service';
 import { User } from '../users/user.entity';
+import { agentPeriodLabel } from './agent-period.util';
 import type { AgentPeriod } from './dto/agent-query.dto';
 
 export interface AgentKpiItem {
@@ -35,14 +36,6 @@ export interface AgentFactsResponse {
   links: AgentActionLink[];
   facts: Record<string, unknown>;
 }
-
-const PERIOD_LABELS: Record<AgentPeriod, string> = {
-  today: 'Bugun',
-  week: 'Oxirgi 7 kun',
-  month: 'Bu oy',
-  year: 'Bu yil',
-  all: 'Jami davr',
-};
 
 function fmtNum(val: number | null | undefined): string {
   const n = Number(val ?? 0);
@@ -163,7 +156,7 @@ export class AgentService {
     period: AgentPeriod,
     currentUser?: JwtAccessPayload,
   ): Promise<AgentFactsResponse> {
-    const periodLabel = PERIOD_LABELS[period] ?? period;
+    const periodLabel = agentPeriodLabel(period);
     const stats = await this.applicationsService.getStatistics(
       period,
       undefined,
@@ -870,7 +863,7 @@ export class AgentService {
     period: AgentPeriod = 'month',
     currentUser?: JwtAccessPayload,
   ): Promise<AgentFactsResponse> {
-    const periodLabel = PERIOD_LABELS[period] ?? period;
+    const periodLabel = agentPeriodLabel(period);
     const stats = await this.criminalCasesService.getStats({ period }, currentUser);
     const topArticles = (stats.byArticle ?? []).slice(0, 4);
 

@@ -10,6 +10,7 @@ import {
 } from '../../common/utils/district-scope.util';
 import { normalizeForDualScriptSearch } from '../../common/utils/dual-script-search.util';
 import { escapeLikePattern } from '../../common/utils/normalization.util';
+import { tashkentDayEnd, tashkentDayStart } from '../../common/utils/tashkent-date.util';
 import { Application } from '../applications/application.entity';
 import { Citizen } from '../applications/citizens/citizen.entity';
 import { Crime } from '../applications/crimes/crime.entity';
@@ -34,6 +35,7 @@ import { DigitalIdentifierEntity } from '../intelligence/entities/digital-identi
 import { PhoneEntity } from '../intelligence/entities/phone.entity';
 import { IntelligenceService } from '../intelligence/intelligence.service';
 import { User } from '../users/user.entity';
+import { agentPeriodLabel, agentPeriodStartYmd } from './agent-period.util';
 import { AGENT_REFERENCE_TYPES } from './agent-tools.catalog';
 import type {
   AgentApplicationsQueryDto,
@@ -64,13 +66,14 @@ function clampPageLimit(
   return { page: safePage, limit: safeLimit, skip: (safePage - 1) * safeLimit };
 }
 
+/** `YYYY-MM-DD` is a Tashkent calendar day (as on the site), not a UTC one. */
 function parseIsoDateBoundary(raw: string | undefined, endOfDay: boolean): Date | null {
   if (!raw?.trim()) return null;
   const trimmed = raw.trim();
-  const iso = /^\d{4}-\d{2}-\d{2}$/.test(trimmed)
-    ? `${trimmed}T${endOfDay ? '23:59:59.999' : '00:00:00.000'}Z`
-    : trimmed;
-  const d = new Date(iso);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    return endOfDay ? tashkentDayEnd(trimmed) : tashkentDayStart(trimmed);
+  }
+  const d = new Date(trimmed);
   return Number.isNaN(d.getTime()) ? null : d;
 }
 
@@ -195,13 +198,15 @@ export class AgentResourcesService {
     if (typeof dto.max_loss === 'number') {
       qb.andWhere('COALESCE(transfer.amount, 0) <= :maxLoss', { maxLoss: dto.max_loss });
     }
+    // The application's own date, like the site's list and statistics: an application entered
+    // today with yesterday's date belongs to yesterday.
     const dFrom = parseIsoDateBoundary(dto.date_from, false);
     if (dFrom) {
-      qb.andWhere('a.created_at >= :dFrom', { dFrom });
+      qb.andWhere('COALESCE(a.date, a.created_at) >= :dFrom', { dFrom });
     }
     const dTo = parseIsoDateBoundary(dto.date_to, true);
     if (dTo) {
-      qb.andWhere('a.created_at <= :dTo', { dTo });
+      qb.andWhere('COALESCE(a.date, a.created_at) <= :dTo', { dTo });
     }
     if (dto.has_criminal_case === true) {
       qb.andWhere('a.criminal_case_id IS NOT NULL');
@@ -1409,17 +1414,7 @@ export class AgentResourcesService {
       throw new BadRequestException("Qidiruv mavzusi (topic) bo'sh bo'lishi mumkin emas");
     }
 
-    const tashkentNow = new Date(Date.now() + 5 * 3600_000);
-    let dateFrom: string | undefined;
-    if (period === 'today') {
-      dateFrom = tashkentNow.toISOString().slice(0, 10);
-    } else if (period === 'week') {
-      dateFrom = new Date(tashkentNow.getTime() - 7 * 86_400_000).toISOString().slice(0, 10);
-    } else if (period === 'month') {
-      dateFrom = new Date(tashkentNow.getTime() - 30 * 86_400_000).toISOString().slice(0, 10);
-    } else if (period === 'year') {
-      dateFrom = new Date(tashkentNow.getTime() - 365 * 86_400_000).toISOString().slice(0, 10);
-    }
+    const dateFrom = agentPeriodStartYmd(period);
 
     const [methodsRef, appsRes, casesRes, detectedRes] = await Promise.all([
       this.lookupReference('crime-methods', { search: topic, limit: 5 }, currentUser),
@@ -1439,16 +1434,7 @@ export class AgentResourcesService {
     }
     const affectedCitizens = Array.from(seenCitizens.values());
 
-    const periodLabel =
-      period === 'today'
-        ? 'Bugun'
-        : period === 'week'
-          ? 'Oxirgi 7 kun'
-          : period === 'month'
-            ? 'Oxirgi 30 kun'
-            : period === 'year'
-              ? 'Oxirgi 1 yil'
-              : 'Barcha davr';
+    const periodLabel = agentPeriodLabel(period);
 
     const matchedMethodNames = methodsRef.items
       .map((m) => (typeof m.name === 'string' ? m.name : ''))

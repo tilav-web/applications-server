@@ -8,6 +8,7 @@ import type { AuditService } from '../audit/audit.service';
 import type { CriminalCasesService } from '../criminal-cases/criminal-cases.service';
 import type { IntelligenceService } from '../intelligence/intelligence.service';
 import { AgentService } from './agent.service';
+import { agentPeriodLabel } from './agent-period.util';
 
 describe('AgentService', () => {
   const user: JwtAccessPayload = {
@@ -78,7 +79,7 @@ describe('AgentService', () => {
       undefined,
       user,
     );
-    expect(res.topic).toContain('Bu oy');
+    expect(res.topic).toContain(agentPeriodLabel('month'));
     expect(res.kpis).toHaveLength(4);
     expect(res.kpis[0].value).toBe('42');
     expect(res.links.some((l) => l.route.includes('district_id=d-1'))).toBe(true);

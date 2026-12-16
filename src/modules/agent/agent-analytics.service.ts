@@ -11,6 +11,7 @@ import { IntelligenceService } from '../intelligence/intelligence.service';
 import { StatisticsCacheService } from '../redis/statistics-cache.service';
 import { User } from '../users/user.entity';
 import type { AgentActionLink, AgentFactsResponse, AgentKpiItem } from './agent.service';
+import { agentPeriodLabel, agentPeriodStart } from './agent-period.util';
 import type {
   AgentAnomaliesQueryDto,
   AgentBreakdownQueryDto,
@@ -92,24 +93,7 @@ function fmtMoneyUzs(val: number | null | undefined): string {
 }
 
 function resolvePeriodStart(period: AgentPeriod = 'all'): Date | null {
-  const now = new Date();
-  switch (period) {
-    case 'today': {
-      // Tashkent UTC+5 start of day
-      const offsetMs = 5 * 60 * 60 * 1000;
-      const local = new Date(now.getTime() + offsetMs);
-      const startLocal = Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), local.getUTCDate());
-      return new Date(startLocal - offsetMs);
-    }
-    case 'week':
-      return new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
-    case 'month':
-      return new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
-    case 'year':
-      return new Date(now.getTime() - 365 * 24 * 60 * 60 * 1000);
-    default:
-      return null;
-  }
+  return agentPeriodStart(period);
 }
 
 function entityRoute(type: AgentSingleEntityType, id: string): string {
@@ -2906,21 +2890,37 @@ export class AgentAnalyticsService {
       }
     }
 
+    const periodLabel = agentPeriodLabel(period);
+    // Totals cover only the listed rows; say so when the list is cut at the limit.
+    const scope = items.length >= limit ? `top-${items.length}` : 'ro‘yxat';
+    const mostDamage = items.reduce<(typeof items)[number] | null>(
+      (best, it) => (it.damage_uzs > (best?.damage_uzs ?? 0) ? it : best),
+      null,
+    );
+    const summary = top
+      ? [
+          `${periodLabel}: ${topic.charAt(0).toLowerCase()}${topic.slice(1)} — eng ko‘pi ${top.label} (${fmtNum(Number(top.total ?? 0))} ta).`,
+          mostDamage && mostDamage.damage_uzs > 0
+            ? `Eng ko‘p zarar ${mostDamage.label} bo‘yicha: ${fmtNum(mostDamage.count)} ta holatda jami ${fmtMoneyUzs(mostDamage.damage_uzs)}.`
+            : '',
+        ]
+          .filter(Boolean)
+          .join(' ')
+      : `${periodLabel}: ${topic} bo‘yicha ma’lumot topilmadi.`;
+
     return {
-      topic,
+      topic: `${topic} (${periodLabel})`,
       kpis: [
         { label: 'Topilgan guruhlar', value: fmtNum(items.length), tone: 'primary' },
-        { label: 'Jami holatlar', value: fmtNum(totalCount), tone: 'warning' },
-        { label: 'Jami zarar', value: fmtMoneyUzs(totalDamage), tone: 'danger' },
+        { label: `Holatlar (${scope})`, value: fmtNum(totalCount), tone: 'warning' },
+        { label: `Zarar (${scope})`, value: fmtMoneyUzs(totalDamage), tone: 'danger' },
         {
           label: 'Yetakchi',
           value: top ? `${top.label || '—'} (${top.total})` : '—',
           tone: 'default',
         },
       ],
-      summary: top
-        ? `${topic} bo‘yicha ${items.length} ta yozuv aniqlandi. Yetakchi: ${top.label} (${top.total} ta, ${fmtMoneyUzs(Number(top.damage ?? 0))}).`
-        : `${topic} bo‘yicha ma’lumot topilmadi.`,
+      summary,
       highlights: items
         .slice(0, 5)
         .map(
@@ -2928,7 +2928,7 @@ export class AgentAnalyticsService {
             `#${idx + 1} ${it.label}${it.sublabel ? ` (${it.sublabel})` : ''}: ${it.count} ta (${fmtMoneyUzs(it.damage_uzs)})`,
         ),
       links,
-      facts: { kind, period, total_groups: items.length, items },
+      facts: { kind, period, period_label: periodLabel, total_groups: items.length, items },
     };
   }
 
