@@ -5,7 +5,10 @@ import type { Repository } from 'typeorm';
 import type { JwtAccessPayload } from '../../common/types/jwt-payload.interface';
 import { getAllowedDistrictIds } from '../../common/utils/district-scope.util';
 import { ApplicationsService } from '../applications/applications.service';
-import { ApplicationsReportsService } from '../applications/reports/applications-reports.service';
+import {
+  ApplicationsReportsService,
+  type OperationalMatrixRow,
+} from '../applications/reports/applications-reports.service';
 import { AuditService } from '../audit/audit.service';
 import { CriminalCasesService } from '../criminal-cases/criminal-cases.service';
 import { IntelligenceService } from '../intelligence/intelligence.service';
@@ -59,6 +62,45 @@ function fmtMoneyUzs(val: number | null | undefined): string {
     return `${(n / 1_000_000).toFixed(1)} mln so‘m`;
   }
   return `${fmtNum(n)} so‘m`;
+}
+
+type DailyBreakdownRow = Pick<
+  OperationalMatrixRow,
+  | 'district_name'
+  | 'daily_total'
+  | 'daily_fraud'
+  | 'daily_theft'
+  | 'daily_insult'
+  | 'daily_photo_distribution'
+  | 'daily_mistake_transfer'
+  | 'daily_other'
+>;
+
+/**
+ * Bugungi arizalarni jinoyat turi bo'yicha bir gapda tasvirlaydi — agent bu gapni ovoz bilan
+ * o'qiydi ("Qarshi shahri bo'yicha bugun 11 ta ariza kelib tushgan: ulardan 3 tasi firibgarlik...").
+ */
+export function describeDailyBreakdown(r: DailyBreakdownRow): string {
+  if (!r.daily_total) {
+    return `${r.district_name} bo‘yicha bugun ariza kelib tushmagan.`;
+  }
+  const parts: Array<[number, string]> = [
+    [r.daily_fraud, 'firibgarlik'],
+    [r.daily_theft, 'o‘g‘rilik'],
+    [r.daily_insult, 'haqorat'],
+    [r.daily_photo_distribution, 'rasm tarqatish'],
+    [r.daily_mistake_transfer, 'adashib o‘tkazilgan pul'],
+  ];
+  const named = parts.filter(([n]) => n > 0).map(([n, label]) => `${n} tasi ${label}`);
+  if (named.length === 0) {
+    return `${r.district_name} bo‘yicha bugun ${r.daily_total} ta ariza kelib tushgan.`;
+  }
+  if (r.daily_other > 0) named.push(`${r.daily_other} tasi boshqa turdagi`);
+  const list =
+    named.length === 1
+      ? named[0]
+      : `${named.slice(0, -1).join(', ')} va ${named[named.length - 1]}`;
+  return `${r.district_name} bo‘yicha bugun ${r.daily_total} ta ariza kelib tushgan: ulardan ${list}.`;
 }
 
 function normDistrictName(raw: string): string {
@@ -284,6 +326,8 @@ export class AgentService {
       });
     }
 
+    const todayLine = describeDailyBreakdown(r);
+
     return {
       topic: `${r.district_name} operativ tahlili`,
       kpis: [
@@ -300,7 +344,7 @@ export class AgentService {
           tone: 'warning',
         },
       ],
-      summary: `${r.district_name} bo‘yicha bugun ${r.daily_total} ta, bu oyda ${r.month_total} ta, yil boshidan ${r.year_total} ta ariza qayd etilgan. Ulardan ${r.initiated_total} tasi bo‘yicha jinoyat ishi qo‘zg‘atilgan, ${r.in_progress_total} tasi jarayonda.`,
+      summary: `${todayLine} Bu oyda ${r.month_total} ta, yil boshidan ${r.year_total} ta ariza qayd etilgan; ulardan ${r.initiated_total} tasi bo‘yicha jinoyat ishi qo‘zg‘atilgan, ${r.in_progress_total} tasi jarayonda.`,
       highlights: [
         `168-modda: oyda ${r.m168_month} ta, yilda ${r.m168_year} ta; 169-modda: oyda ${r.m169_month} ta, yilda ${r.m169_year} ta.`,
         `Takroriy murojaatlar: ${r.repeated_count} ta; Karta bloklangan: ${r.card_blocked} ta.`,
@@ -309,6 +353,12 @@ export class AgentService {
       facts: {
         district: r.district_name,
         dailyTotal: r.daily_total,
+        dailyFraud: r.daily_fraud,
+        dailyTheft: r.daily_theft,
+        dailyInsult: r.daily_insult,
+        dailyPhotoDistribution: r.daily_photo_distribution,
+        dailyMistakeTransfer: r.daily_mistake_transfer,
+        dailyOther: r.daily_other,
         monthTotal: r.month_total,
         yearTotal: r.year_total,
         m168Month: r.m168_month,
