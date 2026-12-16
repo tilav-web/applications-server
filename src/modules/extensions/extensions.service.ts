@@ -225,13 +225,13 @@ const DEFAULT_VOICE_MODELS: ReadonlyArray<PublicExtensionModelAsset> = [
   },
   {
     id: 'tts_uz',
-    name: "O'zbekcha ovoz (MMS-TTS)",
+    name: "O'zbekcha ovoz (Ovoz TTS v1)",
     kind: 'tts',
-    filename: 'mms-tts-uzb.onnx',
+    filename: 'ovoz-tts-v1.onnx',
     langs: ['uz'],
-    size_bytes: 114_318_253,
-    download_url: '/downloads/models/mms-tts-uzb.onnx',
-    sha256: '4ce95120a31a41a546919bc19e54bc3f57de613db306dbd36265f17fb36d2414',
+    size_bytes: 21_355_811,
+    download_url: '/downloads/models/ovoz-tts-v1.onnx',
+    sha256: '5dda4e4d24a0079c1c0fc4a0800e7ee87bffdfeb1cbb394a75830224f7806574',
     required: false,
   },
   {
@@ -276,7 +276,7 @@ const DEFAULT_EXTENSIONS: Array<Partial<Extension> & { code: string; name: strin
     description:
       'Windows kompyuterda lokal ishlaydigan ixcham yordamchi agent — ovozdan-matnga va kelajakdagi lokal modullar uchun.',
     kind: 'local_bridge',
-    version: '0.4.5',
+    version: '0.4.6',
     download_url: '/downloads/applications-agent.exe',
     is_globally_enabled: true,
     allowed_roles: Object.values(Role),
