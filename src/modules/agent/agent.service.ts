@@ -14,7 +14,7 @@ import { CriminalCasesService } from '../criminal-cases/criminal-cases.service';
 import { IntelligenceService } from '../intelligence/intelligence.service';
 import { StatisticsCacheService, type StatsDomain } from '../redis/statistics-cache.service';
 import { User } from '../users/user.entity';
-import { agentPeriodLabel } from './agent-period.util';
+import { type AgentDateRangeInput, resolveAgentRange } from './agent-period.util';
 import type { AgentPeriod } from './dto/agent-query.dto';
 
 export interface AgentKpiItem {
@@ -146,21 +146,30 @@ export class AgentService {
   async getOverview(
     period: AgentPeriod = 'month',
     currentUser?: JwtAccessPayload,
+    dates?: AgentDateRangeInput,
   ): Promise<AgentFactsResponse> {
-    return this.withCachedFacts('overview', ['applications'], { period }, 45, currentUser, () =>
-      this.computeOverview(period, currentUser),
+    const range = resolveAgentRange(period, dates?.dateFrom, dates?.dateTo);
+    return this.withCachedFacts(
+      'overview',
+      ['applications'],
+      { period, dateFrom: range.dateFrom ?? null, dateTo: range.dateTo ?? null },
+      45,
+      currentUser,
+      () => this.computeOverview(period, currentUser, dates),
     );
   }
 
   private async computeOverview(
     period: AgentPeriod,
     currentUser?: JwtAccessPayload,
+    dates?: AgentDateRangeInput,
   ): Promise<AgentFactsResponse> {
-    const periodLabel = agentPeriodLabel(period);
+    const range = resolveAgentRange(period, dates?.dateFrom, dates?.dateTo);
+    const periodLabel = range.label;
     const stats = await this.applicationsService.getStatistics(
-      period,
-      undefined,
-      undefined,
+      range.custom ? 'custom' : period,
+      range.custom ? range.dateFrom : undefined,
+      range.custom ? range.dateTo : undefined,
       currentUser,
     );
     const s = stats.summary;
@@ -228,6 +237,7 @@ export class AgentService {
       links,
       facts: {
         period: periodLabel,
+        ...(range.custom ? { date_from: range.dateFrom, date_to: range.dateTo } : {}),
         totalApplications: s.totalApplications,
         newApplications: s.newApplications,
         inProgress: s.inProgressApplications,
@@ -862,9 +872,16 @@ export class AgentService {
   async getCriminalCasesSummary(
     period: AgentPeriod = 'month',
     currentUser?: JwtAccessPayload,
+    dates?: AgentDateRangeInput,
   ): Promise<AgentFactsResponse> {
-    const periodLabel = agentPeriodLabel(period);
-    const stats = await this.criminalCasesService.getStats({ period }, currentUser);
+    const range = resolveAgentRange(period, dates?.dateFrom, dates?.dateTo);
+    const periodLabel = range.label;
+    const stats = await this.criminalCasesService.getStats(
+      range.custom
+        ? { period: 'custom', startDate: range.dateFrom, endDate: range.dateTo }
+        : { period },
+      currentUser,
+    );
     const topArticles = (stats.byArticle ?? []).slice(0, 4);
 
     const highlights: string[] = [];
@@ -900,6 +917,7 @@ export class AgentService {
       ],
       facts: {
         period: periodLabel,
+        ...(range.custom ? { date_from: range.dateFrom, date_to: range.dateTo } : {}),
         totalCases: stats.totalCases,
         solvedCases: stats.solvedCases,
         linkedCases: stats.linkedCases,

@@ -21,6 +21,7 @@ import type { JwtAccessPayload } from '../../common/types/jwt-payload.interface'
 import { AgentService } from './agent.service';
 import { AgentAnalyticsService } from './agent-analytics.service';
 import { AgentFeedbackService } from './agent-feedback.service';
+import type { AgentDateRangeInput } from './agent-period.util';
 import { AgentResourcesService } from './agent-resources.service';
 import { AGENT_REFERENCE_TYPES, AGENT_TOOLS_CATALOG } from './agent-tools.catalog';
 import {
@@ -51,6 +52,10 @@ import {
   AgentReferenceLookupDto,
   AgentTransfersQueryDto,
 } from './dto/agent-resources.dto';
+
+function rangeInput(q: { date_from?: string; date_to?: string }): AgentDateRangeInput | undefined {
+  return q.date_from || q.date_to ? { dateFrom: q.date_from, dateTo: q.date_to } : undefined;
+}
 
 /**
  * Dedicated Read-Only AI Agent API (`GET /agent/*`).
@@ -121,7 +126,7 @@ export class AgentController {
   // ---------------------------------------------------------------------------
   @Get('overview')
   getOverview(@Query() query: AgentOverviewQueryDto, @CurrentUser() user: JwtAccessPayload) {
-    return this.agentService.getOverview(query.period ?? 'month', user);
+    return this.agentService.getOverview(query.period ?? 'month', user, rangeInput(query));
   }
 
   @Get('daily-brief')
@@ -135,7 +140,12 @@ export class AgentController {
 
   @Get('topic-brief')
   getTopicBrief(@Query() query: AgentTopicBriefQueryDto, @CurrentUser() user: JwtAccessPayload) {
-    return this.resourcesService.getTopicBrief(query.topic, query.period ?? 'all', user);
+    return this.resourcesService.getTopicBrief(
+      query.topic,
+      query.period ?? 'all',
+      user,
+      rangeInput(query),
+    );
   }
 
   @Get('district')
@@ -217,7 +227,11 @@ export class AgentController {
     @Query() query: AgentOverviewQueryDto,
     @CurrentUser() user: JwtAccessPayload,
   ) {
-    return this.analyticsService.getDistrictComparison(query.period ?? 'month', user);
+    return this.analyticsService.getDistrictComparison(
+      query.period ?? 'month',
+      user,
+      rangeInput(query),
+    );
   }
 
   @Get('analytics/breakdowns')
@@ -253,7 +267,11 @@ export class AgentController {
     @Query() query: AgentOverviewQueryDto,
     @CurrentUser() user: JwtAccessPayload,
   ) {
-    return this.agentService.getCriminalCasesSummary(query.period ?? 'month', user);
+    return this.agentService.getCriminalCasesSummary(
+      query.period ?? 'month',
+      user,
+      rangeInput(query),
+    );
   }
 
   @Get('audit-summary')

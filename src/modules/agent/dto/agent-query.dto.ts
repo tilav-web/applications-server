@@ -1,10 +1,25 @@
 import { Transform } from 'class-transformer';
-import { IsIn, IsInt, IsOptional, IsString, Max, MaxLength, Min } from 'class-validator';
+import { IsIn, IsInt, IsOptional, IsString, Matches, Max, MaxLength, Min } from 'class-validator';
 
 export const ALLOWED_AGENT_PERIODS = ['today', 'week', 'month', 'year', 'all'] as const;
 export type AgentPeriod = (typeof ALLOWED_AGENT_PERIODS)[number];
 
-export class AgentOverviewQueryDto {
+const YMD_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+/** Optional explicit date range (Tashkent days); overrides `period` when present. */
+export class AgentDateRangeDto {
+  @IsOptional()
+  @IsString()
+  @Matches(YMD_RE, { message: 'date_from YYYY-MM-DD formatida bo‘lishi kerak' })
+  date_from?: string;
+
+  @IsOptional()
+  @IsString()
+  @Matches(YMD_RE, { message: 'date_to YYYY-MM-DD formatida bo‘lishi kerak' })
+  date_to?: string;
+}
+
+export class AgentOverviewQueryDto extends AgentDateRangeDto {
   @IsOptional()
   @IsIn(ALLOWED_AGENT_PERIODS)
   period?: AgentPeriod;
@@ -41,7 +56,7 @@ export class AgentEntityQueryDto {
   q!: string;
 }
 
-export class AgentTopicBriefQueryDto {
+export class AgentTopicBriefQueryDto extends AgentDateRangeDto {
   @IsString()
   @MaxLength(120)
   topic!: string;

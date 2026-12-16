@@ -11,7 +11,7 @@ import { IntelligenceService } from '../intelligence/intelligence.service';
 import { StatisticsCacheService } from '../redis/statistics-cache.service';
 import { User } from '../users/user.entity';
 import type { AgentActionLink, AgentFactsResponse, AgentKpiItem } from './agent.service';
-import { agentPeriodLabel, agentPeriodStart } from './agent-period.util';
+import { type AgentDateRangeInput, agentPeriodStart, resolveAgentRange } from './agent-period.util';
 import type {
   AgentAnomaliesQueryDto,
   AgentBreakdownQueryDto,
@@ -2549,6 +2549,7 @@ export class AgentAnalyticsService {
   async getDistrictComparison(
     period: AgentPeriod = 'month',
     currentUser?: JwtAccessPayload,
+    dates?: AgentDateRangeInput,
   ): Promise<AgentFactsResponse> {
     const { allowedIds, denyAll } = await this.resolveAllowedSet(currentUser);
     if (denyAll) {
@@ -2562,14 +2563,20 @@ export class AgentAnalyticsService {
       };
     }
 
-    return this.withAgentCache('district_comparison', allowedIds, { period }, 90, () =>
-      this.computeDistrictComparison(period, allowedIds),
+    const range = resolveAgentRange(period, dates?.dateFrom, dates?.dateTo);
+    return this.withAgentCache(
+      'district_comparison',
+      allowedIds,
+      { period, dateFrom: range.dateFrom ?? null, dateTo: range.dateTo ?? null },
+      90,
+      () => this.computeDistrictComparison(period, allowedIds, dates),
     );
   }
 
   private async computeDistrictComparison(
     period: AgentPeriod,
     allowedIds: string[] | null,
+    dates?: AgentDateRangeInput,
   ): Promise<AgentFactsResponse> {
     const denyAll = false;
     if (denyAll) {
@@ -2583,16 +2590,17 @@ export class AgentAnalyticsService {
       };
     }
 
-    const since = resolvePeriodStart(period);
-    const buildParams = (): unknown[] => {
-      const p: unknown[] = [];
-      if (since) p.push(since.toISOString());
-      if (allowedIds) p.push(allowedIds);
-      return p;
-    };
-    const sinceIdx = since ? '$1' : null;
-    const distIdx = allowedIds ? (since ? '$2' : '$1') : null;
-    const params = buildParams();
+    const range = resolveAgentRange(period, dates?.dateFrom, dates?.dateTo);
+    const since = range.start;
+    const until = range.custom ? range.end : null;
+    const params: unknown[] = [];
+    const sinceIdx = since ? `$${params.push(since.toISOString())}` : null;
+    const untilIdx = until ? `$${params.push(until.toISOString())}` : null;
+    const distIdx = allowedIds ? `$${params.push(allowedIds)}` : null;
+    const dateWhere = (col: string): string =>
+      [sinceIdx ? `AND ${col} >= ${sinceIdx}` : '', untilIdx ? `AND ${col} <= ${untilIdx}` : '']
+        .filter(Boolean)
+        .join(' ');
 
     const [distRows, appRows, ccRows, dcRows] = await Promise.all([
       this.dataSource.query<Array<{ id: string; name: string }>>(
@@ -2604,7 +2612,7 @@ export class AgentAnalyticsService {
          FROM applications a
          LEFT JOIN transfers tr ON tr.id = a.transfer_id AND tr.is_transit = false
          WHERE a.is_deleted = false AND a.district_id IS NOT NULL
-           ${sinceIdx ? `AND COALESCE(a.date, a.created_at) >= ${sinceIdx}` : ''}
+           ${dateWhere('COALESCE(a.date, a.created_at)')}
            ${distIdx ? `AND a.district_id = ANY(${distIdx}::uuid[])` : ''}
          GROUP BY a.district_id`,
         params,
@@ -2618,7 +2626,7 @@ export class AgentAnalyticsService {
                 COALESCE(SUM(cc.damage_amount), 0) AS damage
          FROM criminal_cases cc
          WHERE cc.is_deleted = false AND cc.district_id IS NOT NULL
-           ${sinceIdx ? `AND COALESCE(cc.initiated_at, cc.created_at) >= ${sinceIdx}` : ''}
+           ${dateWhere('COALESCE(cc.initiated_at, cc.created_at)')}
            ${distIdx ? `AND cc.district_id = ANY(${distIdx}::uuid[])` : ''}
          GROUP BY cc.district_id`,
         params,
@@ -2632,7 +2640,7 @@ export class AgentAnalyticsService {
                 COALESCE(SUM(dc.estimated_damage), 0) AS damage
          FROM detected_crimes dc
          WHERE dc.is_deleted = false AND dc.district_id IS NOT NULL
-           ${sinceIdx ? `AND COALESCE(dc.detected_at, dc.created_at) >= ${sinceIdx}` : ''}
+           ${dateWhere('COALESCE(dc.detected_at, dc.created_at)')}
            ${distIdx ? `AND dc.district_id = ANY(${distIdx}::uuid[])` : ''}
          GROUP BY dc.district_id`,
         params,
@@ -2675,7 +2683,7 @@ export class AgentAnalyticsService {
     const leader = rows[0];
 
     return {
-      topic: `Tumanlar kesimida 3-modul qiyosiy tahlili (${period})`,
+      topic: `Tumanlar kesimida 3-modul qiyosiy tahlili (${range.custom ? range.label : period})`,
       kpis: [
         { label: 'Jami arizalar', value: fmtNum(totalApps), tone: 'primary' },
         { label: 'Qo‘zg‘atilgan J/I', value: fmtNum(totalCc), tone: 'warning' },
@@ -2696,7 +2704,13 @@ export class AgentAnalyticsService {
             `${r.district_name}: ${r.applications_total} ariza (${fmtMoneyUzs(r.applications_damage_uzs)}), ${r.criminal_cases_total} J/I (fosh etish ${r.criminal_cases_solve_rate_pct}%), ${r.detected_crimes_total} aniqlangan`,
         ),
       links: [{ label: 'Hisobotlar markazi', route: '/reports' }],
-      facts: { period, total_districts: rows.length, districts: rows },
+      facts: {
+        period,
+        period_label: range.label,
+        ...(range.custom ? { date_from: range.dateFrom, date_to: range.dateTo } : {}),
+        total_districts: rows.length,
+        districts: rows,
+      },
     };
   }
 
@@ -2710,6 +2724,8 @@ export class AgentAnalyticsService {
   ): Promise<AgentFactsResponse> {
     const kind = query.kind ?? 'crime_methods';
     const period: AgentPeriod = query.period ?? 'all';
+    const dates: AgentDateRangeInput = { dateFrom: query.date_from, dateTo: query.date_to };
+    const range = resolveAgentRange(period, dates.dateFrom, dates.dateTo);
     const limit = Math.min(Math.max(Number(query.limit ?? 10), 1), 25);
     const allowedIds = await getAllowedDistrictIds(this.userRepo, user);
     if (allowedIds !== null && allowedIds.length === 0) {
@@ -2719,12 +2735,16 @@ export class AgentAnalyticsService {
         summary: 'Hududiy vakolatingiz doirasida mos ma’lumot topilmadi.',
         highlights: [],
         links: [{ label: 'Hisobotlar', route: '/reports' }],
-        facts: { kind, period, total_groups: 0, items: [] },
+        facts: { kind, period, period_label: range.label, total_groups: 0, items: [] },
       };
     }
 
-    return this.withAgentCache('breakdown', allowedIds, { kind, period, limit }, 60, () =>
-      this.computeAnalyticsBreakdown(kind, period, limit, allowedIds),
+    return this.withAgentCache(
+      'breakdown',
+      allowedIds,
+      { kind, period, limit, dateFrom: range.dateFrom ?? null, dateTo: range.dateTo ?? null },
+      60,
+      () => this.computeAnalyticsBreakdown(kind, period, limit, allowedIds, dates),
     );
   }
 
@@ -2733,11 +2753,19 @@ export class AgentAnalyticsService {
     period: AgentPeriod,
     limit: number,
     allowedIds: string[] | null,
+    dates?: AgentDateRangeInput,
   ): Promise<AgentFactsResponse> {
-    const since = resolvePeriodStart(period);
+    const range = resolveAgentRange(period, dates?.dateFrom, dates?.dateTo);
+    const since = range.start;
+    const until = range.custom ? range.end : null;
 
     const params: unknown[] = [];
     const sinceIdx = since ? `$${params.push(since.toISOString())}` : null;
+    const untilIdx = until ? `$${params.push(until.toISOString())}` : null;
+    const dateWhere = (col: string): string =>
+      [sinceIdx ? `AND ${col} >= ${sinceIdx}` : '', untilIdx ? `AND ${col} <= ${untilIdx}` : '']
+        .filter(Boolean)
+        .join(' ');
     const distIdx = allowedIds ? `$${params.push(allowedIds)}` : null;
     const limIdx = `$${params.push(limit)}`;
 
@@ -2762,7 +2790,7 @@ export class AgentAnalyticsService {
          INNER JOIN crime_methods cm ON cm.id = a.crime_method_id
          LEFT JOIN transfers tr ON tr.id = a.transfer_id AND tr.is_transit = false
          WHERE a.is_deleted = false
-           ${sinceIdx ? `AND COALESCE(a.date, a.created_at) >= ${sinceIdx}` : ''}
+           ${dateWhere('COALESCE(a.date, a.created_at)')}
            ${distIdx ? `AND a.district_id = ANY(${distIdx}::uuid[])` : ''}
          GROUP BY cm.id, cm.name
          ORDER BY COUNT(a.id) DESC
@@ -2780,7 +2808,7 @@ export class AgentAnalyticsService {
          LEFT JOIN districts d ON d.id = n.district_id
          LEFT JOIN transfers tr ON tr.id = a.transfer_id AND tr.is_transit = false
          WHERE a.is_deleted = false
-           ${sinceIdx ? `AND COALESCE(a.date, a.created_at) >= ${sinceIdx}` : ''}
+           ${dateWhere('COALESCE(a.date, a.created_at)')}
            ${distIdx ? `AND a.district_id = ANY(${distIdx}::uuid[])` : ''}
          GROUP BY n.id, n.name, d.name
          ORDER BY COUNT(a.id) DESC
@@ -2797,7 +2825,7 @@ export class AgentAnalyticsService {
          INNER JOIN banks b ON b.id = cd.bank_id
          LEFT JOIN applications a ON a.id = tr.application_id
          WHERE tr.is_transit = false AND (a.id IS NULL OR a.is_deleted = false)
-           ${sinceIdx ? `AND tr.created_at >= ${sinceIdx}` : ''}
+           ${dateWhere('tr.created_at')}
            ${distIdx ? `AND a.district_id = ANY(${distIdx}::uuid[])` : ''}
          GROUP BY b.id, b.name
          ORDER BY COALESCE(SUM(tr.amount), 0) DESC
@@ -2813,7 +2841,7 @@ export class AgentAnalyticsService {
          INNER JOIN payment_providers pp ON pp.id = tr.payment_provider_id
          LEFT JOIN applications a ON a.id = tr.application_id
          WHERE tr.is_transit = false AND (a.id IS NULL OR a.is_deleted = false)
-           ${sinceIdx ? `AND tr.created_at >= ${sinceIdx}` : ''}
+           ${dateWhere('tr.created_at')}
            ${distIdx ? `AND a.district_id = ANY(${distIdx}::uuid[])` : ''}
          GROUP BY pp.id, pp.name
          ORDER BY COUNT(tr.id) DESC
@@ -2829,7 +2857,7 @@ export class AgentAnalyticsService {
          INNER JOIN citizens c ON c.id = a.citizen_id
          LEFT JOIN transfers tr ON tr.id = a.transfer_id AND tr.is_transit = false
          WHERE a.is_deleted = false
-           ${sinceIdx ? `AND COALESCE(a.date, a.created_at) >= ${sinceIdx}` : ''}
+           ${dateWhere('COALESCE(a.date, a.created_at)')}
            ${distIdx ? `AND a.district_id = ANY(${distIdx}::uuid[])` : ''}
          GROUP BY c.id, c.full_name
          HAVING COUNT(a.id) >= 2
@@ -2848,7 +2876,7 @@ export class AgentAnalyticsService {
          FROM detected_crimes dc
          INNER JOIN users u ON u.id = dc.detected_by_id
          WHERE dc.is_deleted = false
-           ${sinceIdx ? `AND COALESCE(dc.detected_at, dc.created_at) >= ${sinceIdx}` : ''}
+           ${dateWhere('COALESCE(dc.detected_at, dc.created_at)')}
            ${distIdx ? `AND dc.district_id = ANY(${distIdx}::uuid[])` : ''}
          GROUP BY u.id, u.first_name, u.last_name
          ORDER BY COUNT(dc.id) DESC
@@ -2863,7 +2891,7 @@ export class AgentAnalyticsService {
          FROM detected_crimes dc
          INNER JOIN investigators inv ON inv.id = dc.investigator_id
          WHERE dc.is_deleted = false
-           ${sinceIdx ? `AND COALESCE(dc.detected_at, dc.created_at) >= ${sinceIdx}` : ''}
+           ${dateWhere('COALESCE(dc.detected_at, dc.created_at)')}
            ${distIdx ? `AND dc.district_id = ANY(${distIdx}::uuid[])` : ''}
          GROUP BY inv.id, inv.full_name, inv.rank
          ORDER BY COUNT(dc.id) DESC
@@ -2890,7 +2918,7 @@ export class AgentAnalyticsService {
       }
     }
 
-    const periodLabel = agentPeriodLabel(period);
+    const periodLabel = range.label;
     // Totals cover only the listed rows; say so when the list is cut at the limit.
     const scope = items.length >= limit ? `top-${items.length}` : 'ro‘yxat';
     const mostDamage = items.reduce<(typeof items)[number] | null>(
@@ -2928,7 +2956,14 @@ export class AgentAnalyticsService {
             `#${idx + 1} ${it.label}${it.sublabel ? ` (${it.sublabel})` : ''}: ${it.count} ta (${fmtMoneyUzs(it.damage_uzs)})`,
         ),
       links,
-      facts: { kind, period, period_label: periodLabel, total_groups: items.length, items },
+      facts: {
+        kind,
+        period,
+        period_label: periodLabel,
+        ...(range.custom ? { date_from: range.dateFrom, date_to: range.dateTo } : {}),
+        total_groups: items.length,
+        items,
+      },
     };
   }
 

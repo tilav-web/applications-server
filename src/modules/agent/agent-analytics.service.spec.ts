@@ -205,4 +205,27 @@ describe('AgentAnalyticsService (unit)', () => {
     expect(statsCache.buildScopeKey).toHaveBeenCalledWith(null);
     expect(statsCache.buildScopeKey).toHaveBeenCalledWith(['d-1']);
   });
+
+  it('bounds breakdown SQL on both sides for a custom range', async () => {
+    userRepo.findOne.mockResolvedValue({ id: 'u-sa', assigned_districts: [] });
+    await service.getAnalyticsBreakdown(
+      { kind: 'crime_methods', date_from: '2026-01-01', date_to: '2026-01-31', limit: 5 },
+      superAdmin,
+    );
+    const [sql, params] = dataSource.query.mock.calls[0] as [string, unknown[]];
+    expect(sql).toContain('>= $1');
+    expect(sql).toContain('<= $2');
+    expect(params[0]).toBe('2025-12-31T19:00:00.000Z');
+    expect(params[1]).toBe('2026-01-31T18:59:59.999Z');
+  });
+
+  it('bounds district comparison SQL for a custom range', async () => {
+    userRepo.findOne.mockResolvedValue({ id: 'u-sa', assigned_districts: [] });
+    await service.getDistrictComparison('month', superAdmin, {
+      dateFrom: '2026-01-01',
+      dateTo: '2026-01-31',
+    });
+    const sqls = dataSource.query.mock.calls.map((c) => c[0] as string);
+    expect(sqls.some((q) => q.includes('<= $2'))).toBe(true);
+  });
 });

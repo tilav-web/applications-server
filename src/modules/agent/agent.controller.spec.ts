@@ -172,7 +172,7 @@ describe('AgentController & Agent Resource DTO validation', () => {
     );
     expect(analyticsService.getApplicationRelationsBrief).toHaveBeenCalledWith(uuid, user);
     expect(analyticsService.getRadarBrief).toHaveBeenCalledTimes(1);
-    expect(analyticsService.getDistrictComparison).toHaveBeenCalledWith('month', user);
+    expect(analyticsService.getDistrictComparison).toHaveBeenCalledWith('month', user, undefined);
 
     await controller.findAllApplications({ min_loss: 50_000_000 }, user);
     await controller.findOneApplication(uuid, user);
@@ -191,11 +191,11 @@ describe('AgentController & Agent Resource DTO validation', () => {
     await controller.findAllIdentifiers({ type: 'telegram' }, user);
     await controller.findOneIdentifier(uuid, user);
 
-    expect(agentService.getOverview).toHaveBeenCalledWith('month', user);
+    expect(agentService.getOverview).toHaveBeenCalledWith('month', user, undefined);
     expect(resourcesService.getDailyBrief).toHaveBeenCalledWith(user, null);
-    expect(resourcesService.getTopicBrief).toHaveBeenCalledWith('APK', 'today', user);
+    expect(resourcesService.getTopicBrief).toHaveBeenCalledWith('APK', 'today', user, undefined);
     expect(agentService.searchEntities).toHaveBeenCalledWith('8600', 8, user);
-    expect(agentService.getCriminalCasesSummary).toHaveBeenCalledWith('week', user);
+    expect(agentService.getCriminalCasesSummary).toHaveBeenCalledWith('week', user, undefined);
     expect(resourcesService.lookupReference).toHaveBeenCalledWith(
       'districts',
       { search: 'Qarshi' },

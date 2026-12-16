@@ -12,7 +12,7 @@ import {
   Min,
 } from 'class-validator';
 
-import type { AgentPeriod } from './agent-query.dto';
+import { AgentDateRangeDto, type AgentPeriod } from './agent-query.dto';
 
 const VALID_PERIODS: readonly AgentPeriod[] = ['today', 'week', 'month', 'year', 'all'];
 const VALID_ENTITY_TYPES = ['card', 'phone', 'identifier', 'citizen', 'all'] as const;
@@ -217,7 +217,7 @@ export const VALID_BREAKDOWN_KINDS = [
 
 export type AgentBreakdownKind = (typeof VALID_BREAKDOWN_KINDS)[number];
 
-export class AgentBreakdownQueryDto {
+export class AgentBreakdownQueryDto extends AgentDateRangeDto {
   @IsOptional()
   @IsIn(VALID_BREAKDOWN_KINDS)
   kind?: AgentBreakdownKind = 'crime_methods';

@@ -10,7 +10,11 @@ import {
 } from '../../common/utils/district-scope.util';
 import { normalizeForDualScriptSearch } from '../../common/utils/dual-script-search.util';
 import { escapeLikePattern } from '../../common/utils/normalization.util';
-import { tashkentDayEnd, tashkentDayStart } from '../../common/utils/tashkent-date.util';
+import {
+  tashkentDayEnd,
+  tashkentDayStart,
+  toTashkentYmd,
+} from '../../common/utils/tashkent-date.util';
 import { Application } from '../applications/application.entity';
 import { Citizen } from '../applications/citizens/citizen.entity';
 import { Crime } from '../applications/crimes/crime.entity';
@@ -35,7 +39,7 @@ import { DigitalIdentifierEntity } from '../intelligence/entities/digital-identi
 import { PhoneEntity } from '../intelligence/entities/phone.entity';
 import { IntelligenceService } from '../intelligence/intelligence.service';
 import { User } from '../users/user.entity';
-import { agentPeriodLabel, agentPeriodStartYmd } from './agent-period.util';
+import { type AgentDateRangeInput, resolveAgentRange } from './agent-period.util';
 import { AGENT_REFERENCE_TYPES } from './agent-tools.catalog';
 import type {
   AgentApplicationsQueryDto,
@@ -1408,19 +1412,31 @@ export class AgentResourcesService {
     rawTopic: string,
     period: 'today' | 'week' | 'month' | 'year' | 'all' = 'all',
     currentUser: JwtAccessPayload,
+    dates?: AgentDateRangeInput,
   ) {
     const topic = rawTopic.trim();
     if (!topic) {
       throw new BadRequestException("Qidiruv mavzusi (topic) bo'sh bo'lishi mumkin emas");
     }
 
-    const dateFrom = agentPeriodStartYmd(period);
+    const range = resolveAgentRange(period, dates?.dateFrom, dates?.dateTo);
+    const dateFrom = range.start ? toTashkentYmd(range.start) : undefined;
+    const dateTo = range.custom && range.end ? toTashkentYmd(range.end) : undefined;
 
     const [methodsRef, appsRes, casesRes, detectedRes] = await Promise.all([
       this.lookupReference('crime-methods', { search: topic, limit: 5 }, currentUser),
-      this.findAllApplications({ search: topic, date_from: dateFrom, limit: 10 }, currentUser),
-      this.findAllCriminalCases({ search: topic, date_from: dateFrom, limit: 10 }, currentUser),
-      this.findAllDetectedCrimes({ search: topic, date_from: dateFrom, limit: 10 }, currentUser),
+      this.findAllApplications(
+        { search: topic, date_from: dateFrom, date_to: dateTo, limit: 10 },
+        currentUser,
+      ),
+      this.findAllCriminalCases(
+        { search: topic, date_from: dateFrom, date_to: dateTo, limit: 10 },
+        currentUser,
+      ),
+      this.findAllDetectedCrimes(
+        { search: topic, date_from: dateFrom, date_to: dateTo, limit: 10 },
+        currentUser,
+      ),
     ]);
 
     // Extract unique affected citizens from matched applications
@@ -1434,7 +1450,7 @@ export class AgentResourcesService {
     }
     const affectedCitizens = Array.from(seenCitizens.values());
 
-    const periodLabel = agentPeriodLabel(period);
+    const periodLabel = range.label;
 
     const matchedMethodNames = methodsRef.items
       .map((m) => (typeof m.name === 'string' ? m.name : ''))
@@ -1516,6 +1532,7 @@ export class AgentResourcesService {
       facts: {
         topic,
         period: periodLabel,
+        ...(range.custom ? { date_from: dateFrom, date_to: dateTo } : {}),
         matched_crime_methods: methodsRef.items,
         applications_total: appsRes.total,
         applications_sample: appsRes.items.slice(0, 5),

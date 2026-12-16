@@ -86,6 +86,27 @@ describe('AgentService', () => {
     expect(res.facts.totalApplications).toBe(42);
   });
 
+  it('passes a custom date range to statistics and labels it', async () => {
+    applicationsService.getStatistics.mockResolvedValue({
+      summary: { totalApplications: 7, totalLoss: 0 },
+      byDistrict: [],
+      byCrime: [],
+    });
+    const res = await service.getOverview('month', user, {
+      dateFrom: '2026-01-01',
+      dateTo: '2026-01-31',
+    });
+    expect(applicationsService.getStatistics).toHaveBeenCalledWith(
+      'custom',
+      '2026-01-01',
+      '2026-01-31',
+      user,
+    );
+    expect(res.topic).toContain('2026-yil yanvar');
+    expect(res.facts.date_from).toBe('2026-01-01');
+    expect(res.facts.date_to).toBe('2026-01-31');
+  });
+
   it('resolves card dossier in one call via getEntityBriefByQuery', async () => {
     intelligenceService.globalSearch.mockResolvedValue({
       totalCount: 1,
