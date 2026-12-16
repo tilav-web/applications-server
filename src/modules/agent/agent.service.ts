@@ -823,7 +823,7 @@ export class AgentService {
     const fraudSummary =
       fraudsterCards.length > 0
         ? ` Firibgar kartasi: ${fraudsterCards[0].cardNumber}${fraudsterCards[0].holder ? ` (${fraudsterCards[0].holder})` : ''}.`
-        : '';
+        : ' Firibgar kartasi kiritilmagan.';
 
     return {
       topic: `Ariza № ${app.application_number || id.slice(0, 8)} tahlili`,

@@ -270,7 +270,7 @@ describe('AgentService', () => {
       applicationsService.getRelations.mockResolvedValue(null);
       const res = await service.getApplicationBrief('app-2', user);
       expect(res.highlights).toContain('Firibgar kartasi kiritilmagan.');
-      expect(res.summary).not.toContain('Firibgar kartasi');
+      expect(res.summary).toContain('Firibgar kartasi kiritilmagan.');
       expect(res.facts.fraudsterCards).toEqual([]);
     });
   });
