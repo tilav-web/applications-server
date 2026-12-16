@@ -759,6 +759,35 @@ export class AgentService {
     const currentLoss = rel?.stats?.current_app_loss ?? Number(app.transfer?.amount ?? 0);
     const totalLinkedLoss = rel?.stats?.total_linked_loss ?? currentLoss;
 
+    const cardRels = rel?.card_relations ?? [];
+    const fraudsterCards: Array<{
+      id: string;
+      cardNumber: string;
+      holder: string | null;
+      bank: string | null;
+      otherApplications: number;
+    }> = [];
+    const seenCards = new Set<string>();
+    const receiverCandidates = [
+      app.transfer?.receiver_card,
+      ...(app.custom_fields ?? []).map((cf) => cf.transfer?.receiver_card),
+    ];
+    for (const c of receiverCandidates) {
+      if (!c?.id || seenCards.has(c.id)) continue;
+      seenCards.add(c.id);
+      const cardNumber = (c.card_number ?? '').trim();
+      if (!cardNumber) continue;
+      const relEntry = cardRels.find((r) => r.card?.id === c.id);
+      fraudsterCards.push({
+        id: c.id,
+        cardNumber,
+        holder: c.full_name?.trim() || c.citizen?.full_name?.trim() || null,
+        bank: c.bank?.name ?? null,
+        otherApplications: (relEntry?.linked_applications ?? []).filter((a) => a.id !== id).length,
+      });
+      if (fraudsterCards.length >= 3) break;
+    }
+
     const highlights: string[] = [];
     if (app.citizen?.full_name) {
       highlights.push(
@@ -778,6 +807,24 @@ export class AgentService {
       highlights.push('Ushbu ariza bo‘yicha boshqa arizalar bilan kesishuv aniqlanmagan.');
     }
 
+    if (fraudsterCards.length === 0) {
+      highlights.push('Firibgar kartasi kiritilmagan.');
+    }
+    for (const fc of fraudsterCards) {
+      const meta = [fc.holder, fc.bank].filter(Boolean).join(', ');
+      highlights.push(
+        `Firibgar kartasi: ${fc.cardNumber}${meta ? ` (${meta})` : ''}.${
+          fc.otherApplications > 0
+            ? ` Shu karta yana ${fc.otherApplications} ta boshqa arizada uchraydi.`
+            : ''
+        }`,
+      );
+    }
+    const fraudSummary =
+      fraudsterCards.length > 0
+        ? ` Firibgar kartasi: ${fraudsterCards[0].cardNumber}${fraudsterCards[0].holder ? ` (${fraudsterCards[0].holder})` : ''}.`
+        : '';
+
     return {
       topic: `Ariza № ${app.application_number || id.slice(0, 8)} tahlili`,
       kpis: [
@@ -794,9 +841,15 @@ export class AgentService {
           tone: 'primary',
         },
       ],
-      summary: `Ariza ${app.application_number ? `№ ${app.application_number}` : ''} (${app.citizen?.full_name || 'Fuqaro'}, ${app.district?.name || 'Hudud'}) bo‘yicha zarar ${fmtMoneyUzs(currentLoss)}. Boshqa ishlar bilan ${linkedCount} ta bog‘liqlik mavjud.`,
+      summary: `Ariza ${app.application_number ? `№ ${app.application_number}` : ''} (${app.citizen?.full_name || 'Fuqaro'}, ${app.district?.name || 'Hudud'}) bo‘yicha zarar ${fmtMoneyUzs(currentLoss)}. Boshqa ishlar bilan ${linkedCount} ta bog‘liqlik mavjud.${fraudSummary}`,
       highlights,
-      links: [{ label: 'Bog‘liqliklar grafigi', route: `/applications/${id}/relations` }],
+      links: [
+        { label: 'Bog‘liqliklar grafigi', route: `/applications/${id}/relations` },
+        ...fraudsterCards.map((fc) => ({
+          label: `Karta ${fc.cardNumber}`,
+          route: `/cards/${fc.id}`,
+        })),
+      ],
       facts: {
         applicationNumber: app.application_number,
         status: app.application_status?.name || app.status,
@@ -808,6 +861,7 @@ export class AgentService {
         linkedApplicationsCount: linkedCount,
         totalLinkedLossUzs: totalLinkedLoss,
         fabulaExcerpt: (app.description || '').slice(0, 400),
+        fraudsterCards,
       },
     };
   }

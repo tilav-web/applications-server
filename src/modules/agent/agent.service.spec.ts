@@ -221,4 +221,57 @@ describe('AgentService', () => {
     expect(res.facts.instant).toBe(true);
     expect(res.links[0].route).toBe('/applications/app-5');
   });
+  describe('getApplicationBrief fraudster card', () => {
+    const base = {
+      application_number: 'A-1',
+      citizen: { full_name: 'Ali Valiyev' },
+      district: { name: 'Chilonzor' },
+      description: 'fabula',
+    };
+
+    it('lists receiver card, other-application count, link and summary', async () => {
+      applicationsService.findOne.mockResolvedValue({
+        ...base,
+        transfer: {
+          amount: 1000,
+          receiver_card: {
+            id: 'card-1',
+            card_number: '8600123412341234',
+            full_name: 'Ism Familiya',
+            bank: { name: 'Xalq banki' },
+          },
+        },
+      });
+      applicationsService.getRelations.mockResolvedValue({
+        stats: { total_linked_applications: 2, total_linked_loss: 5000, current_app_loss: 1000 },
+        card_relations: [
+          { card: { id: 'card-1' }, linked_applications: [{ id: 'x1' }, { id: 'x2' }] },
+        ],
+      });
+      const res = await service.getApplicationBrief('app-1', user);
+      expect(res.highlights).toContain(
+        'Firibgar kartasi: 8600123412341234 (Ism Familiya, Xalq banki). Shu karta yana 2 ta boshqa arizada uchraydi.',
+      );
+      expect(res.summary).toContain(' Firibgar kartasi: 8600123412341234 (Ism Familiya).');
+      expect(res.links.some((l) => l.route === '/cards/card-1')).toBe(true);
+      expect(res.facts.fraudsterCards).toEqual([
+        {
+          id: 'card-1',
+          cardNumber: '8600123412341234',
+          holder: 'Ism Familiya',
+          bank: 'Xalq banki',
+          otherApplications: 2,
+        },
+      ]);
+    });
+
+    it('reports missing fraudster card', async () => {
+      applicationsService.findOne.mockResolvedValue({ ...base, transfer: null });
+      applicationsService.getRelations.mockResolvedValue(null);
+      const res = await service.getApplicationBrief('app-2', user);
+      expect(res.highlights).toContain('Firibgar kartasi kiritilmagan.');
+      expect(res.summary).not.toContain('Firibgar kartasi');
+      expect(res.facts.fraudsterCards).toEqual([]);
+    });
+  });
 });
