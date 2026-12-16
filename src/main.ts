@@ -6,6 +6,7 @@ import helmet from 'helmet';
 
 import { AppModule } from './app.module';
 import { ServerErrorAlertService } from './modules/notifications/server-error-alert.service';
+import { setupSwagger } from './swagger';
 
 async function bootstrap() {
   const logger = new Logger('Bootstrap');
@@ -79,6 +80,8 @@ async function bootstrap() {
       });
     });
   }
+
+  setupSwagger(app);
 
   await app.listen(process.env.PORT ?? 3000);
 }
