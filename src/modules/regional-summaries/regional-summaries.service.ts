@@ -695,6 +695,23 @@ export class RegionalSummariesService {
     return { stream, fileName: summary.file_name };
   }
 
+  /** Shu sanadagi (foydalanuvchiga ko'rinadigan) eng so'nggi yangilangan svodka ID'si */
+  async findLatestIdByDate(date: string, user: JwtAccessPayload): Promise<string | null> {
+    if (!isValidYmd(date))
+      throw new BadRequestException('Sana YYYY-MM-DD formatida bo‘lishi kerak');
+    const actor = await this.resolveActor(user);
+    if (!actor.isAdmin && !actor.userId) return null;
+    const qb = this.summaryRepo
+      .createQueryBuilder('s')
+      .select('s.id', 'id')
+      .where('s.summary_date = :date', { date })
+      .orderBy('s.updated_at', 'DESC')
+      .limit(1);
+    if (!actor.isAdmin) qb.andWhere('s.created_by_id = :me', { me: actor.userId });
+    const row = await qb.getRawOne<{ id: string }>();
+    return row?.id ?? null;
+  }
+
   /** Kengaytirish uchun: ruxsat tekshiriladi, joriy versiya fayli xotiraga o'qiladi */
   async loadCurrentFileBuffer(
     id: string,

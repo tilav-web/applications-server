@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import PizZip from 'pizzip';
 import type { Repository } from 'typeorm';
@@ -10,6 +10,7 @@ import { User } from '../users/user.entity';
 import { RegionalSummariesService, type SummaryAuditCtx } from './regional-summaries.service';
 import {
   bodyBlocks,
+  buildAppealsSectionXml,
   convertTextsToLatin,
   districtKeyFromName,
   type EnrichCandidate,
@@ -50,6 +51,8 @@ SELECT
     WHERE t.application_id = a.id AND cd.card_number IS NOT NULL
   ), '[]'::json) AS cards,
   cm.name AS crime_method,
+  cr.title AS crime_title,
+  a.repeat_type,
   oc.name AS occupation,
   wp.name AS workplace,
   a.officer_notes,
@@ -79,6 +82,7 @@ SELECT
 FROM applications a
 LEFT JOIN citizens c ON c.id = a.citizen_id
 LEFT JOIN crime_methods cm ON cm.id = a.crime_method_id
+LEFT JOIN crimes cr ON cr.id = a.crime_id
 LEFT JOIN occupations oc ON oc.id = c.occupation_id
 LEFT JOIN workplaces wp ON wp.id = COALESCE(a.workplace_id, c.workplace_id)
 LEFT JOIN awareness_statuses aw ON aw.id = a.awareness_status_id
@@ -104,8 +108,36 @@ export class SvodkaEnrichService {
     private readonly usersRepo: Repository<User>,
   ) {}
 
-  async buildEnrichedFile(
+  /** To'liq svodka (o'zgarishsiz), faqat IT murojaatlari ostiga maydonlar qo'shilgan */
+  buildEnrichedFile(
     id: string,
+    scriptRaw: string | undefined,
+    user: JwtAccessPayload,
+    ctx: SummaryAuditCtx,
+  ): Promise<EnrichedFile> {
+    return this.build(id, 'full', scriptRaw, user, ctx);
+  }
+
+  /**
+   * "Мурожаатлар" hujjati: shu sanadagi svodkadan faqat IT murojaatlari bo'limi
+   * (asl ko'rinishda) + tepada jadval + har bir ariza ostida maydonlar.
+   */
+  async buildAppealsFile(
+    date: string | undefined,
+    scriptRaw: string | undefined,
+    user: JwtAccessPayload,
+    ctx: SummaryAuditCtx,
+  ): Promise<EnrichedFile> {
+    const id = await this.summaries.findLatestIdByDate(date || '', user);
+    if (!id) {
+      throw new NotFoundException('Bu sanaga viloyat svodkasi yuklanmagan');
+    }
+    return this.build(id, 'section', scriptRaw, user, ctx);
+  }
+
+  private async build(
+    id: string,
+    mode: 'full' | 'section',
     scriptRaw: string | undefined,
     user: JwtAccessPayload,
     ctx: SummaryAuditCtx,
@@ -131,16 +163,29 @@ export class SvodkaEnrichService {
     }
 
     const matches = await this.matchEntries(section.entries, summary.summary_date, user);
-    const result = enrichDocumentXml(xml, section, matches, script);
+    const date = String(summary.summary_date).slice(0, 10);
+    const result =
+      mode === 'full'
+        ? enrichDocumentXml(xml, section, matches, script)
+        : buildAppealsSectionXml(xml, section, matches, script, date);
     zip.file('word/document.xml', result.xml);
     if (script === 'lotin') this.convertOtherParts(zip);
 
-    await this.summaries.logEnrichedDownload(user, ctx, summary, { script, ...result.stats });
+    await this.summaries.logEnrichedDownload(user, ctx, summary, {
+      mode,
+      script,
+      ...result.stats,
+    });
 
+    const dmy = date.split('-').reverse().join('.');
     const base = summary.file_name.replace(/\.docx$/i, '') || summary.title;
+    const fileName =
+      mode === 'full'
+        ? `${base} (${script === 'lotin' ? 'kengaytirilgan, lotin' : 'кенгайтирилган'}).docx`
+        : `${dmy} ${script === 'lotin' ? 'Murojaatlar' : 'Мурожаатлар'}.docx`;
     return {
       buffer: zip.generate({ type: 'nodebuffer', compression: 'DEFLATE' }),
-      fileName: `${base} (кенгайтирилган${script === 'lotin' ? ', lotin' : ''}).docx`,
+      fileName,
       stats: result.stats,
     };
   }

@@ -40,7 +40,7 @@ import {
   RegionalSummariesService,
   type SummaryAuditCtx,
 } from './regional-summaries.service';
-import { SvodkaEnrichService } from './svodka-enrich.service';
+import { type EnrichedFile, SvodkaEnrichService } from './svodka-enrich.service';
 
 const SUMMARY_UPLOAD_OPTIONS = {
   limits: { fileSize: MAX_SUMMARY_FILE_BYTES, files: 1 },
@@ -81,6 +81,20 @@ function sendDocx(res: Response, stream: Readable, fileName: string): void {
   stream.pipe(res);
 }
 
+function sendEnriched(res: Response, file: EnrichedFile): void {
+  const safeAscii = file.fileName.replace(/[\r\n"\\]/g, '_').replace(/[^\x20-\x7E]/g, '_');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Cache-Control', 'private, no-store');
+  res.setHeader('Content-Type', DOCX_MIME);
+  res.setHeader(
+    'Content-Disposition',
+    `attachment; filename="${safeAscii}"; filename*=UTF-8''${encodeURIComponent(file.fileName)}`,
+  );
+  res.setHeader('X-Enrich-Stats', JSON.stringify(file.stats));
+  res.setHeader('Access-Control-Expose-Headers', 'X-Enrich-Stats, Content-Disposition');
+  res.send(file.buffer);
+}
+
 @Controller('regional-summaries')
 export class RegionalSummariesController {
   constructor(
@@ -100,6 +114,29 @@ export class RegionalSummariesController {
   @UseGuards(JwtAuthGuard)
   uploaders(@Req() req: AuthenticatedRequest) {
     return this.service.listUploaders(requireUser(req));
+  }
+
+  /**
+   * "Мурожаатлар" hujjati: shu sanadagi svodkadan IT murojaatlari bo'limi, tizim
+   * ma'lumotlari bilan. ?date=YYYY-MM-DD&script=krill|lotin. (':id' route'laridan oldin)
+   */
+  @Get('appeals')
+  @UseGuards(JwtAuthGuard)
+  async downloadAppeals(
+    @Query('date') date: string | undefined,
+    @Query('script') script: string | undefined,
+    @Req() req: AuthenticatedRequest,
+    @Res() res: Response,
+  ) {
+    sendEnriched(
+      res,
+      await this.enrichService.buildAppealsFile(
+        date,
+        script,
+        requireUser(req),
+        auditCtx(req as unknown as Request),
+      ),
+    );
   }
 
   @Post()
@@ -191,23 +228,15 @@ export class RegionalSummariesController {
     @Req() req: AuthenticatedRequest,
     @Res() res: Response,
   ) {
-    const { buffer, fileName, stats } = await this.enrichService.buildEnrichedFile(
-      id,
-      script,
-      requireUser(req),
-      auditCtx(req as unknown as Request),
+    sendEnriched(
+      res,
+      await this.enrichService.buildEnrichedFile(
+        id,
+        script,
+        requireUser(req),
+        auditCtx(req as unknown as Request),
+      ),
     );
-    const safeAscii = fileName.replace(/[\r\n"\\]/g, '_').replace(/[^\x20-\x7E]/g, '_');
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Cache-Control', 'private, no-store');
-    res.setHeader('Content-Type', DOCX_MIME);
-    res.setHeader(
-      'Content-Disposition',
-      `attachment; filename="${safeAscii}"; filename*=UTF-8''${encodeURIComponent(fileName)}`,
-    );
-    res.setHeader('X-Enrich-Stats', JSON.stringify(stats));
-    res.setHeader('Access-Control-Expose-Headers', 'X-Enrich-Stats, Content-Disposition');
-    res.send(buffer);
   }
 
   @Get(':id/versions')

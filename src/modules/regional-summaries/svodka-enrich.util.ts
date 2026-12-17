@@ -120,6 +120,8 @@ export interface SvodkaEntry {
 }
 
 export interface SvodkaItSection {
+  /** Bo'lim sarlavhasi ("АХБОРОТ ... МУРОЖААТЛАР – 25 та.") */
+  heading: BodyBlock;
   declared: number | null;
   entries: SvodkaEntry[];
 }
@@ -139,7 +141,11 @@ export function parseItSection(blocks: BodyBlock[]): SvodkaItSection | null {
   let i = blocks.findIndex((b) => b.tag === 'w:p' && SECTION_HEAD_RE.test(latinKey(b.text)));
   if (i < 0) return null;
   const declared = /-\s*(\d+)\s*TA\.?$/.exec(latinKey(blocks[i].text));
-  const section: SvodkaItSection = { declared: declared ? Number(declared[1]) : null, entries: [] };
+  const section: SvodkaItSection = {
+    heading: blocks[i],
+    declared: declared ? Number(declared[1]) : null,
+    entries: [],
+  };
 
   let district: string | null = null;
   let entry: SvodkaEntry | null = null;
@@ -187,6 +193,9 @@ export interface EnrichCandidate {
   citizen_name: string | null;
   cards: string[];
   crime_method: string | null;
+  /** Jinoyat turi (Firibgarlik, O'g'rilik, Boshqa) — hisobot jadvali uchun */
+  crime_title: string | null;
+  repeat_type: string | null;
   occupation: string | null;
   workplace: string | null;
   officer_notes: string | null;
@@ -411,27 +420,167 @@ export function convertTextsToLatin(xml: string): string {
   );
 }
 
-export function enrichDocumentXml(
-  xml: string,
-  section: SvodkaItSection,
-  matches: Map<SvodkaEntry, NumberMatch[]>,
-  script: ReportScript,
-): { xml: string; stats: EnrichStats } {
+function statsOf(matches: Map<SvodkaEntry, NumberMatch[]>): EnrichStats {
   const all = [...matches.values()].flat();
-  const stats: EnrichStats = {
+  return {
     total: all.length,
     matched: all.filter((m) => m.status === 'MATCHED' || m.status === 'OTHER_DISTRICT').length,
     nameMismatch: all.filter((m) => m.status === 'NAME_MISMATCH').length,
     notFound: all.filter((m) => m.status === 'NOT_FOUND').length,
   };
-  const inserts = section.entries.map((e) => {
+}
+
+function fieldInserts(
+  section: SvodkaItSection,
+  matches: Map<SvodkaEntry, NumberMatch[]>,
+  script: ReportScript,
+): Array<{ at: number; xml: string }> {
+  return section.entries.map((e) => {
     const ms = matches.get(e) || [];
     return {
       at: e.lastBlock.end,
       xml: ms.map((m) => fieldParagraphs(m, ms.length > 1, script)).join(''),
     };
   });
-  let out = insertAfterBlocks(xml, inserts);
+}
+
+/** To'liq svodka: hujjat o'zgarmaydi, faqat IT murojaatlari ostiga maydonlar qo'shiladi */
+export function enrichDocumentXml(
+  xml: string,
+  section: SvodkaItSection,
+  matches: Map<SvodkaEntry, NumberMatch[]>,
+  script: ReportScript,
+): { xml: string; stats: EnrichStats } {
+  let out = insertAfterBlocks(xml, fieldInserts(section, matches, script));
+  if (script === 'lotin') out = convertTextsToLatin(out);
+  return { xml: out, stats: statsOf(matches) };
+}
+
+// ───────────────────────── faqat IT murojaatlari bo'limi ─────────────────────────
+
+function plainPara(runs: string, align?: 'center' | 'right'): string {
+  return `<w:p>${align ? `<w:pPr><w:jc w:val="${align}"/></w:pPr>` : ''}${runs}</w:p>`;
+}
+
+function multiline(lines: string[], o: RunOpts = {}): string {
+  return lines
+    .map((line, i) => run(line, o).replace('<w:t ', `${i > 0 ? '<w:br/>' : ''}<w:t `))
+    .join('');
+}
+
+function countTable(rows: Array<[string, string[], RunOpts?]>): string {
+  const border = (side: string) =>
+    `<w:${side} w:val="single" w:sz="4" w:space="0" w:color="000000"/>`;
+  const borders = ['top', 'left', 'bottom', 'right', 'insideH', 'insideV'].map(border).join('');
+  const cell = (content: string) =>
+    `<w:tc><w:tcPr><w:tcW w:w="4672" w:type="dxa"/></w:tcPr>${content}</w:tc>`;
+  const body = rows
+    .map(
+      ([left, right, o]) =>
+        `<w:tr>${cell(plainPara(run(left, o)))}${cell(plainPara(multiline(right.length ? right : ['—'], o)))}</w:tr>`,
+    )
+    .join('');
+  return (
+    `<w:tbl><w:tblPr><w:tblW w:w="9344" w:type="dxa"/><w:tblBorders>${borders}</w:tblBorders>` +
+    `<w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid><w:gridCol w:w="4672"/><w:gridCol w:w="4672"/></w:tblGrid>` +
+    `${body}</w:tbl>`
+  );
+}
+
+/**
+ * "Мурожаатлар" hujjati: svodkadagi IT murojaatlari bo'limining o'zi (asl formatlash bilan),
+ * tepasida sana va tizim ma'lumotlari bo'yicha jadval, har bir ariza ostida maydonlar.
+ * "16.12.2026 Мурожаатлар.docx" namunasidagi tuzilma.
+ */
+export function buildAppealsSectionXml(
+  xml: string,
+  section: SvodkaItSection,
+  matches: Map<SvodkaEntry, NumberMatch[]>,
+  script: ReportScript,
+  summaryDate: string,
+): { xml: string; stats: EnrichStats } {
+  const blocks = bodyBlocks(xml);
+  const bodyOpen = /<w:body(?:\s[^>]*)?>/.exec(xml)!;
+  const head = xml.slice(0, bodyOpen.index + bodyOpen[0].length);
+  const tail = xml.slice(xml.lastIndexOf('</w:body>'));
+  const sectPr = blocks.find((b) => b.tag === 'w:sectPr');
+
+  // Bo'lim: sarlavhadan keyingi blokdan oxirgi arizaning oxirigacha (asl XML)
+  const from = section.heading.end;
+  const to = section.entries.length
+    ? section.entries[section.entries.length - 1].lastBlock.end
+    : section.heading.end;
+  const inserts = fieldInserts(section, matches, script).map((i) => ({ ...i, at: i.at - from }));
+  const body = insertAfterBlocks(xml.slice(from, to), inserts);
+
+  // Jadval: tizimdagi jinoyat turi / usul / takroriylik bo'yicha
+  const crime = new Map<string, number>();
+  const noCrime = new Map<string, number>();
+  const crimeTitles = new Set<string>();
+  let crimeTotal = 0;
+  let noCrimeTotal = 0;
+  const all = [...matches.values()].flat();
+  for (const m of all) {
+    const a = m.application;
+    if (!a || m.status === 'NAME_MISMATCH' || m.status === 'NOT_FOUND') continue;
+    const bump = (map: Map<string, number>, k: string) => map.set(k, (map.get(k) || 0) + 1);
+    const title = latinKey(a.crime_title || '');
+    if (title && title !== 'BOSHQA') {
+      crimeTotal += 1;
+      crimeTitles.add(a.crime_title as string);
+      bump(crime, a.crime_method || 'Усул киритилмаган');
+    } else {
+      noCrimeTotal += 1;
+      bump(
+        noCrime,
+        a.repeat_type === 'REPEAT' ? 'Такрорий' : a.crime_method || 'Усул киритилмаган',
+      );
+    }
+  }
+  const stats = statsOf(matches);
+  const ta = label('та', script);
+  const lines = (map: Map<string, number>) =>
+    [...map.entries()]
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+      .map(([k, n]) => `${toScript(k, script)} – ${n} ${ta}`);
+  const names = [...crimeTitles]
+    .sort()
+    .map((t) => toScript(t, script))
+    .join(', ');
+
+  const rows: Array<[string, string[], RunOpts?]> = [
+    [
+      `${label('Банк пластик картасидан пулларни ўзлаштирилиши', script)}${names ? ` (${names})` : ''} ${label('билан боғлиқ', script)} – ${crimeTotal} ${ta}`,
+      lines(crime),
+    ],
+    [
+      `${label('Банк пластик картасидан пулларни ўзлаштирилишида жиноят ҳолати мавжуд бўлмаган', script)} – ${noCrimeTotal} ${ta}`,
+      lines(noCrime),
+    ],
+  ];
+  if (stats.notFound + stats.nameMismatch > 0) {
+    rows.push([
+      `${label('Тизимда аниқланмаган', script)} – ${stats.notFound + stats.nameMismatch} ${ta}`,
+      [
+        stats.notFound ? `${label('Ариза топилмади', script)} – ${stats.notFound} ${ta}` : '',
+        stats.nameMismatch
+          ? `${label('Фуқаро мос эмас', script)} – ${stats.nameMismatch} ${ta}`
+          : '',
+      ].filter(Boolean),
+      { color: 'FF0000' },
+    ]);
+  }
+
+  const [y, mo, d] = summaryDate.slice(0, 10).split('-');
+  const headingXml = xml.slice(section.heading.start, section.heading.end);
+  let out =
+    head +
+    headingXml +
+    plainPara(run(`${d}.${mo}.${y} ${label('йил', script)}`, { bold: true }), 'right') +
+    countTable(rows) +
+    body +
+    (sectPr ? xml.slice(sectPr.start, sectPr.end) : '') +
+    tail;
   if (script === 'lotin') out = convertTextsToLatin(out);
   return { xml: out, stats };
 }

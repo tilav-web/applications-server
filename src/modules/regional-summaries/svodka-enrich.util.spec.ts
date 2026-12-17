@@ -1,5 +1,6 @@
 import {
   bodyBlocks,
+  buildAppealsSectionXml,
   convertTextsToLatin,
   districtKeyFromName,
   type EnrichCandidate,
@@ -45,6 +46,8 @@ function cand(over: Partial<EnrichCandidate>): EnrichCandidate {
     citizen_name: 'Шарипова Маржона Толибкизи',
     cards: [],
     crime_method: "Pul ko'paytirish",
+    crime_title: 'Firibgarlik',
+    repeat_type: 'PRIMARY',
     occupation: 'Uy bekasi',
     workplace: null,
     officer_notes: 'Telegram orqali tanishgan',
@@ -174,5 +177,61 @@ describe('svodka-enrich util', () => {
     expect(bodyBlocks(`<w:body>${convertTextsToLatin(xml)}</w:body>`)[0].text).toBe(
       'E-56816. Qarshi shahar',
     );
+  });
+
+  it('builds the appeals-only document from the svodka section', () => {
+    const section = parseItSection(bodyBlocks(XML))!;
+    const [e1, e2, e3] = section.entries;
+    const c1 = cand({});
+    const c2 = cand({
+      application_number: 'M0110401/2026-56845',
+      number: '56845',
+      citizen_name: 'Очилова Хуршида',
+      crime_title: 'Boshqa',
+      crime_method: "Boshqa yo'llar orqali",
+      repeat_type: 'REPEAT',
+    });
+    const matches = new Map([
+      [e1, [matchNumber('56816', e1.text, [c1], QARSHI_SH)]],
+      [e2, [matchNumber('56845', e2.text, [c2], QARSHI_SH)]],
+      [e3, [matchNumber('19058', e3.text, [], KOSON)]],
+    ]);
+    const { xml, stats } = buildAppealsSectionXml(XML, section, matches, 'krill', '2026-12-15');
+    const text = bodyBlocks(xml).map((b) => b.text);
+
+    expect(stats).toEqual({ total: 3, matched: 2, nameMismatch: 0, notFound: 1 });
+    // Bo'limdan tashqaridagi matn yo'q, bo'limning o'zi asl ko'rinishda
+    expect(xml).not.toContain('ИЧКИ ИШЛАР БОШҚАРМАСИ');
+    expect(xml).not.toContain('Ўр. Дўстматов');
+    expect(xml).not.toContain('БОҒЛИҚ МУРОЖААТЛАР');
+    expect(text[0]).toBe(
+      'АХБОРОТ ТЕХНОЛОГИЯЛАРИ ОРҚАЛИ СОДИР ЭТИЛГАН ЖИНОЯТ БЎЙИЧА МУРОЖААТЛАР – 4   та.',
+    );
+    expect(text[1]).toBe('15.12.2026 йил');
+    expect(xml).toContain('<w:tbl>');
+    expect(xml).toContain('(Фирибгарлик) билан боғлиқ – 1 та');
+    expect(xml).toContain('Пул кўпайтириш – 1 та');
+    expect(xml).toContain('жиноят ҳолати мавжуд бўлмаган – 1 та');
+    expect(xml).toContain('Такрорий – 1 та');
+    expect(xml).toContain('Тизимда аниқланмаган – 1 та');
+    expect(text).toContain('ҚАРШИ ШАҲРИДА –  3  та.');
+    expect(text[text.indexOf(ENTRY_1) + 1]).toBe('Моддий зарар:  20,000,000.00');
+    expect(text[text.indexOf(ENTRY_3) + 1]).toBe('Тизимда ариза топилмади');
+    expect(xml).toContain('<w:sectPr><w:pgSz w:w="11906"/></w:sectPr></w:body></w:document>');
+  });
+
+  it('builds the appeals-only document in Latin', () => {
+    const section = parseItSection(bodyBlocks(XML))!;
+    const matches = new Map(
+      section.entries.map((e) => [e, e.numbers.map((n) => matchNumber(n, e.text, [], QARSHI_SH))]),
+    );
+    const { xml } = buildAppealsSectionXml(XML, section, matches, 'lotin', '2026-12-15');
+    const text = bodyBlocks(xml).map((b) => b.text);
+    expect(text[0]).toBe(
+      "AXBOROT TEXNOLOGIYALARI ORQALI SODIR ETILGAN JINOYAT BO'YICHA MUROJAATLAR – 4   ta.",
+    );
+    expect(text[1]).toBe('15.12.2026 yil');
+    expect(text).toContain('QARSHI SHAHRIDA –  3  ta.');
+    expect(xml).not.toMatch(/[Ѐ-ӿ]/);
   });
 });
