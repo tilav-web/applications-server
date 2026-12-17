@@ -695,6 +695,37 @@ export class RegionalSummariesService {
     return { stream, fileName: summary.file_name };
   }
 
+  /** Kengaytirish uchun: ruxsat tekshiriladi, joriy versiya fayli xotiraga o'qiladi */
+  async loadCurrentFileBuffer(
+    id: string,
+    user: JwtAccessPayload,
+  ): Promise<{ summary: RegionalSummary; buffer: Buffer }> {
+    const { summary } = await this.loadAccessible(id, user);
+    const version = await this.versionRepo.findOne({
+      where: { summary_id: id, version: summary.current_version },
+    });
+    if (!version) throw new NotFoundException('Svodka fayli topilmadi');
+    const stream = await this.minioService.getFileStream(version.file_key);
+    const chunks: Buffer[] = [];
+    for await (const chunk of stream) chunks.push(Buffer.from(chunk as Buffer));
+    return { summary, buffer: Buffer.concat(chunks) };
+  }
+
+  /** Kengaytirilgan svodka yuklab olinganini audit jurnaliga yozadi */
+  logEnrichedDownload(
+    user: JwtAccessPayload,
+    ctx: SummaryAuditCtx,
+    summary: RegionalSummary,
+    details: Record<string, unknown>,
+  ): Promise<void> {
+    return this.audit(user, ctx, {
+      action: 'REGIONAL_SUMMARY_ENRICHED_DOWNLOAD',
+      entity_id: summary.id,
+      summary: `Kengaytirilgan viloyat svodkasini yuklab oldi: ${summary.title}`,
+      details,
+    });
+  }
+
   async listVersions(id: string, user: JwtAccessPayload) {
     const { summary } = await this.loadAccessible(id, user);
     const versions = await this.versionRepo.find({

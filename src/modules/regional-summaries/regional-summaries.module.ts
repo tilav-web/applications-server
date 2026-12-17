@@ -10,6 +10,7 @@ import { RegionalSummariesController } from './regional-summaries.controller';
 import { RegionalSummariesService } from './regional-summaries.service';
 import { RegionalSummary } from './regional-summary.entity';
 import { RegionalSummaryVersion } from './regional-summary-version.entity';
+import { SvodkaEnrichService } from './svodka-enrich.service';
 
 @Module({
   imports: [
@@ -20,6 +21,6 @@ import { RegionalSummaryVersion } from './regional-summary-version.entity';
     AuditModule,
   ],
   controllers: [RegionalSummariesController],
-  providers: [RegionalSummariesService],
+  providers: [RegionalSummariesService, SvodkaEnrichService],
 })
 export class RegionalSummariesModule {}
