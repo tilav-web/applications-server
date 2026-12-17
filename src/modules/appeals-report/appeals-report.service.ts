@@ -49,7 +49,6 @@ SELECT
   cm.name AS crime_method,
   oc.name AS occupation,
   wp.name AS workplace,
-  cc.case_number AS criminal_case_number,
   COALESCE((
     SELECT sum(t.amount) FROM transfers t
     WHERE t.application_id = a.id AND t.is_transit = false AND t.parent_transfer_id IS NULL
@@ -82,7 +81,6 @@ LEFT JOIN crime_methods cm ON cm.id = a.crime_method_id
 LEFT JOIN occupations oc ON oc.id = c.occupation_id
 LEFT JOIN workplaces wp ON wp.id = COALESCE(a.workplace_id, c.workplace_id)
 LEFT JOIN awareness_statuses aw ON aw.id = a.awareness_status_id
-LEFT JOIN criminal_cases cc ON cc.id = a.criminal_case_id AND cc.is_deleted = false
 WHERE a.is_deleted = false
   AND a.date >= $1 AND a.date <= $2
   AND ($3::uuid[] IS NULL OR a.district_id = ANY($3::uuid[]))

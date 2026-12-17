@@ -43,7 +43,6 @@ export interface AppealsReportRow {
   crime_method: string | null;
   occupation: string | null;
   workplace: string | null;
-  criminal_case_number: string | null;
   damage_uzs: number;
   /** Boshqa valyutadagi summalar: "500.00 USD" */
   damage_other: string | null;
@@ -238,7 +237,6 @@ function applicationParagraphs(row: AppealsReportRow, script: ReportScript): Par
   let description = toScript(row.description, script);
   if (description && !/[.!?]$/.test(description)) description += '.';
   lead.push(...runs(description || label('мазмуни киритилмаган.', script)));
-  lead.push(...runs(` (${row.application_number || ''})`, { italics: true }));
 
   const out: Paragraph[] = [
     new Paragraph({
@@ -256,9 +254,6 @@ function applicationParagraphs(row: AppealsReportRow, script: ReportScript): Par
   if (row.workplace) out.push(fieldLine('Иш жойи', toScript(row.workplace, script), script));
   if (row.officer_notes?.trim()) {
     out.push(fieldLine('Изоҳ', toScript(row.officer_notes, script), script));
-  }
-  if (row.criminal_case_number) {
-    out.push(fieldLine('Жиноят иши', row.criminal_case_number, script));
   }
   const awareness = [row.awareness, row.awareness_note]
     .map((v) => (v || '').trim())

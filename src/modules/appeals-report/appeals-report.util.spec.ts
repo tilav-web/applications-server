@@ -29,7 +29,6 @@ function row(over: Partial<AppealsReportRow> = {}): AppealsReportRow {
     crime_method: 'Nomalum usul orqali',
     occupation: 'Uy bekasi',
     workplace: null,
-    criminal_case_number: null,
     damage_uzs: 1780000,
     damage_other: null,
     ...over,
@@ -97,7 +96,6 @@ describe('appeals-report util', () => {
             occupation: null,
             awareness: null,
             officer_notes: null,
-            criminal_case_number: '102291/2026-837',
           }),
         ],
         '2026-12-16',
@@ -116,7 +114,9 @@ describe('appeals-report util', () => {
     expect(text).toContain('Содир этиш усули:  Номалум усул орқали');
     expect(text).toContain('Касби:  Уй бекаси');
     expect(text).toContain('Изоҳ:  Номалум шахслар П2П орқали ечиб кетган');
-    expect(text).toContain('Жиноят иши:  102291/2026-837');
+    // Namunada yo'q: jinoyat ishi qatori va paragraf oxiridagi ariza raqami
+    expect(text).not.toContain('Жиноят иши');
+    expect(text).not.toContain('(M0110401/2026-57001)');
     expect(text).toContain('Касби:  киритилмаган');
   });
 
