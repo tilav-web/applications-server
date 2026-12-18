@@ -456,6 +456,36 @@ export function enrichDocumentXml(
   return { xml: out, stats: statsOf(matches) };
 }
 
+/**
+ * Faqat IT murojaatlari bo'limi: sarlavhadan ("… МУРОЖААТЛАР – 32 та.") oxirgi arizagacha,
+ * asl ko'rinishda + har bir ariza ostida tizim maydonlari. Qo'shimcha jadval/sana yo'q.
+ */
+export function extractItSectionXml(
+  xml: string,
+  section: SvodkaItSection,
+  matches: Map<SvodkaEntry, NumberMatch[]>,
+  script: ReportScript,
+): { xml: string; stats: EnrichStats } {
+  const blocks = bodyBlocks(xml);
+  const bodyOpen = /<w:body(?:\s[^>]*)?>/.exec(xml)!;
+  const head = xml.slice(0, bodyOpen.index + bodyOpen[0].length);
+  const tail = xml.slice(xml.lastIndexOf('</w:body>'));
+  const sectPr = blocks.find((b) => b.tag === 'w:sectPr');
+
+  const from = section.heading.start;
+  const to = section.entries.length
+    ? section.entries[section.entries.length - 1].lastBlock.end
+    : section.heading.end;
+  const inserts = fieldInserts(section, matches, script).map((i) => ({ ...i, at: i.at - from }));
+  let out =
+    head +
+    insertAfterBlocks(xml.slice(from, to), inserts) +
+    (sectPr ? xml.slice(sectPr.start, sectPr.end) : '') +
+    tail;
+  if (script === 'lotin') out = convertTextsToLatin(out);
+  return { xml: out, stats: statsOf(matches) };
+}
+
 // ───────────────────────── faqat IT murojaatlari bo'limi ─────────────────────────
 
 function plainPara(runs: string, align?: 'center' | 'right'): string {

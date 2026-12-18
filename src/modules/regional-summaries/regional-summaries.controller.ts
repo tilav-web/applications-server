@@ -218,13 +218,14 @@ export class RegionalSummariesController {
 
   /**
    * Kengaytirilgan svodka: IT murojaatlari bo'limidagi har bir ariza ostiga tizimdagi
-   * maydonlar qo'shiladi. ?script=krill|lotin
+   * maydonlar qo'shiladi. ?script=krill|lotin&part=appeals (faqat shu bo'lim) | full
    */
   @Get(':id/enriched')
   @UseGuards(JwtAuthGuard)
   async downloadEnriched(
     @Param('id', ParseUUIDPipe) id: string,
     @Query('script') script: string | undefined,
+    @Query('part') part: string | undefined,
     @Req() req: AuthenticatedRequest,
     @Res() res: Response,
   ) {
@@ -233,6 +234,7 @@ export class RegionalSummariesController {
       await this.enrichService.buildEnrichedFile(
         id,
         script,
+        part,
         requireUser(req),
         auditCtx(req as unknown as Request),
       ),

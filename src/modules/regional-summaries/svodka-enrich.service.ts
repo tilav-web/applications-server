@@ -16,6 +16,7 @@ import {
   type EnrichCandidate,
   enrichDocumentXml,
   type EnrichStats,
+  extractItSectionXml,
   matchNumber,
   type NumberMatch,
   parseItSection,
@@ -108,14 +109,18 @@ export class SvodkaEnrichService {
     private readonly usersRepo: Repository<User>,
   ) {}
 
-  /** To'liq svodka (o'zgarishsiz), faqat IT murojaatlari ostiga maydonlar qo'shilgan */
+  /**
+   * part='appeals' — faqat IT murojaatlari bo'limi (sarlavhadan oxirgi arizagacha);
+   * aks holda to'liq svodka (o'zgarishsiz). Ikkalasida ham arizalar ostiga maydonlar qo'shiladi.
+   */
   buildEnrichedFile(
     id: string,
     scriptRaw: string | undefined,
+    partRaw: string | undefined,
     user: JwtAccessPayload,
     ctx: SummaryAuditCtx,
   ): Promise<EnrichedFile> {
-    return this.build(id, 'full', scriptRaw, user, ctx);
+    return this.build(id, partRaw === 'appeals' ? 'it-only' : 'full', scriptRaw, user, ctx);
   }
 
   /**
@@ -137,7 +142,7 @@ export class SvodkaEnrichService {
 
   private async build(
     id: string,
-    mode: 'full' | 'section',
+    mode: 'full' | 'it-only' | 'section',
     scriptRaw: string | undefined,
     user: JwtAccessPayload,
     ctx: SummaryAuditCtx,
@@ -167,7 +172,9 @@ export class SvodkaEnrichService {
     const result =
       mode === 'full'
         ? enrichDocumentXml(xml, section, matches, script)
-        : buildAppealsSectionXml(xml, section, matches, script, date);
+        : mode === 'it-only'
+          ? extractItSectionXml(xml, section, matches, script)
+          : buildAppealsSectionXml(xml, section, matches, script, date);
     zip.file('word/document.xml', result.xml);
     if (script === 'lotin') this.convertOtherParts(zip);
 
@@ -182,7 +189,9 @@ export class SvodkaEnrichService {
     const fileName =
       mode === 'full'
         ? `${base} (${script === 'lotin' ? 'kengaytirilgan, lotin' : 'кенгайтирилган'}).docx`
-        : `${dmy} ${script === 'lotin' ? 'Murojaatlar' : 'Мурожаатлар'}.docx`;
+        : mode === 'it-only'
+          ? `${base} (${script === 'lotin' ? 'arizalar, lotin' : 'аризалар'}).docx`
+          : `${dmy} ${script === 'lotin' ? 'Murojaatlar' : 'Мурожаатлар'}.docx`;
     return {
       buffer: zip.generate({ type: 'nodebuffer', compression: 'DEFLATE' }),
       fileName,
