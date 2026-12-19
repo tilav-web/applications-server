@@ -803,6 +803,8 @@ export class AuthService implements OnApplicationBootstrap {
     if (dto.surface !== undefined) patch.surface = dto.surface;
     if (dto.bg_hue !== undefined) patch.bg_hue = dto.bg_hue;
     if (dto.bg_shade !== undefined) patch.bg_shade = dto.bg_shade;
+    if (dto.custom_color !== undefined) patch.custom_color = dto.custom_color;
+    if (dto.bg_color !== undefined) patch.bg_color = dto.bg_color;
     const next = { ...((user.ui_prefs ?? {}) as UiPreferences), ...patch };
     // jsonb ichidagi `null` (bg_hue: "asosiy rangga mos") TypeORM partial turiga sig'maydi
     await this.userRepository.update({ id: user.id }, {

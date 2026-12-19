@@ -1,4 +1,4 @@
-import { IsIn, IsInt, IsOptional, Max, Min, ValidateIf } from 'class-validator';
+import { IsIn, IsInt, IsOptional, Matches, Max, Min, ValidateIf } from 'class-validator';
 
 export const UI_THEME_PREFERENCES = ['light', 'dark', 'system'] as const;
 export const UI_ACCENTS = [
@@ -23,6 +23,10 @@ export type UiPreferences = {
   bg_hue?: number | null;
   /** Fon yorug'ligi (-3 … +3) */
   bg_shade?: number;
+  /** Asosiy rang uchun aniq HEX; `null` — tus bo'yicha */
+  custom_color?: string | null;
+  /** Fon uchun aniq HEX; `null` — standart */
+  bg_color?: string | null;
 };
 
 export class UpdateUiPreferencesDto implements UiPreferences {
@@ -56,4 +60,12 @@ export class UpdateUiPreferencesDto implements UiPreferences {
   @Min(-3)
   @Max(3)
   bg_shade?: number;
+
+  @ValidateIf((_o, v) => v !== undefined && v !== null)
+  @Matches(/^#[0-9a-fA-F]{6}$/, { message: "Rang #RRGGBB ko'rinishida bo'lishi kerak" })
+  custom_color?: string | null;
+
+  @ValidateIf((_o, v) => v !== undefined && v !== null)
+  @Matches(/^#[0-9a-fA-F]{6}$/, { message: "Fon rangi #RRGGBB ko'rinishida bo'lishi kerak" })
+  bg_color?: string | null;
 }
