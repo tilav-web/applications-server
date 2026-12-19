@@ -14,6 +14,7 @@ import * as bcrypt from 'bcrypt';
 import { createHash } from 'crypto';
 import type { Request, Response } from 'express';
 import { Repository } from 'typeorm';
+import type { QueryDeepPartialEntity } from 'typeorm/query-builder/QueryPartialEntity';
 
 import { Role } from '../../common/enums/role.enum';
 import type { JwtAccessPayload, JwtRefreshPayload } from '../../common/types/jwt-payload.interface';
@@ -800,8 +801,13 @@ export class AuthService implements OnApplicationBootstrap {
     if (dto.accent !== undefined) patch.accent = dto.accent;
     if (dto.custom_hue !== undefined) patch.custom_hue = dto.custom_hue;
     if (dto.surface !== undefined) patch.surface = dto.surface;
+    if (dto.bg_hue !== undefined) patch.bg_hue = dto.bg_hue;
+    if (dto.bg_shade !== undefined) patch.bg_shade = dto.bg_shade;
     const next = { ...((user.ui_prefs ?? {}) as UiPreferences), ...patch };
-    await this.userRepository.update({ id: user.id }, { ui_prefs: next });
+    // jsonb ichidagi `null` (bg_hue: "asosiy rangga mos") TypeORM partial turiga sig'maydi
+    await this.userRepository.update({ id: user.id }, {
+      ui_prefs: next,
+    } as QueryDeepPartialEntity<User>);
     return next;
   }
 
