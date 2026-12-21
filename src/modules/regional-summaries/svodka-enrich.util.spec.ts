@@ -7,7 +7,6 @@ import {
   type EnrichCandidate,
   enrichDocumentXml,
   extractCards,
-  extractItSectionXml,
   matchNumber,
   nameAppearsIn,
   parseItSection,
@@ -236,29 +235,6 @@ describe('svodka-enrich util', () => {
     expect(text).toContain('QARSHI SHAHRIDA –  3  ta.');
     expect(xml).not.toMatch(/[Ѐ-ӿ]/);
   });
-  it('extracts only the IT section (heading .. last entry) with fields', () => {
-    const section = parseItSection(bodyBlocks(XML))!;
-    const [e1, e2, e3] = section.entries;
-    const matches = new Map([
-      [e1, [matchNumber('56816', e1.text, [cand({})], QARSHI_SH)]],
-      [e2, e2.numbers.map((n) => matchNumber(n, e2.text, [], QARSHI_SH))],
-      [e3, [matchNumber('19058', e3.text, [], KOSON)]],
-    ]);
-    const { xml, stats } = extractItSectionXml(XML, section, matches, 'krill');
-    const text = bodyBlocks(xml).map((b) => b.text);
-    expect(stats.matched).toBe(1);
-    expect(text[0]).toBe(
-      'АХБОРОТ ТЕХНОЛОГИЯЛАРИ ОРҚАЛИ СОДИР ЭТИЛГАН ЖИНОЯТ БЎЙИЧА МУРОЖААТЛАР – 4   та.',
-    );
-    expect(text[1]).toBe('ҚАРШИ ШАҲРИДА –  3  та.');
-    expect(xml).not.toContain('ИЧКИ ИШЛАР БОШҚАРМАСИ');
-    expect(xml).not.toContain('Ўр. Дўстматов');
-    expect(xml).not.toContain('<w:tbl>');
-    expect(text[text.indexOf(ENTRY_1) + 1]).toBe('Моддий зарар:  20,000,000.00');
-    expect(text[text.length - 2]).toBe('Тизимда ариза топилмади');
-    expect(xml).toContain('<w:sectPr><w:pgSz w:w="11906"/></w:sectPr></w:body></w:document>');
-  });
-
   it('uses the svodka font and size for inserted fields instead of a fixed one', () => {
     const tnr = (text: string) =>
       `<w:p><w:r><w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman"/><w:sz w:val="25"/></w:rPr><w:t xml:space="preserve">${text}</w:t></w:r></w:p>`;
@@ -275,7 +251,6 @@ describe('svodka-enrich util', () => {
     const matches = new Map([[e1, [matchNumber('56816', e1.text, [cand({})], QARSHI_SH)]]]);
     for (const build of [
       () => enrichDocumentXml(doc, section, matches, 'krill'),
-      () => extractItSectionXml(doc, section, matches, 'krill'),
       () => buildAppealsSectionXml(doc, section, matches, 'krill', '2026-12-15'),
     ]) {
       const { xml } = build();

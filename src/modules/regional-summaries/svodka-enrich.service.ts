@@ -16,7 +16,6 @@ import {
   type EnrichCandidate,
   enrichDocumentXml,
   type EnrichStats,
-  extractItSectionXml,
   matchNumber,
   type NumberMatch,
   parseItSection,
@@ -110,8 +109,8 @@ export class SvodkaEnrichService {
   ) {}
 
   /**
-   * part='appeals' — faqat IT murojaatlari bo'limi (sarlavhadan oxirgi arizagacha);
-   * aks holda to'liq svodka (o'zgarishsiz). Ikkalasida ham arizalar ostiga maydonlar qo'shiladi.
+   * part='appeals' — faqat IT murojaatlari bo'limi: sarlavha, sana va tizim jadvali
+   * ("Мурожаатлар" hujjati bilan bir xil), keyin arizalar; aks holda to'liq svodka (o'zgarishsiz). Ikkalasida ham arizalar ostiga maydonlar qo'shiladi.
    */
   buildEnrichedFile(
     id: string,
@@ -172,9 +171,7 @@ export class SvodkaEnrichService {
     const result =
       mode === 'full'
         ? enrichDocumentXml(xml, section, matches, script)
-        : mode === 'it-only'
-          ? extractItSectionXml(xml, section, matches, script)
-          : buildAppealsSectionXml(xml, section, matches, script, date);
+        : buildAppealsSectionXml(xml, section, matches, script, date);
     zip.file('word/document.xml', result.xml);
     if (script === 'lotin') this.convertOtherParts(zip);
 
