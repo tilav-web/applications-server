@@ -298,8 +298,61 @@ export function matchNumber(
 
 // ───────────────────────── qo'shiladigan paragraflar ─────────────────────────
 
+/** Hujjatdan shrift aniqlanmasa ishlatiladigan standart ("Мурожаатлар" namunasi) */
 const FONT = 'Cambria';
 const SIZE = 28; // 14pt
+
+export interface FontSpec {
+  font: string;
+  /** Yarim punktlarda (25 = 12.5pt) */
+  size: number;
+}
+
+const DEFAULT_FONT: FontSpec = { font: FONT, size: SIZE };
+
+function mostCommon(values: string[]): string | undefined {
+  const count = new Map<string, number>();
+  for (const v of values) count.set(v, (count.get(v) || 0) + 1);
+  let best: string | undefined;
+  let n = 0;
+  for (const [v, c] of count) {
+    if (c > n) {
+      best = v;
+      n = c;
+    }
+  }
+  return best;
+}
+
+/**
+ * Svodka bo'limidagi asosiy matn shrifti va o'lchami (eng ko'p uchraydigan).
+ * Qo'shilgan maydonlar atrofidagi matn bilan bir xil ko'rinishi uchun.
+ */
+export function detectFont(xml: string): FontSpec {
+  const fonts = [...xml.matchAll(/<w:rFonts\b[^>]*\bw:ascii="([^"]+)"/g)].map((m) => m[1]);
+  const sizes = [...xml.matchAll(/<w:sz w:val="(\d+)"/g)].map((m) => m[1]);
+  const font = mostCommon(fonts);
+  const size = Number(mostCommon(sizes));
+  return {
+    font: font || DEFAULT_FONT.font,
+    size: Number.isFinite(size) && size > 0 ? size : DEFAULT_FONT.size,
+  };
+}
+
+/** `run()` yaratgan standart shrift/o'lchamni hujjatnikiga almashtiradi */
+function applyFont(xml: string, f: FontSpec): string {
+  if (f.font === FONT && f.size === SIZE) return xml;
+  const font = escapeXml(f.font);
+  return xml
+    .replace(
+      /<w:rFonts w:ascii="Cambria" w:eastAsia="Cambria" w:hAnsi="Cambria" w:cs="Cambria"\/>/g,
+      `<w:rFonts w:ascii="${font}" w:eastAsia="${font}" w:hAnsi="${font}" w:cs="${font}"/>`,
+    )
+    .replace(
+      new RegExp(`<w:sz w:val="${SIZE}"/><w:szCs w:val="${SIZE}"/>`, 'g'),
+      `<w:sz w:val="${f.size}"/><w:szCs w:val="${f.size}"/>`,
+    );
+}
 
 interface RunOpts {
   bold?: boolean;
@@ -430,16 +483,25 @@ function statsOf(matches: Map<SvodkaEntry, NumberMatch[]>): EnrichStats {
   };
 }
 
+/** IT murojaatlari bo'limining asl XML'i (sarlavhadan oxirgi arizagacha) */
+function sectionSlice(xml: string, section: SvodkaItSection): string {
+  const to = section.entries.length
+    ? section.entries[section.entries.length - 1].lastBlock.end
+    : section.heading.end;
+  return xml.slice(section.heading.start, to);
+}
+
 function fieldInserts(
   section: SvodkaItSection,
   matches: Map<SvodkaEntry, NumberMatch[]>,
   script: ReportScript,
+  font: FontSpec,
 ): Array<{ at: number; xml: string }> {
   return section.entries.map((e) => {
     const ms = matches.get(e) || [];
     return {
       at: e.lastBlock.end,
-      xml: ms.map((m) => fieldParagraphs(m, ms.length > 1, script)).join(''),
+      xml: applyFont(ms.map((m) => fieldParagraphs(m, ms.length > 1, script)).join(''), font),
     };
   });
 }
@@ -451,7 +513,8 @@ export function enrichDocumentXml(
   matches: Map<SvodkaEntry, NumberMatch[]>,
   script: ReportScript,
 ): { xml: string; stats: EnrichStats } {
-  let out = insertAfterBlocks(xml, fieldInserts(section, matches, script));
+  const font = detectFont(sectionSlice(xml, section));
+  let out = insertAfterBlocks(xml, fieldInserts(section, matches, script, font));
   if (script === 'lotin') out = convertTextsToLatin(out);
   return { xml: out, stats: statsOf(matches) };
 }
@@ -476,7 +539,11 @@ export function extractItSectionXml(
   const to = section.entries.length
     ? section.entries[section.entries.length - 1].lastBlock.end
     : section.heading.end;
-  const inserts = fieldInserts(section, matches, script).map((i) => ({ ...i, at: i.at - from }));
+  const font = detectFont(sectionSlice(xml, section));
+  const inserts = fieldInserts(section, matches, script, font).map((i) => ({
+    ...i,
+    at: i.at - from,
+  }));
   let out =
     head +
     insertAfterBlocks(xml.slice(from, to), inserts) +
@@ -540,7 +607,11 @@ export function buildAppealsSectionXml(
   const to = section.entries.length
     ? section.entries[section.entries.length - 1].lastBlock.end
     : section.heading.end;
-  const inserts = fieldInserts(section, matches, script).map((i) => ({ ...i, at: i.at - from }));
+  const font = detectFont(sectionSlice(xml, section));
+  const inserts = fieldInserts(section, matches, script, font).map((i) => ({
+    ...i,
+    at: i.at - from,
+  }));
   const body = insertAfterBlocks(xml.slice(from, to), inserts);
 
   // Jadval: tizimdagi jinoyat turi / usul / takroriylik bo'yicha
@@ -606,8 +677,11 @@ export function buildAppealsSectionXml(
   let out =
     head +
     headingXml +
-    plainPara(run(`${d}.${mo}.${y} ${label('йил', script)}`, { bold: true }), 'right') +
-    countTable(rows) +
+    applyFont(
+      plainPara(run(`${d}.${mo}.${y} ${label('йил', script)}`, { bold: true }), 'right') +
+        countTable(rows),
+      font,
+    ) +
     body +
     (sectPr ? xml.slice(sectPr.start, sectPr.end) : '') +
     tail;

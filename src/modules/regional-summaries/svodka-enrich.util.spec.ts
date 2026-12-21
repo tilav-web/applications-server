@@ -2,6 +2,7 @@ import {
   bodyBlocks,
   buildAppealsSectionXml,
   convertTextsToLatin,
+  detectFont,
   districtKeyFromName,
   type EnrichCandidate,
   enrichDocumentXml,
@@ -256,5 +257,35 @@ describe('svodka-enrich util', () => {
     expect(text[text.indexOf(ENTRY_1) + 1]).toBe('Моддий зарар:  20,000,000.00');
     expect(text[text.length - 2]).toBe('Тизимда ариза топилмади');
     expect(xml).toContain('<w:sectPr><w:pgSz w:w="11906"/></w:sectPr></w:body></w:document>');
+  });
+
+  it('uses the svodka font and size for inserted fields instead of a fixed one', () => {
+    const tnr = (text: string) =>
+      `<w:p><w:r><w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman"/><w:sz w:val="25"/></w:rPr><w:t xml:space="preserve">${text}</w:t></w:r></w:p>`;
+    const doc =
+      '<?xml version="1.0"?><w:document xmlns:w="w"><w:body>' +
+      tnr('АХБОРОТ ТЕХНОЛОГИЯЛАРИ ОРҚАЛИ СОДИР ЭТИЛГАН ЖИНОЯТ БЎЙИЧА МУРОЖААТЛАР – 1   та.') +
+      tnr('ҚАРШИ ШАҲРИДА –  1  та.') +
+      tnr(ENTRY_1) +
+      '<w:sectPr/></w:body></w:document>';
+    const section = parseItSection(bodyBlocks(doc))!;
+    expect(detectFont(doc)).toEqual({ font: 'Times New Roman', size: 25 });
+
+    const [e1] = section.entries;
+    const matches = new Map([[e1, [matchNumber('56816', e1.text, [cand({})], QARSHI_SH)]]]);
+    for (const build of [
+      () => enrichDocumentXml(doc, section, matches, 'krill'),
+      () => extractItSectionXml(doc, section, matches, 'krill'),
+      () => buildAppealsSectionXml(doc, section, matches, 'krill', '2026-12-15'),
+    ]) {
+      const { xml } = build();
+      expect(xml).not.toContain('Cambria');
+      expect(xml).not.toContain('<w:sz w:val="28"/>');
+      expect(xml).toContain('w:ascii="Times New Roman" w:eastAsia="Times New Roman"');
+    }
+  });
+
+  it('falls back to Cambria 14pt when the svodka has no explicit font', () => {
+    expect(detectFont(XML)).toEqual({ font: 'Cambria', size: 28 });
   });
 });
