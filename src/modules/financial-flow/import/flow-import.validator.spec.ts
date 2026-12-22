@@ -118,4 +118,38 @@ describe('validateEdges', () => {
   it('chiqarilgan qator tekshirilmaydi', () => {
     expect(codes([edge({ id: 'e1', amount: null })], { excludedEdgeIds: ['e1'] })).toEqual([]);
   });
+
+  describe('kripto / xizmat qabul qiluvchi', () => {
+    it("tranzit kripto qatori ma'lumot sifatida ko'rsatiladi, summasiz bo'lsa xato bo'lib qoladi", () => {
+      const issues = validateEdges(
+        applyUserInput(
+          draft([
+            edge({
+              id: 'c1',
+              depth: 1,
+              targetKind: 'CRYPTO',
+              toCard: null,
+              targetRaw: null,
+              targetLabel: 'UCOIN WALLET SP',
+              amount: null,
+              amountRaw: null,
+            }),
+          ]),
+          {},
+        ),
+      );
+      const codes = issues.map((i) => `${i.severity}:${i.code}`);
+      expect(codes).toContain('info:TARGET_SERVICE_GUESSED');
+      expect(codes).toContain('error:AMOUNT_MISSING');
+      expect(codes).not.toContain('info:TARGET_CHANNEL_ONLY');
+    });
+
+    it("hodim turini CRYPTO ga o'zgartira oladi", () => {
+      const [e] = applyUserInput(draft([edge({ id: 'c2' })]), {
+        edits: [{ edgeId: 'c2', field: 'targetKind', value: 'CRYPTO' }],
+      });
+      expect(e.targetKind).toBe('CRYPTO');
+      expect(e.toCard).toBeNull();
+    });
+  });
 });

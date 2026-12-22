@@ -16,6 +16,7 @@ import type {
 } from '../flow-import.types';
 import {
   cellAddress,
+  classifyServiceTarget,
   classifyTerminalMarker,
   classifyValue,
   cleanPersonName,
@@ -454,6 +455,13 @@ export async function parseExcelFlow(buffer: Buffer, fileName: string): Promise<
             }
           }
         }
+        const descriptionText = fields.texts.map((t) => t.raw).join(' ') || null;
+        // Karta ko'rsatilmagan, lekin tavsif bor — pul xizmatga ketgan (kripto / to'lov)
+        if (!targetInfo.text || targetKind === 'PLATFORM') {
+          const service = classifyServiceTarget(descriptionText);
+          if (service === 'CRYPTO') targetKind = 'CRYPTO';
+          else if (service === 'PLATFORM' && !targetInfo.text) targetKind = 'PLATFORM';
+        }
 
         // Kodlar: birinchisi terminal, ikkinchisi merchant ID (bitta bo'lsa — ustun joyiga qarab)
         let terminal: string | null = null;
@@ -474,7 +482,7 @@ export async function parseExcelFlow(buffer: Buffer, fileName: string): Promise<
             raw: codes[0].raw,
           });
         }
-        const description = fields.texts.map((t) => t.raw).join(' ') || null;
+        const description = descriptionText;
         if (fields.texts[0])
           cells.push({ field: 'description', cell: fields.texts[0].cell, raw: description ?? '' });
         if (fields.amount)
@@ -487,7 +495,7 @@ export async function parseExcelFlow(buffer: Buffer, fileName: string): Promise<
               ? description
                 ? `Bankomat: ${description}`
                 : 'Bankomatdan naqd yechish'
-              : targetKind === 'PLATFORM'
+              : targetKind === 'PLATFORM' || targetKind === 'CRYPTO'
                 ? description || targetRaw
                 : description || note;
         }

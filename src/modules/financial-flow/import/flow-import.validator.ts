@@ -24,7 +24,7 @@ export interface ResolvedFlowEdge extends FlowEdgeDraft {
   rootCard: string | null;
 }
 
-const TARGET_KINDS: FlowTargetKind[] = ['CARD', 'CASH', 'PLATFORM', 'OTHER'];
+const TARGET_KINDS: FlowTargetKind[] = ['CARD', 'CASH', 'PLATFORM', 'CRYPTO', 'OTHER'];
 
 function originalValue(e: FlowEdgeDraft, field: FlowEdgeEdit['field']): string | null {
   switch (field) {
@@ -228,6 +228,16 @@ export function validateEdges(edges: ResolvedFlowEdge[], now = new Date()): Flow
           }),
         );
       }
+    } else if (e.targetKind === 'CRYPTO' || (e.targetKind === 'PLATFORM' && !e.targetRaw)) {
+      issues.push(
+        v({
+          severity: 'info',
+          code: 'TARGET_SERVICE_GUESSED',
+          edgeId: e.id,
+          cell: firstCell('description'),
+          message: `${e.sourceRef.row}-qator: qabul qiluvchi karta yo'q — "${e.targetLabel ?? e.description ?? 'xizmat'}" ${e.targetKind === 'CRYPTO' ? 'kripto-birja/hamyon' : "to'lov xizmati / merchant"} sifatida saqlanadi (kerak bo'lsa turini o'zgartiring)`,
+        }),
+      );
     } else if (e.targetKind === 'OTHER') {
       issues.push(
         v({
@@ -247,7 +257,7 @@ export function validateEdges(edges: ResolvedFlowEdge[], now = new Date()): Flow
           code: 'AMOUNT_MISSING',
           edgeId: e.id,
           cell: firstCell('amount') ?? firstCell('at'),
-          message: `${e.sourceRef.row}-qator: summa yo'q — kiriting yoki qatorni importdan chiqaring`,
+          message: `${e.sourceRef.row}-qator: summa yo'q — fayldan yoki bank javobidan kiriting, yoki qatorni importdan chiqaring`,
         }),
       );
     } else if (!(e.amount > 0)) {

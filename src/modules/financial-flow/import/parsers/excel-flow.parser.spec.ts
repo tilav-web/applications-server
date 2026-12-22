@@ -2,7 +2,7 @@ import * as ExcelJS from 'exceljs';
 
 import { syntheticCard } from '../test-helpers';
 import { parseExcelFlow } from './excel-flow.parser';
-import { parseAmount, parseDateTime } from './flow-value.util';
+import { classifyServiceTarget, parseAmount, parseDateTime } from './flow-value.util';
 
 const V = syntheticCard('560000000000001'); // jabrlanuvchi 1
 const W = syntheticCard('986000000000002'); // jabrlanuvchi 2
@@ -178,7 +178,7 @@ describe('parseExcelFlow', () => {
       at: '2026-11-08T22:25:12+05:00',
       terminal: '23611J0I',
     });
-    expect(e.targetKind).toBe('OTHER');
+    expect(e.targetKind).toBe('CRYPTO');
     expect(e.targetLabel).toBe('UCOIN WALLET SP');
     expect(draft.issues.some((i) => i.code === 'COLUMNS_SHIFTED' && i.edgeId === 'r5g2')).toBe(
       true,
@@ -243,6 +243,14 @@ describe('parseExcelFlow', () => {
 });
 
 describe('flow-value util', () => {
+  it('karta yo‘q qatorda xizmat turi: kripto yoki to‘lov', () => {
+    for (const d of ['UCOIN WALLET SP', 'BINANCE P2P', 'USDT TRC20 obmen', 'Kripto hamyon'])
+      expect(classifyServiceTarget(d)).toBe('CRYPTO');
+    for (const d of ['PAYNET XB 2 ANY NEW', 'KORZINKA', 'ORSIK'])
+      expect(classifyServiceTarget(d)).toBe('PLATFORM');
+    expect(classifyServiceTarget(null)).toBeNull();
+    expect(classifyServiceTarget('  ')).toBeNull();
+  });
   it('summalar', () => {
     expect(parseAmount(`2${NB}758${NB}000,00`)).toBe(2_758_000);
     expect(parseAmount('19900003,72')).toBe(19_900_003.72);

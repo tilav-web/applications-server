@@ -636,7 +636,9 @@ export class FlowImportService {
             ? TransferDestinationType.CASH
             : e.targetKind === 'PLATFORM'
               ? TransferDestinationType.PLATFORM
-              : TransferDestinationType.OTHER;
+              : e.targetKind === 'CRYPTO'
+                ? TransferDestinationType.CRYPTO
+                : TransferDestinationType.OTHER;
       const transfer = transferRepo.create({
         amount: e.amount,
         currency: e.currency || 'UZS',

@@ -169,6 +169,20 @@ export function classifyTerminalMarker(raw: string): 'CASH' | 'PLATFORM' | 'NOTE
   return 'NOTE';
 }
 
+/**
+ * Qabul qiluvchi karta yo'q qatorda tavsif bo'yicha xizmat turini aniqlash:
+ * kripto-birja/hamyon (Ucoin, Binance, USDT, "WALLET" …) yoki to'lov/merchant xizmati.
+ */
+const CRYPTO_RE =
+  /(ucoin|wallet|binance|bybit|\bokx\b|\bhtx\b|huobi|kucoin|\bmexc\b|bitget|gate\.?io|usdt|tether|crypto|kripto|крипто|bitcoin|\bbtc\b|trc-?20|\bcoin\b|exchange|обмен)/i;
+
+export function classifyServiceTarget(description: string | null): 'CRYPTO' | 'PLATFORM' | null {
+  const c = cleanRaw(description);
+  if (!c) return null;
+  if (CRYPTO_RE.test(c)) return 'CRYPTO';
+  return 'PLATFORM';
+}
+
 /** Merchant tavsifidan to'lov ilovasini taxmin qilish ("ALIF UZ U2U 075" → Alif) */
 const PROVIDER_PATTERNS: Array<[RegExp, string]> = [
   [/\balif\b/i, 'Alif'],

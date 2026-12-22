@@ -24,7 +24,7 @@ export interface FlowSourceRef {
   cells: FlowCellRef[];
 }
 
-export type FlowTargetKind = 'CARD' | 'CASH' | 'PLATFORM' | 'OTHER';
+export type FlowTargetKind = 'CARD' | 'CASH' | 'PLATFORM' | 'CRYPTO' | 'OTHER';
 
 export type FlowEdgeField =
   'amount' | 'at' | 'terminal' | 'merchant_id' | 'description' | 'target' | 'provider';
@@ -119,6 +119,7 @@ export type FlowIssueCode =
   | 'COLUMNS_SHIFTED'
   | 'CARD_INHERITED'
   | 'TARGET_CHANNEL_ONLY'
+  | 'TARGET_SERVICE_GUESSED'
   | 'CHILD_BEFORE_PARENT'
   | 'CHILDREN_EXCEED_PARENT'
   | 'DUP_IN_FILE'
