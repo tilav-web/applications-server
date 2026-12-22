@@ -4,7 +4,11 @@ import { BadRequestException } from '@nestjs/common';
 import { memoryStorage } from 'multer';
 
 /** `.xlsx` yuklash uchun multer sozlamalari (xotirada, bitta fayl, hajm cheklovi bilan) */
-export function xlsxUploadOptions(maxBytes = 25 * 1024 * 1024, extensions: string[] = ['.xlsx']) {
+export function xlsxUploadOptions(
+  maxBytes = 25 * 1024 * 1024,
+  extensions: string[] = ['.xlsx'],
+  rejectMessage = 'Faqat .xlsx (Excel) formatidagi fayllarni yuklash mumkin',
+) {
   return {
     storage: memoryStorage(),
     limits: { fileSize: maxBytes, files: 1 },
@@ -15,10 +19,7 @@ export function xlsxUploadOptions(maxBytes = 25 * 1024 * 1024, extensions: strin
     ) => {
       const ext = path.extname(file.originalname || '').toLowerCase();
       if (!extensions.includes(ext)) {
-        cb(
-          new BadRequestException('Faqat .xlsx (Excel) formatidagi fayllarni yuklash mumkin'),
-          false,
-        );
+        cb(new BadRequestException(rejectMessage), false);
         return;
       }
       cb(null, true);
@@ -49,4 +50,15 @@ export function decodeUploadName(name?: string): string {
   } catch {
     return name;
   }
+}
+
+/** PDF: birinchi baytlar `%PDF-` bo'lishi shart */
+export function assertValidPdfBuffer(file?: Express.Multer.File): Buffer {
+  if (!file || !file.buffer || file.buffer.length < 5) {
+    throw new BadRequestException('PDF fayli yuklanmadi yoki fayl bo‘sh');
+  }
+  if (file.buffer.subarray(0, 5).toString('latin1') !== '%PDF-') {
+    throw new BadRequestException('Fayl tarkibi haqiqiy PDF formatiga mos kelmadi');
+  }
+  return file.buffer;
 }

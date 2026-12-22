@@ -8,6 +8,7 @@ import {
   ParseUUIDPipe,
   Post,
   Query,
+  StreamableFile,
   UploadedFile,
   UseGuards,
   UseInterceptors,
@@ -23,12 +24,16 @@ import { JwtAuthGuard } from '../../../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../../../common/guards/roles.guard';
 import type { JwtAccessPayload } from '../../../common/types/jwt-payload.interface';
 import {
+  assertValidPdfBuffer,
   assertValidXlsxBuffer,
   decodeUploadName,
   xlsxUploadOptions,
 } from '../../../common/utils/xlsx-upload.util';
 import { FlowImportActionDto, FlowImportInputDto } from './dto/flow-import.dto';
 import { FlowImportService } from './flow-import.service';
+
+/** PDF eksportlar (siqilmagan rasm) katta bo'ladi — 80 MB gacha */
+const MAX_UPLOAD_BYTES = 80 * 1024 * 1024;
 
 const WRITE_ROLES = [
   Role.SUPER_ADMIN,
@@ -39,7 +44,7 @@ const WRITE_ROLES = [
   Role.OPERATOR,
 ];
 
-/** Moliyaviy oqimni fayldan (Excel; keyinchalik PDF) yuklash */
+/** Moliyaviy oqimni fayldan (Excel yoki PDF-daraxt) yuklash */
 @Controller('financial-flow/import')
 @UseGuards(JwtAuthGuard, RolesGuard)
 @Roles(...WRITE_ROLES)
@@ -48,15 +53,42 @@ export class FlowImportController {
 
   /** Faylni o'qib, bazaga nima yozilishini ko'rsatadi. Hech narsa saqlanmaydi. */
   @Post('preview')
-  @UseInterceptors(FileInterceptor('file', xlsxUploadOptions()))
+  @UseInterceptors(
+    FileInterceptor(
+      'file',
+      xlsxUploadOptions(
+        MAX_UPLOAD_BYTES,
+        ['.xlsx', '.pdf'],
+        'Faqat .xlsx (Excel) yoki .pdf fayl yuklash mumkin',
+      ),
+    ),
+  )
   async preview(
     @UploadedFile() file: Express.Multer.File,
     @Body('input') inputRaw?: string,
     @CurrentUser() currentUser?: JwtAccessPayload,
   ) {
-    const buffer = assertValidXlsxBuffer(file);
+    const fileName = decodeUploadName(file?.originalname ?? '');
+    const buffer = fileName.toLowerCase().endsWith('.pdf')
+      ? assertValidPdfBuffer(file)
+      : assertValidXlsxBuffer(file);
     const input = await this.parseInput(inputRaw);
-    return this.service.preview(buffer, decodeUploadName(file.originalname), input, currentUser);
+    return this.service.preview(buffer, fileName, input, currentUser);
+  }
+
+  /** PDF sahifasining rasmi (ko'rib chiqish paytida chap panel uchun) */
+  @Get('preview/:previewId/pages/:page')
+  async previewPage(
+    @Param('previewId', ParseUUIDPipe) previewId: string,
+    @Param('page') page: string,
+    @CurrentUser() currentUser?: JwtAccessPayload,
+  ): Promise<StreamableFile> {
+    const png = await this.service.getPreviewPage(previewId, Number(page), currentUser);
+    return new StreamableFile(png, {
+      type: 'image/png',
+      disposition: 'inline',
+      length: png.length,
+    });
   }
 
   /** Hodim tahrirlari/qarorlaridan keyin qayta tekshirish. Hech narsa saqlanmaydi. */

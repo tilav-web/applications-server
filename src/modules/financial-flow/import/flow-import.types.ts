@@ -16,6 +16,10 @@ export interface FlowCellRef {
   raw: string;
   /** Katak birlashtirilgan (merged) blokdan meros olinganmi */
   merged?: boolean;
+  /** PDF: rasm ichidagi joy [sahifa, x, y, kenglik, balandlik] (piksel) */
+  rect?: [number, number, number, number, number];
+  /** PDF: OCR ishonchi (0–100) */
+  confidence?: number;
 }
 
 export interface FlowSourceRef {
@@ -135,7 +139,10 @@ export type FlowIssueCode =
   | 'ROOT_NOT_IN_APPLICATION'
   | 'APPLICATION_FORBIDDEN'
   | 'NO_CHAIN_TABLE'
-  | 'CARD_IN_OTHER_CHAINS';
+  | 'CARD_IN_OTHER_CHAINS'
+  | 'OCR_LOW_CONFIDENCE'
+  | 'PDF_BLOCK_UNREAD'
+  | 'NO_PDF_BLOCKS';
 
 export interface FlowDecisionRequest {
   kind: 'SIMILAR_TRANSFER' | 'OWNER_CONFLICT';
@@ -154,8 +161,30 @@ export interface FlowSheetSnapshot {
   chainRows: [number, number] | null;
 }
 
+/** PDF (rasm-daraxt) ko'rinishi: chap panelda rasm ustiga bloklar chiziladi */
+export interface FlowPdfBlock {
+  /** 1 dan boshlab, rasmda yuqoridan pastga */
+  index: number;
+  page: number;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  kind: 'header' | 'root' | 'transfer';
+  depth: number;
+  edgeId: string | null;
+  card: string | null;
+}
+
+export interface FlowPdfSnapshot {
+  pages: Array<{ index: number; width: number; height: number }>;
+  blocks: FlowPdfBlock[];
+}
+
 export interface FlowDraft {
   source: { kind: FlowSourceKind; fileName: string; sha256: string; size: number };
+  /** Faqat PDF uchun */
+  pdf?: FlowPdfSnapshot;
   roots: string[];
   nodes: FlowCardNode[];
   edges: FlowEdgeDraft[];

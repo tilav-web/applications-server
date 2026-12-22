@@ -97,6 +97,18 @@ describe('validateEdges', () => {
     expect(codes([edge({ id: 'e1', toCard: V })])).toContain('error:SELF_TRANSFER');
   });
 
+  it("PDF da Luhn xatosi bloklaydi (OCR adashgan bo'lishi mumkin), xabar blok bo'yicha", () => {
+    const bad = `${A.slice(0, 15)}${(Number(A[15]) + 1) % 10}`;
+    const pdfRef = { sheet: 'PDF', row: 7, cells: [] };
+    const issues = validateEdges(
+      applyUserInput(draft([edge({ id: 'b7', toCard: bad, amount: null, sourceRef: pdfRef })]), {}),
+    );
+    const luhn = issues.find((i) => i.code === 'CARD_LUHN');
+    expect(luhn?.severity).toBe('error');
+    expect(luhn?.message).toMatch(/OCR/);
+    expect(issues.find((i) => i.code === 'AMOUNT_MISSING')?.message).toMatch(/^7-blok:/);
+  });
+
   it('bola otadan oldin — ogohlantirish; kelajak sanasi — ogohlantirish', () => {
     const list = codes([
       edge({ id: 'e1' }),

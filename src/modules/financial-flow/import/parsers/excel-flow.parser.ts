@@ -781,7 +781,7 @@ function edgeIdentity(e: FlowEdgeDraft): string {
 }
 
 /** Bir xil (jo'natuvchi, qabul qiluvchi, summa, vaqt soniyagacha) qatorlarni bittaga birlashtiradi */
-function mergeExactDuplicates(edges: FlowEdgeDraft[], issues: FlowIssue[]): FlowEdgeDraft[] {
+export function mergeExactDuplicates(edges: FlowEdgeDraft[], issues: FlowIssue[]): FlowEdgeDraft[] {
   const seen = new Map<string, FlowEdgeDraft>();
   const result: FlowEdgeDraft[] = [];
   const remap = new Map<string, string>();
@@ -802,7 +802,10 @@ function mergeExactDuplicates(edges: FlowEdgeDraft[], issues: FlowIssue[]): Flow
           code: 'DUP_IN_FILE',
           edgeId: first.id,
           cell: e.sourceRef.cells[0]?.cell,
-          message: `${e.sourceRef.row}-qator ${first.sourceRef.row}-qatorning aynan nusxasi — bitta o'tkazma sifatida olinadi`,
+          message:
+            e.sourceRef.sheet === 'PDF'
+              ? `${e.sourceRef.row}-blok ${first.sourceRef.row}-blokning aynan nusxasi (karta, summa, vaqt bir xil) — bitta o'tkazma sifatida olinadi`
+              : `${e.sourceRef.row}-qator ${first.sourceRef.row}-qatorning aynan nusxasi — bitta o'tkazma sifatida olinadi`,
         }),
       );
       continue;

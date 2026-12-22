@@ -149,6 +149,11 @@ function v(partial: Omit<FlowIssue, 'id'>): FlowIssue {
  * DB'siz tekshiruvlar. `error` — saqlashni bloklaydi; `warning` — hodim e'tiboriga;
  * `info` — tushuntirish.
  */
+/** PDF bloklari uchun "blok", Excel uchun "qator" */
+function unitOf(e: { sourceRef: { sheet: string } }): string {
+  return e.sourceRef.sheet === 'PDF' ? 'blok' : 'qator';
+}
+
 export function validateEdges(edges: ResolvedFlowEdge[], now = new Date()): FlowIssue[] {
   seq = 0;
   const issues: FlowIssue[] = [];
@@ -166,7 +171,7 @@ export function validateEdges(edges: ResolvedFlowEdge[], now = new Date()): Flow
           code: 'FROM_CARD_MISSING',
           edgeId: e.id,
           cell: firstCell('amount'),
-          message: `${e.sourceRef.row}-qator: jo'natuvchi karta aniqlanmadi`,
+          message: `${e.sourceRef.row}-${unitOf(e)}: jo'natuvchi karta aniqlanmadi`,
         }),
       );
     } else if (e.fromCard.length !== 16) {
@@ -183,12 +188,12 @@ export function validateEdges(edges: ResolvedFlowEdge[], now = new Date()): Flow
     } else if (!luhnValid(e.fromCard)) {
       issues.push(
         v({
-          severity: 'warning',
+          severity: e.sourceRef.sheet === 'PDF' ? 'error' : 'warning',
           code: 'CARD_LUHN',
           edgeId: e.id,
           card: e.fromCard,
           cell: firstCell('card_from'),
-          message: `${formatCard(e.fromCard)} — nazorat raqami (Luhn) mos kelmadi, raqamda xato bo'lishi mumkin`,
+          message: `${formatCard(e.fromCard)} — nazorat raqami (Luhn) mos kelmadi, raqamda xato bo'lishi mumkin${e.sourceRef.sheet === 'PDF' ? " (OCR noto'g'ri o'qigan bo'lishi mumkin — rasm bilan solishtirib tuzating)" : ''}`,
         }),
       );
     }
@@ -208,12 +213,12 @@ export function validateEdges(edges: ResolvedFlowEdge[], now = new Date()): Flow
       } else if (!luhnValid(e.toCard)) {
         issues.push(
           v({
-            severity: 'warning',
+            severity: e.sourceRef.sheet === 'PDF' ? 'error' : 'warning',
             code: 'CARD_LUHN',
             edgeId: e.id,
             card: e.toCard,
             cell: firstCell('target'),
-            message: `${formatCard(e.toCard)} — nazorat raqami (Luhn) mos kelmadi, raqamda xato bo'lishi mumkin`,
+            message: `${formatCard(e.toCard)} — nazorat raqami (Luhn) mos kelmadi, raqamda xato bo'lishi mumkin${e.sourceRef.sheet === 'PDF' ? " (OCR noto'g'ri o'qigan bo'lishi mumkin — rasm bilan solishtirib tuzating)" : ''}`,
           }),
         );
       }
@@ -235,7 +240,7 @@ export function validateEdges(edges: ResolvedFlowEdge[], now = new Date()): Flow
           code: 'TARGET_SERVICE_GUESSED',
           edgeId: e.id,
           cell: firstCell('description'),
-          message: `${e.sourceRef.row}-qator: qabul qiluvchi karta yo'q — "${e.targetLabel ?? e.description ?? 'xizmat'}" ${e.targetKind === 'CRYPTO' ? 'kripto-birja/hamyon' : "to'lov xizmati / merchant"} sifatida saqlanadi (kerak bo'lsa turini o'zgartiring)`,
+          message: `${e.sourceRef.row}-${unitOf(e)}: qabul qiluvchi karta yo'q — "${e.targetLabel ?? e.description ?? 'xizmat'}" ${e.targetKind === 'CRYPTO' ? 'kripto-birja/hamyon' : "to'lov xizmati / merchant"} sifatida saqlanadi (kerak bo'lsa turini o'zgartiring)`,
         }),
       );
     } else if (e.targetKind === 'OTHER') {
@@ -245,7 +250,7 @@ export function validateEdges(edges: ResolvedFlowEdge[], now = new Date()): Flow
           code: 'TARGET_CHANNEL_ONLY',
           edgeId: e.id,
           cell: firstCell('description'),
-          message: `${e.sourceRef.row}-qator: qabul qiluvchi karta ko'rsatilmagan — "${e.targetLabel ?? e.description ?? 'kanal'}" kanali sifatida saqlanadi`,
+          message: `${e.sourceRef.row}-${unitOf(e)}: qabul qiluvchi karta ko'rsatilmagan — "${e.targetLabel ?? e.description ?? 'kanal'}" kanali sifatida saqlanadi`,
         }),
       );
     }
@@ -257,7 +262,7 @@ export function validateEdges(edges: ResolvedFlowEdge[], now = new Date()): Flow
           code: 'AMOUNT_MISSING',
           edgeId: e.id,
           cell: firstCell('amount') ?? firstCell('at'),
-          message: `${e.sourceRef.row}-qator: summa yo'q — fayldan yoki bank javobidan kiriting, yoki qatorni importdan chiqaring`,
+          message: `${e.sourceRef.row}-${unitOf(e)}: summa yo'q — fayldan yoki bank javobidan kiriting, yoki qatorni importdan chiqaring`,
         }),
       );
     } else if (!(e.amount > 0)) {
@@ -267,7 +272,7 @@ export function validateEdges(edges: ResolvedFlowEdge[], now = new Date()): Flow
           code: 'AMOUNT_INVALID',
           edgeId: e.id,
           cell: firstCell('amount'),
-          message: `${e.sourceRef.row}-qator: summa musbat bo'lishi kerak`,
+          message: `${e.sourceRef.row}-${unitOf(e)}: summa musbat bo'lishi kerak`,
         }),
       );
     }
@@ -279,7 +284,7 @@ export function validateEdges(edges: ResolvedFlowEdge[], now = new Date()): Flow
           code: 'DATE_MISSING',
           edgeId: e.id,
           cell: firstCell('at'),
-          message: `${e.sourceRef.row}-qator: sana/vaqt o'qilmadi`,
+          message: `${e.sourceRef.row}-${unitOf(e)}: sana/vaqt o'qilmadi`,
         }),
       );
     } else if (Date.parse(e.at) > futureLimit) {
@@ -289,7 +294,7 @@ export function validateEdges(edges: ResolvedFlowEdge[], now = new Date()): Flow
           code: 'DATE_FUTURE',
           edgeId: e.id,
           cell: firstCell('at'),
-          message: `${e.sourceRef.row}-qator: sana kelajakda (${e.at.slice(0, 16).replace('T', ' ')})`,
+          message: `${e.sourceRef.row}-${unitOf(e)}: sana kelajakda (${e.at.slice(0, 16).replace('T', ' ')})`,
         }),
       );
     }
@@ -308,7 +313,7 @@ export function validateEdges(edges: ResolvedFlowEdge[], now = new Date()): Flow
           code: 'CHILD_BEFORE_PARENT',
           edgeId: e.id,
           cell: firstCell('at'),
-          message: `${e.sourceRef.row}-qator: o'tkazma (${e.at.slice(0, 16).replace('T', ' ')}) kartaga pul tushishidan (${parent.at.slice(0, 16).replace('T', ' ')}) oldin — sanani tekshiring`,
+          message: `${e.sourceRef.row}-${unitOf(e)}: o'tkazma (${e.at.slice(0, 16).replace('T', ' ')}) kartaga pul tushishidan (${parent.at.slice(0, 16).replace('T', ' ')}) oldin — sanani tekshiring`,
         }),
       );
     }

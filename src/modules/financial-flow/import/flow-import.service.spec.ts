@@ -127,6 +127,7 @@ function setup() {
     minio as never,
     sync as never,
     stats as never,
+    { read: jest.fn() } as never,
   );
   const writeImport = jest
     .spyOn(service as unknown as { writeImport: () => Promise<unknown> }, 'writeImport')
@@ -405,6 +406,53 @@ describe('FlowImportService', () => {
         ForbiddenException,
       );
       expect(dataSource.transaction).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('pdf', () => {
+    const textOnlyPdf = Buffer.from(
+      '%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF',
+      'latin1',
+    );
+
+    it('accepts a PDF, stores it as PDF and explains when no tree image is inside', async () => {
+      const { service, minio } = setup();
+      const res = await service.preview(textOnlyPdf, 'oqim.pdf', {});
+      expect(res.source.kind).toBe('pdf');
+      expect(res.pdf).toMatchObject({ pages: [], blocks: [] });
+      expect(res.canCommit).toBe(false);
+      expect(res.blockers.join(' ')).toMatch(/rasm topilmadi/);
+      expect(minio.uploadBuffer).toHaveBeenCalledWith(
+        textOnlyPdf,
+        `flow-imports/${res.source.sha256}.pdf`,
+        'application/pdf',
+        'oqim.pdf',
+      );
+    });
+
+    it('rejects a file that is not really a PDF', async () => {
+      const { service } = setup();
+      await expect(service.preview(Buffer.from('hello'), 'oqim.pdf', {})).rejects.toBeInstanceOf(
+        BadRequestException,
+      );
+    });
+
+    it('rejects other file types', async () => {
+      const { service } = setup();
+      await expect(service.preview(buffer, 'oqim.docx', {})).rejects.toBeInstanceOf(
+        BadRequestException,
+      );
+    });
+
+    it('serves page images only for PDF previews of the same employee', async () => {
+      const { service } = setup();
+      const xlsx = await service.preview(buffer, 'oqim.xlsx', {}, user(Role.STAFF, 'auth-1'));
+      await expect(
+        service.getPreviewPage(xlsx.previewId, 0, user(Role.STAFF, 'auth-1')),
+      ).rejects.toBeInstanceOf(NotFoundException);
+      await expect(
+        service.getPreviewPage(xlsx.previewId, 0, user(Role.STAFF, 'auth-2')),
+      ).rejects.toBeInstanceOf(ForbiddenException);
     });
   });
 

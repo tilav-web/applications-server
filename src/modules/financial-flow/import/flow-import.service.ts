@@ -44,9 +44,15 @@ import {
   type RootApplicationSuggestion,
 } from './flow-import-matcher.service';
 import { formatCard, parseExcelFlow } from './parsers/excel-flow.parser';
+import { FlowOcrService } from './parsers/pdf/flow-ocr.service';
+import { parsePdfFlow, PdfImageError } from './parsers/pdf/pdf-flow.parser';
+import { encodePng } from './parsers/pdf/pdf-image.util';
 
 const PREVIEW_TTL_SECONDS = 60 * 60;
 const PREVIEW_KEY = (id: string) => `uvd:flow_import_preview:${id}`;
+const PAGE_KEY = (id: string, page: number) => `uvd:flow_import_page:${id}:${page}`;
+const PDF_MIME = 'application/pdf';
+const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 const ADMIN_ROLES: Role[] = [Role.SUPER_ADMIN, Role.ADMIN];
 
 interface CachedPreview {
@@ -73,6 +79,8 @@ export interface FlowPreviewResult {
   expiresAt: string;
   source: FlowDraft['source'];
   sheets: FlowDraft['sheets'];
+  /** PDF bo'lsa — sahifalar va bloklar (chap panelda rasm ustiga chiziladi) */
+  pdf: FlowDraft['pdf'] | null;
   roots: string[];
   nodes: FlowDraft['nodes'];
   owners: FlowDraft['owners'];
@@ -125,6 +133,8 @@ export class FlowImportService {
   private readonly refs = new TransferRefsResolver();
   /** Redis bo'lmagan muhit uchun zaxira kesh */
   private readonly memoryCache = new Map<string, { value: CachedPreview; expires: number }>();
+  /** PDF sahifa rasmlari (PNG) — Redis bo'lmasa zaxira */
+  private readonly pageCache = new Map<string, { png: Buffer; expires: number }>();
 
   constructor(
     @InjectDataSource() private readonly dataSource: DataSource,
@@ -135,7 +145,46 @@ export class FlowImportService {
     private readonly minio: MinioService,
     private readonly syncService: IntelligenceSyncService,
     private readonly statsCache: StatisticsCacheService,
+    private readonly ocr: FlowOcrService,
   ) {}
+
+  private async savePage(previewId: string, page: number, png: Buffer): Promise<void> {
+    const ok = await this.redis
+      .set(PAGE_KEY(previewId, page), png.toString('base64'), PREVIEW_TTL_SECONDS)
+      .catch(() => null);
+    if (!ok) {
+      this.pageCache.set(PAGE_KEY(previewId, page), {
+        png,
+        expires: Date.now() + PREVIEW_TTL_SECONDS * 1000,
+      });
+    }
+  }
+
+  /** Ko'rib chiqish paytida PDF sahifasining PNG rasmi (faqat preview egasiga) */
+  async getPreviewPage(
+    previewId: string,
+    page: number,
+    currentUser?: JwtAccessPayload,
+  ): Promise<Buffer> {
+    const cached = await this.loadPreview(previewId, currentUser);
+    const pages = cached.draft.pdf?.pages.length ?? 0;
+    if (!Number.isInteger(page) || page < 0 || page >= pages) {
+      throw new NotFoundException('Sahifa topilmadi');
+    }
+    const raw = await this.redis.get(PAGE_KEY(previewId, page)).catch(() => null);
+    if (raw) return Buffer.from(raw, 'base64');
+    const mem = this.pageCache.get(PAGE_KEY(previewId, page));
+    if (mem && mem.expires > Date.now()) return mem.png;
+    throw new NotFoundException('Sahifa rasmi muddati tugagan. Faylni qayta yuklang.');
+  }
+
+  private async dropPreview(previewId: string, cached: CachedPreview): Promise<void> {
+    await this.dropPreview(previewId, cached);
+    for (const p of cached.draft.pdf?.pages ?? []) {
+      await this.redis.del(PAGE_KEY(previewId, p.index)).catch(() => 0);
+      this.pageCache.delete(PAGE_KEY(previewId, p.index));
+    }
+  }
 
   // ── Kesh ──────────────────────────────────────────────────────────────────
   private async savePreview(id: string, value: CachedPreview): Promise<void> {
@@ -175,27 +224,40 @@ export class FlowImportService {
     currentUser?: JwtAccessPayload,
   ): Promise<FlowPreviewResult> {
     const ext = fileName.toLowerCase().split('.').pop();
-    if (ext !== 'xlsx') {
-      throw new BadRequestException(
-        "Hozircha faqat .xlsx (Excel) fayllari qo'llab-quvvatlanadi. PDF importi keyingi bosqichda qo'shiladi.",
-      );
+    if (ext !== 'xlsx' && ext !== 'pdf') {
+      throw new BadRequestException('Faqat .xlsx (Excel) yoki .pdf fayl qabul qilinadi');
     }
     let draft: FlowDraft;
-    try {
-      draft = await parseExcelFlow(buffer, fileName);
-    } catch (err) {
-      this.logger.warn(`Excel o'qilmadi: ${(err as Error).message}`);
-      throw new BadRequestException(
-        "Excel faylini o'qib bo'lmadi. Faylni Excel'da ochib qayta saqlang.",
-      );
+    let pngPages: Buffer[] = [];
+    if (ext === 'pdf') {
+      try {
+        const parsed = await parsePdfFlow(buffer, fileName, this.ocr);
+        draft = parsed.draft;
+        pngPages = parsed.pages.map((p) => encodePng(p));
+      } catch (err) {
+        if (err instanceof PdfImageError) throw new BadRequestException(err.message);
+        this.logger.warn(`PDF o'qilmadi: ${(err as Error).message}`);
+        throw new BadRequestException(
+          "PDF faylini o'qib bo'lmadi. Fayl buzilmaganini tekshiring yoki qayta eksport qiling.",
+        );
+      }
+    } else {
+      try {
+        draft = await parseExcelFlow(buffer, fileName);
+      } catch (err) {
+        this.logger.warn(`Excel o'qilmadi: ${(err as Error).message}`);
+        throw new BadRequestException(
+          "Excel faylini o'qib bo'lmadi. Faylni Excel'da ochib qayta saqlang.",
+        );
+      }
     }
 
-    let minioKey: string | null = `flow-imports/${draft.source.sha256}.xlsx`;
+    let minioKey: string | null = `flow-imports/${draft.source.sha256}.${ext}`;
     try {
       await this.minio.uploadBuffer(
         buffer,
         minioKey,
-        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        ext === 'pdf' ? PDF_MIME : XLSX_MIME,
         fileName,
       );
     } catch (err) {
@@ -211,6 +273,7 @@ export class FlowImportService {
       createdAt: new Date().toISOString(),
     };
     await this.savePreview(previewId, cached);
+    for (const [i, png] of pngPages.entries()) await this.savePage(previewId, i, png);
     return this.buildResult(previewId, cached, input, currentUser);
   }
 
@@ -417,6 +480,7 @@ export class FlowImportService {
       expiresAt: new Date(Date.parse(cached.createdAt) + PREVIEW_TTL_SECONDS * 1000).toISOString(),
       source: draft.source,
       sheets: draft.sheets,
+      pdf: draft.pdf ?? null,
       roots: draft.roots,
       nodes: draft.nodes,
       owners: draft.owners,

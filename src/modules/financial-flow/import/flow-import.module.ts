@@ -9,6 +9,7 @@ import { FlowImportBatch } from './entities/flow-import-batch.entity';
 import { FlowImportController } from './flow-import.controller';
 import { FlowImportService } from './flow-import.service';
 import { FlowImportMatcherService } from './flow-import-matcher.service';
+import { FlowOcrService } from './parsers/pdf/flow-ocr.service';
 
 @Module({
   imports: [
@@ -18,6 +19,6 @@ import { FlowImportMatcherService } from './flow-import-matcher.service';
     MinioModule,
   ],
   controllers: [FlowImportController],
-  providers: [FlowImportService, FlowImportMatcherService],
+  providers: [FlowImportService, FlowImportMatcherService, FlowOcrService],
 })
 export class FlowImportModule {}
