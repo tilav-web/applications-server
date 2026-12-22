@@ -11,6 +11,7 @@ import { getRepositoryToken } from '@nestjs/typeorm';
 
 import { Role } from '../../common/enums/role.enum';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
+import { SystemSetting } from '../audit/system-setting.entity';
 import { Auth } from '../auth/auth.entity';
 import { RedisService } from '../redis/redis.service';
 import { User } from '../users/user.entity';
@@ -248,6 +249,8 @@ describe('ExtensionsService', () => {
       .overrideProvider(getRepositoryToken(User))
       .useValue(mockRepo)
       .overrideProvider(getRepositoryToken(Auth))
+      .useValue(mockRepo)
+      .overrideProvider(getRepositoryToken(SystemSetting))
       .useValue(mockRepo)
       .compile();
 

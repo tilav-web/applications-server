@@ -39,6 +39,7 @@ import { PaymentTerminal } from './terminals/payment-terminal.entity';
 @Index('IDX_transfers_merchant_id', ['merchant_id'])
 @Index('IDX_transfers_criminal_case_id', ['criminal_case_id'])
 @Index('IDX_transfers_detected_crime_id', ['detected_crime_id'])
+@Index('IDX_transfers_import_batch_id', ['import_batch_id'])
 export class Transfer extends BaseEntity {
   @Column({
     name: 'transaction_id',
@@ -255,6 +256,14 @@ export class Transfer extends BaseEntity {
   })
   @JoinColumn({ name: 'parent_transfer_id' })
   parent_transfer: Transfer | null;
+
+  /** Fayldan (Excel/PDF) yuklangan bo'lsa — import partiyasi (bekor qilish uchun) */
+  @Column({ name: 'import_batch_id', type: 'uuid', nullable: true })
+  import_batch_id: string | null;
+
+  /** Fayldagi manba: varaq, kataklar va asl qiymatlar (hodim faylga qaytib tekshirishi uchun) */
+  @Column({ name: 'source_ref', type: 'jsonb', nullable: true, select: false })
+  source_ref: Record<string, unknown> | null;
 
   // Dinamik qo'shimcha maydonlar (Chek rasmlari, fayllar, kvitansiya, qo'shimcha parametrlar)
   @OneToMany(() => TransferCustomField, (field) => field.transfer, {

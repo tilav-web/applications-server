@@ -4,6 +4,7 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { AuthModule } from '../../auth/auth.module';
 import { DigitalIdentifierEntity } from '../../intelligence/entities/digital-identifier.entity';
 import { User } from '../../users/user.entity';
+import { BankAlias } from './banks/bank-alias.entity';
 import { TransferCustomField } from './custom-fields/transfer-custom-field.entity';
 import { TransfersExcelService } from './export/transfers-excel.service';
 import { Merchant } from './merchants/merchant.entity';
@@ -21,6 +22,7 @@ import { TransfersService } from './transfers.service';
       User,
       PaymentTerminal,
       Merchant,
+      BankAlias,
     ]),
     AuthModule,
   ],
