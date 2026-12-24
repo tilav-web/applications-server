@@ -210,6 +210,47 @@ describe('parseExcelFlow', () => {
     expect(draft.issues.some((i) => i.code === 'REGISTRY_MISSING_IN_CHAIN')).toBe(true);
   });
 
+  it('reyestr vaqti jadvaldan soatlab farq qilsa ham summasi bir xil yozuvlar tartib bilan juftlanadi', async () => {
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet('Лист1');
+    ws.getRow(2).values = [
+      '',
+      'Karta 1',
+      'Summa',
+      'Vaqt',
+      'Terminal ID',
+      'MerchandID',
+      'Ilova',
+      'Karta 2',
+    ];
+    ws.getCell('B3').value = V;
+    ws.getCell('C3').value = '300 000,00';
+    ws.getCell('D3').value = '2026-12-22 20:38:37';
+    ws.getCell('H3').value = A;
+    ws.getCell('C4').value = '1 930 000,00';
+    ws.getCell('D4').value = '2026-12-22 20:45:21';
+    ws.getCell('H4').value = A;
+    ws.getCell('C5').value = '1 930 000,00';
+    ws.getCell('D5').value = '2026-12-22 21:01:08';
+    ws.getCell('H5').value = A;
+    ws.mergeCells('B3:B5');
+    // Reyestr: jabrlanuvchi aytgan vaqt (1 soat 10 daqiqa keyin)
+    ws.getCell('A8').value = 1;
+    ws.getCell('B8').value = V;
+    ws.getCell('C8').value = '2026-12-22 20:38:00';
+    ws.getCell('D8').value = '300.000';
+    ws.getCell('B9').value = V;
+    ws.getCell('C9').value = '2026-12-22 21:55:00';
+    ws.getCell('D9').value = '1.930.000';
+    ws.getCell('B10').value = V;
+    ws.getCell('C10').value = '2026-12-22 22:11:00';
+    ws.getCell('D10').value = '1.930.000';
+    const d = await parseExcelFlow(Buffer.from(await wb.xlsx.writeBuffer()), 'shift.xlsx');
+    expect(d.registry.map((r) => r.matchedEdgeId)).toEqual(['r3g1', 'r4g1', 'r5g1']);
+    expect(d.issues.filter((i) => i.code === 'REGISTRY_TIME_DIFF')).toHaveLength(2);
+    expect(d.issues.some((i) => i.code === 'REGISTRY_MISSING_IN_CHAIN')).toBe(false);
+  });
+
   it("egalar: ro'yxat va Anketa birlashadi, apostrof/None tozalanadi, ziddiyat ko'rsatiladi", () => {
     const b = draft.owners.find((o) => o.card === B)!;
     expect(b).toMatchObject({

@@ -6,7 +6,7 @@ import { formatTitleCase } from '../../../common/utils/name-formatter.util';
 import { normalizeTerminalMerchantCode } from '../../../common/utils/terminal-merchant-code.util';
 import { normalizeBankAlias } from '../../applications/transfers/banks/bank-alias.entity';
 import { TransferRefsResolver } from '../../applications/transfers/transfer-refs.resolver';
-import type { FlowDraft, FlowIssue } from './flow-import.types';
+import type { FlowDraft, FlowIssue, FlowRegistryRow } from './flow-import.types';
 import type { ResolvedFlowEdge } from './flow-import.validator';
 import { formatCard } from './parsers/excel-flow.parser';
 
@@ -169,7 +169,7 @@ export class FlowImportMatcherService {
 
     const cards = await this.loadCards(manager, [...allCards]);
     const banks = await this.matchBanks(manager, draft);
-    const edgeMatches = await this.matchDuplicates(manager, active, cards);
+    const edgeMatches = await this.matchDuplicates(manager, active, cards, draft.registry ?? []);
     const owners = await this.matchOwners(manager, draft, cards, issues);
     const rootSuggestions = await this.suggestApplications(manager, draft.roots);
     const fileImported = await this.findImportedFile(manager, draft.source.sha256);
@@ -236,7 +236,9 @@ export class FlowImportMatcherService {
             severity: 'info',
             code: 'DUP_EXACT_DB',
             edgeId: e.id,
-            message: `${e.sourceRef.row}-qator bazada aynan bor${em.exact.applicationNumber ? ` (${em.exact.applicationNumber}-ariza)` : ''}${em.exact.importBatchId ? ', avvalgi importdan' : ''} — qayta yaratilmaydi, mavjud yozuvga bog'lanadi`,
+            message: em.exact.reason.startsWith('arizadagi')
+              ? `${e.sourceRef.row}-qator ${em.exact.applicationNumber ?? ''}-arizadagi o'tkazmaga bog'lanadi (hodim kiritgan)${em.exact.receiver ? '' : ' — qabul qiluvchi karta fayldan yoziladi'}, keyingi zanjir shunga ulanadi`
+              : `${e.sourceRef.row}-qator bazada aynan bor${em.exact.applicationNumber ? ` (${em.exact.applicationNumber}-ariza)` : ''}${em.exact.importBatchId ? ', avvalgi importdan' : ''} — qayta yaratilmaydi, mavjud yozuvga bog'lanadi`,
           }),
         );
       } else if (em.status === 'similar') {
@@ -424,6 +426,7 @@ export class FlowImportMatcherService {
     manager: EntityManager,
     edges: ResolvedFlowEdge[],
     cards: Record<string, CardMatchInfo>,
+    registry: readonly FlowRegistryRow[] = [],
   ): Promise<Record<string, EdgeMatch>> {
     const out: Record<string, EdgeMatch> = {};
     for (const e of edges) out[e.id] = { status: 'new', exact: null, similar: [] };
@@ -433,9 +436,18 @@ export class FlowImportMatcherService {
         edges.map((e) => e.fromCard).filter((c): c is string => Boolean(c && cards[c]?.exists)),
       ),
     ];
-    const times = edges
-      .map((e) => (e.at ? Date.parse(e.at) : NaN))
-      .filter((t) => Number.isFinite(t));
+    // Excel reyestridagi (jabrlanuvchi aytgan) vaqt — arizadagi yozuv odatda shu vaqt bilan kiritiladi
+    const registryTimes = new Map<string, number[]>();
+    for (const r of registry) {
+      if (!r.matchedEdgeId || !r.at) continue;
+      const t = Date.parse(r.at);
+      if (Number.isFinite(t))
+        registryTimes.set(r.matchedEdgeId, [...(registryTimes.get(r.matchedEdgeId) ?? []), t]);
+    }
+    const times = [
+      ...edges.map((e) => (e.at ? Date.parse(e.at) : NaN)),
+      ...[...registryTimes.values()].flat(),
+    ].filter((t) => Number.isFinite(t));
     if (!senderNums.length || !times.length) return out;
     const from = new Date(Math.min(...times) - 24 * 3600_000).toISOString();
     const to = new Date(Math.max(...times) + 24 * 3600_000).toISOString();
@@ -511,11 +523,34 @@ export class FlowImportMatcherService {
 
       let exact: DuplicateCandidate | null = null;
       const similar: DuplicateCandidate[] = [];
+      const altTimes = registryTimes.get(e.id) ?? [];
       for (const r of list) {
         const rt = r.transfer_at ? new Date(r.transfer_at).getTime() : NaN;
         if (!Number.isFinite(rt)) continue;
         const dt = Math.abs(rt - t);
         const target = sameTarget(r);
+        // Arizada hodim qo'lda kiritgan birlamchi o'tkazma — oqimning tayanchi: jo'natuvchi va
+        // summa bir xil, vaqt ±2 daqiqa (yoki reyestrdagi vaqt bilan), arizada qabul qiluvchi
+        // ko'rsatilmagan yoki bir xil — avtomatik bog'lanadi, bo'sh maydonlar fayldan to'ldiriladi
+        const dtAlt = Math.min(dt, ...altTimes.map((x) => Math.abs(rt - x)));
+        if (
+          !exact &&
+          !usedExact.has(r.id) &&
+          e.depth === 0 &&
+          r.application_id &&
+          !r.import_batch_id &&
+          (target || !r.receiver) &&
+          r.amount === e.amount &&
+          dtAlt <= SIMILAR_WINDOW_MS
+        ) {
+          exact = toCandidate(
+            r,
+            r.receiver
+              ? 'arizadagi o‘tkazma'
+              : 'arizadagi o‘tkazma — qabul qiluvchi fayldan to‘ldiriladi',
+          );
+          continue;
+        }
         if (
           !exact &&
           !usedExact.has(r.id) &&

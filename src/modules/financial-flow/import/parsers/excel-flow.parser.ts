@@ -585,12 +585,16 @@ export async function parseExcelFlow(buffer: Buffer, fileName: string): Promise<
       // Reyestr: A=tartib, B=karta, C=sana, D=summa, E=bank
       const a = grid.get(r, 1).text;
       const b = grid.get(r, 2).text;
-      if (/^\d{1,4}$/.test(a) && isCardLike(b)) {
+      // Tartib raqami faqat birinchi qatorda bo'lishi mumkin (birlashtirilgan katak):
+      // keyingi qatorlar A bo'sh, lekin B=karta, C=sana, D=summa — ular ham reyestr.
+      const prevReg = registry.length ? registry[registry.length - 1] : null;
+      const continuation = !a && prevReg?.sourceRef.row === r - 1 && isCardLike(b);
+      if ((/^\d{1,4}$/.test(a) || continuation) && isCardLike(b)) {
         const c = grid.get(r, 3);
         const d = grid.get(r, 4);
         const at = c.date ?? parseDateTime(c.text);
         registry.push({
-          index: Number(a),
+          index: continuation && prevReg ? prevReg.index : Number(a),
           fromCard: digitsOnly(b),
           amount: d.numeric ? Number(d.text) : parseAmount(d.text),
           at: at?.iso ?? null,
@@ -720,7 +724,74 @@ export async function parseExcelFlow(buffer: Buffer, fileName: string): Promise<
   const merged = mergeExactDuplicates(edges, issues);
 
   // ── 5. Reyestrni zanjir bilan solishtirish ─────────────────────────────────
+  // 5a. Vaqti farq qiladigan, lekin summasi aynan bir xil yozuvlar: bank jadvalidagi vaqt va
+  // jabrlanuvchi aytgan (reyestr) vaqt bir necha soatgacha farq qilishi mumkin. Bir karta + summa
+  // guruhida reyestr va jadval yozuvlari soni teng bo'lsa — xronologik tartibda juftlanadi.
+  const timeShifted = new Map<FlowRegistryRow, FlowEdgeDraft>();
+  {
+    const closeToAny = (reg: FlowRegistryRow) =>
+      merged.some(
+        (e) =>
+          e.depth === 0 &&
+          e.fromCard === reg.fromCard &&
+          e.amount !== null &&
+          reg.amount !== null &&
+          Math.abs(e.amount - reg.amount) < 1000 &&
+          reg.at &&
+          e.at &&
+          Math.abs(Date.parse(e.at) - Date.parse(reg.at)) <= 3 * 60_000,
+      );
+    const groups = new Map<string, FlowRegistryRow[]>();
+    for (const reg of registry) {
+      if (!reg.fromCard || reg.amount === null || !reg.at || closeToAny(reg)) continue;
+      const key = `${reg.fromCard}|${reg.amount}`;
+      groups.set(key, [...(groups.get(key) ?? []), reg]);
+    }
+    for (const regs of groups.values()) {
+      const { fromCard, amount } = regs[0];
+      const edgesSame = merged
+        .filter(
+          (e) =>
+            e.depth === 0 &&
+            e.fromCard === fromCard &&
+            e.amount === amount &&
+            e.at &&
+            !registry.some(
+              (r) =>
+                r.at &&
+                r.amount === e.amount &&
+                Math.abs(Date.parse(e.at!) - Date.parse(r.at)) <= 3 * 60_000,
+            ),
+        )
+        .sort((x, y) => Date.parse(x.at!) - Date.parse(y.at!));
+      if (edgesSame.length !== regs.length) continue;
+      const sortedRegs = [...regs].sort((x, y) => Date.parse(x.at!) - Date.parse(y.at!));
+      const shifts = sortedRegs.map((r, i) => Date.parse(r.at!) - Date.parse(edgesSame[i].at!));
+      // Barcha juftlarda farq taxminan bir xil (±5 daqiqa) va 12 soatdan oshmaydi
+      if (
+        Math.max(...shifts) - Math.min(...shifts) > 5 * 60_000 ||
+        Math.max(...shifts.map(Math.abs)) > 12 * 3600_000
+      )
+        continue;
+      sortedRegs.forEach((r, i) => timeShifted.set(r, edgesSame[i]));
+    }
+  }
   for (const reg of registry) {
+    const shifted = timeShifted.get(reg);
+    if (shifted) {
+      reg.matchedEdgeId = shifted.id;
+      const mins = Math.round(Math.abs(Date.parse(reg.at!) - Date.parse(shifted.at!)) / 60_000);
+      issues.push(
+        issue({
+          severity: 'info',
+          code: 'REGISTRY_TIME_DIFF',
+          edgeId: shifted.id,
+          cell: reg.sourceRef.cells[1]?.cell,
+          message: `Reyestrda (${reg.sourceRef.row}-qator) vaqt ${reg.at!.slice(11, 16)}, jadvalda ${shifted.at!.slice(11, 16)} — ${Math.floor(mins / 60)} soat ${mins % 60} daqiqa farq (bank vaqti va jabrlanuvchi aytgan vaqt). Arizaga moslashtirishda ikkalasi ham hisobga olinadi`,
+        }),
+      );
+      continue;
+    }
     const candidates = merged.filter(
       (e) =>
         e.depth === 0 && e.fromCard === reg.fromCard && e.amount !== null && reg.amount !== null,

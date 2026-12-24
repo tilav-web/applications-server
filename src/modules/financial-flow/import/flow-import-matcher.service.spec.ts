@@ -126,7 +126,7 @@ describe('FlowImportMatcherService — dublikatlar', () => {
       [edge({ id: 'e1' })],
       fakeManager({
         cards: [existingCard(V)],
-        transfers: [dbTransfer({ transfer_at: '2026-11-08T10:56:23.000Z' })],
+        transfers: [dbTransfer({ application_id: null, transfer_at: '2026-11-08T10:56:23.000Z' })],
       }),
     );
     expect(res.edges.e1.status).toBe('similar');
@@ -139,7 +139,7 @@ describe('FlowImportMatcherService — dublikatlar', () => {
       [edge({ id: 'e1', at: '2026-11-08T15:54:00+05:00', atPrecision: 'minute' })],
       fakeManager({
         cards: [existingCard(V)],
-        transfers: [dbTransfer({ transfer_at: '2026-11-08T10:54:00.000Z' })],
+        transfers: [dbTransfer({ application_id: null, transfer_at: '2026-11-08T10:54:00.000Z' })],
       }),
     );
     expect(res.edges.e1.status).toBe('similar');
@@ -159,7 +159,13 @@ describe('FlowImportMatcherService — dublikatlar', () => {
       [edge({ id: 'e1', at: '2026-11-08T15:54:00+05:00', atPrecision: 'minute' })],
       fakeManager({
         cards: [existingCard(V)],
-        transfers: [dbTransfer({ receiver: null, transfer_at: '2026-11-08T10:54:00.000Z' })],
+        transfers: [
+          dbTransfer({
+            application_id: null,
+            receiver: null,
+            transfer_at: '2026-11-08T10:54:00.000Z',
+          }),
+        ],
       }),
     );
     expect(res.edges.e1.status).toBe('similar');
@@ -189,6 +195,78 @@ describe('FlowImportMatcherService — dublikatlar', () => {
       }),
     );
     expect(res.edges.e1.status).toBe('new');
+  });
+
+  it("arizada hodim kiritgan o'tkazma (qabul qiluvchisiz) — tayanch, avtomatik bog'lanadi", async () => {
+    const res = await run(
+      [edge({ id: 'e1', at: '2026-11-08T15:54:37+05:00' })],
+      fakeManager({
+        cards: [existingCard(V)],
+        transfers: [dbTransfer({ receiver: null, transfer_at: '2026-11-08T10:54:00.000Z' })],
+      }),
+    );
+    expect(res.edges.e1.status).toBe('exact');
+    expect(res.edges.e1.exact?.reason).toContain('arizadagi');
+    const iss = res.issues.find((i) => i.code === 'DUP_EXACT_DB')!;
+    expect(iss.message).toContain('2026-00451-arizadagi');
+    expect(iss.message).toContain('qabul qiluvchi karta fayldan yoziladi');
+  });
+
+  it("tayanch faqat birinchi bosqich va qo'lda kiritilgan ariza o'tkazmasi uchun", async () => {
+    const transit = await run(
+      [
+        edge({
+          id: 'e1',
+          depth: 1,
+          parentId: null,
+          at: '2026-11-08T15:54:00+05:00',
+          atPrecision: 'minute',
+        }),
+      ],
+      fakeManager({
+        cards: [existingCard(V)],
+        transfers: [dbTransfer({ receiver: null, transfer_at: '2026-11-08T10:54:00.000Z' })],
+      }),
+    );
+    expect(transit.edges.e1.status).toBe('similar');
+    const imported = await run(
+      [edge({ id: 'e1', at: '2026-11-08T15:54:00+05:00', atPrecision: 'minute' })],
+      fakeManager({
+        cards: [existingCard(V)],
+        transfers: [
+          dbTransfer({
+            receiver: null,
+            import_batch_id: 'b1',
+            transfer_at: '2026-11-08T10:54:00.000Z',
+          }),
+        ],
+      }),
+    );
+    expect(imported.edges.e1.status).toBe('similar');
+  });
+
+  it("Excel reyestridagi vaqt arizadagi o'tkazmaga mos kelsa — tayanch", async () => {
+    const res = await run(
+      [edge({ id: 'e1', at: '2026-12-22T20:45:21+05:00' })],
+      fakeManager({
+        cards: [existingCard(V)],
+        transfers: [dbTransfer({ receiver: null, transfer_at: '2026-12-22T16:55:00.000Z' })],
+      }),
+      {
+        registry: [
+          {
+            index: 2,
+            fromCard: V,
+            amount: 1_000_000,
+            at: '2026-12-22T21:55:00+05:00',
+            bank: null,
+            sourceRef: { sheet: 'S', row: 40, cells: [] },
+            matchedEdgeId: 'e1',
+          },
+        ],
+      },
+    );
+    expect(res.edges.e1.status).toBe('exact');
   });
 
   it('boshqa qabul qiluvchi, summa boshqa — yangi', async () => {
