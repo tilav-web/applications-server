@@ -7,6 +7,7 @@ import {
   type EnrichCandidate,
   enrichDocumentXml,
   extractCards,
+  formatWorkplace,
   matchNumber,
   nameAppearsIn,
   parseItSection,
@@ -50,7 +51,9 @@ function cand(over: Partial<EnrichCandidate>): EnrichCandidate {
     crime_title: 'Firibgarlik',
     repeat_type: 'PRIMARY',
     occupation: 'Uy bekasi',
+    occupation_category: null,
     workplace: null,
+    work_position: null,
     officer_notes: 'Telegram orqali tanishgan',
     awareness: 'Qilinmagan',
     awareness_note: null,
@@ -158,10 +161,11 @@ describe('svodka-enrich util', () => {
 
     const text = bodyBlocks(xml).map((b) => b.text);
     const i1 = text.indexOf(ENTRY_1);
-    expect(text.slice(i1 + 1, i1 + 6)).toEqual([
+    expect(text.slice(i1 + 1, i1 + 7)).toEqual([
       'Моддий зарар:  20,000,000.00',
       'Содир этиш усули:  Пул кўпайтириш',
       'Касби:  Уй бекаси',
+      'Иш жойи:  киритилмаган',
       'Изоҳ:  Телеграм орқали танишган',
       'Тарғибот:  Қилинмаган',
     ]);
@@ -262,5 +266,17 @@ describe('svodka-enrich util', () => {
 
   it('falls back to Cambria 14pt when the svodka has no explicit font', () => {
     expect(detectFont(XML)).toEqual({ font: 'Cambria', size: 28 });
+  });
+
+  it('combines the workplace directory entry with the typed position without repeating', () => {
+    expect(formatWorkplace(null, "Sho'rtan Neft gazda")).toBe("Sho'rtan Neft gazda");
+    expect(formatWorkplace('Qarshi davlat universiteti', null)).toBe('Qarshi davlat universiteti');
+    expect(formatWorkplace("Janubi-g'arbiy maxsus harbiy okrug", '84330-harbiy qism')).toBe(
+      "Janubi-g'arbiy maxsus harbiy okrug, 84330-harbiy qism",
+    );
+    expect(formatWorkplace('Qarshi davlat universiteti', 'qarshi davlat universiteti')).toBe(
+      'Qarshi davlat universiteti',
+    );
+    expect(formatWorkplace(null, '  ')).toBe('');
   });
 });

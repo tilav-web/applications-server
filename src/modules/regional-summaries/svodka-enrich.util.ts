@@ -197,12 +197,31 @@ export interface EnrichCandidate {
   crime_title: string | null;
   repeat_type: string | null;
   occupation: string | null;
+  /** Kasb toifasi — kasb tanlanmagan bo'lsa zaxira */
+  occupation_category: string | null;
+  /** Ish joyi ma'lumotnomasidan (workplaces) */
   workplace: string | null;
+  /** Hodim qo'lda yozgan aniq ish joyi / lavozimi */
+  work_position: string | null;
   officer_notes: string | null;
   awareness: string | null;
   awareness_note: string | null;
   damage_uzs: number;
   damage_other: string | null;
+}
+
+/** Ma'lumotnomadagi ish joyi + qo'lda yozilgan aniq joy/lavozim (takrorlanmasdan) */
+export function formatWorkplace(workplace: string | null, position: string | null): string {
+  const wp = (workplace || '').trim();
+  const pos = (position || '').trim();
+  if (!wp) return pos;
+  if (!pos) return wp;
+  const norm = (v: string) => v.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+  const a = norm(wp);
+  const b = norm(pos);
+  if (a.includes(b)) return wp;
+  if (b.includes(a)) return pos;
+  return `${wp}, ${pos}`;
 }
 
 export type MatchStatus = 'MATCHED' | 'NAME_MISMATCH' | 'OTHER_DISTRICT' | 'NOT_FOUND';
@@ -423,8 +442,11 @@ export function fieldParagraphs(m: NumberMatch, withNumber: boolean, script: Rep
   const damage = formatDamage(a.damage_uzs) + (a.damage_other ? ` + ${a.damage_other}` : '');
   out.push(fieldLine('Моддий зарар', damage, script, 'FF0000'));
   out.push(fieldLine('Содир этиш усули', toScript(a.crime_method, script) || empty, script));
-  out.push(fieldLine('Касби', toScript(a.occupation, script) || empty, script));
-  if (a.workplace) out.push(fieldLine('Иш жойи', toScript(a.workplace, script), script));
+  out.push(
+    fieldLine('Касби', toScript(a.occupation || a.occupation_category, script) || empty, script),
+  );
+  const workplace = formatWorkplace(a.workplace, a.work_position);
+  out.push(fieldLine('Иш жойи', toScript(workplace, script) || empty, script));
   if (a.officer_notes?.trim()) {
     out.push(fieldLine('Изоҳ', toScript(a.officer_notes, script), script));
   }

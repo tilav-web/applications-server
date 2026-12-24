@@ -54,7 +54,9 @@ SELECT
   cr.title AS crime_title,
   a.repeat_type,
   oc.name AS occupation,
+  ocat.name AS occupation_category,
   wp.name AS workplace,
+  COALESCE(NULLIF(trim(a.work_position), ''), NULLIF(trim(c.work_position), '')) AS work_position,
   a.officer_notes,
   aw.name AS awareness,
   a.awareness_note,
@@ -84,6 +86,7 @@ LEFT JOIN citizens c ON c.id = a.citizen_id
 LEFT JOIN crime_methods cm ON cm.id = a.crime_method_id
 LEFT JOIN crimes cr ON cr.id = a.crime_id
 LEFT JOIN occupations oc ON oc.id = c.occupation_id
+LEFT JOIN occupation_categories ocat ON ocat.id = c.occupation_category_id
 LEFT JOIN workplaces wp ON wp.id = COALESCE(a.workplace_id, c.workplace_id)
 LEFT JOIN awareness_statuses aw ON aw.id = a.awareness_status_id
 WHERE a.is_deleted = false
