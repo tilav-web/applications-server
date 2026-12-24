@@ -6,7 +6,6 @@ import {
   NotFoundException,
   Optional,
 } from '@nestjs/common';
-import { recordSoftDeleteBatch } from '../audit/audit-change.helper';
 import { InjectRepository } from '@nestjs/typeorm';
 import { isUUID } from 'class-validator';
 import type { Response } from 'express';
@@ -33,6 +32,7 @@ import {
   tashkentDayStart,
   toTashkentYmd,
 } from '../../common/utils/tashkent-date.util';
+import { recordSoftDeleteBatch } from '../audit/audit-change.helper';
 import { IntelligenceSyncService } from '../intelligence/intelligence-sync.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { SlaQueueService } from '../notifications/sla-queue.service';
@@ -2359,6 +2359,7 @@ export class ApplicationsService {
       byDistrict: stats.byDistrict,
       unassignedCount: stats.unassignedCount,
       byNeighborhood: stats.byNeighborhood,
+      byOccupation: stats.byOccupation,
       scopedDistrictNames: stats.scopedDistrictNames,
     };
   }

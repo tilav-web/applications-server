@@ -360,6 +360,7 @@ export class ApplicationsStatisticsService {
       .leftJoinAndSelect('app.citizen', 'citizen')
       .leftJoinAndSelect('citizen.neighborhood', 'citizen_neighborhood')
       .leftJoinAndSelect('citizen_neighborhood.district', 'citizen_neighborhood_district')
+      .leftJoinAndSelect('citizen.occupation_category', 'citizen_occupation_category')
       .leftJoinAndSelect('app.district', 'district')
       .leftJoinAndSelect('app.crime', 'crime')
       .leftJoinAndSelect('app.crime_method', 'crime_method')
@@ -587,6 +588,11 @@ export class ApplicationsStatisticsService {
       string,
       { id: string; article: string; title: string | null; gravity: string | null; count: number }
     >();
+    /** Kasb toifasi × tuman (taqdimotda tanlangan tuman bo'yicha yig'iladi) */
+    const occupationMap = new Map<
+      string,
+      { name: string; district_id: string | null; count: number; totalLoss: number }
+    >();
     const providerMap = new Map<string, { name: string; count: number; totalAmount: number }>();
     const awarenessMap = new Map<
       string,
@@ -704,6 +710,21 @@ export class ApplicationsStatisticsService {
         n.crimeBreakdown[crimeCategory] += 1;
         n.crimeLoss[crimeCategory] += amount;
         neighborhoodMap.set(nKey, n);
+      }
+
+      {
+        const occName = app.citizen?.occupation_category?.name?.trim() || 'Ko‘rsatilmagan';
+        const occDistrict = app.district?.id ?? null;
+        const oKey = `${occDistrict ?? '-'}|${occName}`;
+        const o = occupationMap.get(oKey) || {
+          name: occName,
+          district_id: occDistrict,
+          count: 0,
+          totalLoss: 0,
+        };
+        o.count++;
+        o.totalLoss += amount;
+        occupationMap.set(oKey, o);
       }
 
       if (app.crime) {
@@ -1225,6 +1246,7 @@ export class ApplicationsStatisticsService {
       byDistrict,
       unassignedCount,
       byNeighborhood,
+      byOccupation: Array.from(occupationMap.values()).sort((a, b) => b.count - a.count),
       byCrime,
       byCrimeAndMethod,
       unspecifiedCrimeCount,
