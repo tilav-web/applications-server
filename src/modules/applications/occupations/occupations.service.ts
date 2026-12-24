@@ -5,6 +5,13 @@ import { Repository } from 'typeorm';
 import { assertNoDependencies } from '../../../common/database/dependency-guard.util';
 import { Occupation } from './occupation.entity';
 import { OccupationCategory } from './occupation-category.entity';
+import { DEFAULT_CATEGORY_ICONS, DEFAULT_OCCUPATION_ICONS } from './occupation-icons.data';
+
+/** Ikonka nomi: faqat PascalCase lotin harf/raqam (lucide nomi), aks holda null */
+export function cleanIcon(icon: string | null | undefined): string | null {
+  const v = icon?.trim();
+  return v && /^[A-Z][A-Za-z0-9]{0,63}$/.test(v) ? v : null;
+}
 
 @Injectable()
 export class OccupationsService implements OnModuleInit {
@@ -55,6 +62,7 @@ export class OccupationsService implements OnModuleInit {
   async createCategory(data: {
     name: string;
     code?: string;
+    icon?: string | null;
     sort_order?: number;
     is_active?: boolean;
   }): Promise<OccupationCategory> {
@@ -77,6 +85,7 @@ export class OccupationsService implements OnModuleInit {
     const category = this.categoryRepo.create({
       name: cleanName,
       code: cleanCode,
+      icon: cleanIcon(data.icon),
       sort_order: data.sort_order ?? 0,
       is_active: data.is_active ?? true,
     });
@@ -86,7 +95,13 @@ export class OccupationsService implements OnModuleInit {
 
   async updateCategory(
     id: string,
-    data: { name?: string; code?: string; sort_order?: number; is_active?: boolean },
+    data: {
+      name?: string;
+      code?: string;
+      icon?: string | null;
+      sort_order?: number;
+      is_active?: boolean;
+    },
   ): Promise<OccupationCategory> {
     const cat = await this.findCategoryById(id);
     if (data.name !== undefined) {
@@ -99,6 +114,7 @@ export class OccupationsService implements OnModuleInit {
       cat.name = cleanName;
     }
     if (data.code !== undefined) cat.code = data.code?.trim() || null;
+    if (data.icon !== undefined) cat.icon = cleanIcon(data.icon);
     if (data.sort_order !== undefined) cat.sort_order = data.sort_order;
     if (data.is_active !== undefined) cat.is_active = data.is_active;
 
@@ -149,6 +165,7 @@ export class OccupationsService implements OnModuleInit {
     category_id: string;
     name: string;
     code?: string;
+    icon?: string | null;
     sort_order?: number;
     is_active?: boolean;
   }): Promise<Occupation> {
@@ -174,6 +191,7 @@ export class OccupationsService implements OnModuleInit {
       category_id: data.category_id,
       name: cleanName,
       code: data.code?.trim() || null,
+      icon: cleanIcon(data.icon),
       sort_order: data.sort_order ?? 0,
       is_active: data.is_active ?? true,
     });
@@ -187,6 +205,7 @@ export class OccupationsService implements OnModuleInit {
       category_id?: string;
       name?: string;
       code?: string;
+      icon?: string | null;
       sort_order?: number;
       is_active?: boolean;
     },
@@ -212,6 +231,7 @@ export class OccupationsService implements OnModuleInit {
       occ.name = cleanName;
     }
     if (data.code !== undefined) occ.code = data.code?.trim() || null;
+    if (data.icon !== undefined) occ.icon = cleanIcon(data.icon);
     if (data.sort_order !== undefined) occ.sort_order = data.sort_order;
     if (data.is_active !== undefined) occ.is_active = data.is_active;
 
@@ -414,6 +434,8 @@ export class OccupationsService implements OnModuleInit {
       const cat = await this.createCategory({
         name: group.category,
         code: group.code,
+        // Faqat yangi yaratilganda qo'yiladi — mavjud toifadagi hodim tanloviga tegilmaydi
+        icon: DEFAULT_CATEGORY_ICONS[group.code] ?? null,
         sort_order: order,
         is_active: true,
       });
@@ -429,6 +451,7 @@ export class OccupationsService implements OnModuleInit {
         await this.createOccupation({
           category_id: cat.id,
           name: itemName,
+          icon: DEFAULT_OCCUPATION_ICONS[itemName] ?? null,
           sort_order: occOrder,
           is_active: true,
         });

@@ -20,6 +20,10 @@ export class Occupation extends BaseEntity {
   @Column({ name: 'code', type: 'varchar', length: 50, nullable: true })
   code: string | null;
 
+  /** Tanlangan ikonka nomi (lucide, masalan "Landmark"); null — standart */
+  @Column({ name: 'icon', type: 'varchar', length: 64, nullable: true })
+  icon: string | null;
+
   @Column({ name: 'sort_order', type: 'int', default: 0 })
   sort_order: number;
 

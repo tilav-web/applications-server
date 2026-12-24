@@ -26,6 +26,7 @@ export class OccupationsController {
     body: {
       name: string;
       code?: string;
+      icon?: string | null;
       sort_order?: number;
       is_active?: boolean;
     },
@@ -41,6 +42,7 @@ export class OccupationsController {
     body: {
       name?: string;
       code?: string;
+      icon?: string | null;
       sort_order?: number;
       is_active?: boolean;
     },
@@ -73,6 +75,7 @@ export class OccupationsController {
       category_id: string;
       name: string;
       code?: string;
+      icon?: string | null;
       sort_order?: number;
       is_active?: boolean;
     },
@@ -89,6 +92,7 @@ export class OccupationsController {
       category_id?: string;
       name?: string;
       code?: string;
+      icon?: string | null;
       sort_order?: number;
       is_active?: boolean;
     },

@@ -591,7 +591,13 @@ export class ApplicationsStatisticsService {
     /** Kasb toifasi × tuman (taqdimotda tanlangan tuman bo'yicha yig'iladi) */
     const occupationMap = new Map<
       string,
-      { name: string; district_id: string | null; count: number; totalLoss: number }
+      {
+        name: string;
+        icon: string | null;
+        district_id: string | null;
+        count: number;
+        totalLoss: number;
+      }
     >();
     const providerMap = new Map<string, { name: string; count: number; totalAmount: number }>();
     const awarenessMap = new Map<
@@ -718,6 +724,7 @@ export class ApplicationsStatisticsService {
         const oKey = `${occDistrict ?? '-'}|${occName}`;
         const o = occupationMap.get(oKey) || {
           name: occName,
+          icon: app.citizen?.occupation_category?.icon ?? null,
           district_id: occDistrict,
           count: 0,
           totalLoss: 0,
