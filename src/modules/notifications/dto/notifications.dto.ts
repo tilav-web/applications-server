@@ -4,6 +4,7 @@ import {
   IsInt,
   IsNotEmpty,
   IsNumber,
+  IsObject,
   IsOptional,
   IsString,
   Max,
@@ -43,6 +44,11 @@ export class UpdateNotificationPrefsDto {
   @IsOptional()
   @IsBoolean()
   daily_digest?: boolean;
+
+  /** "Ariza xabarlari" qoidasi — serverda `normalizeAppFeed` bilan tozalanadi */
+  @IsOptional()
+  @IsObject()
+  app_feed?: Record<string, unknown>;
 }
 
 export class UpdateAdminRulesDto {

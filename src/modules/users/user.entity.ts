@@ -59,7 +59,7 @@ export class User extends BaseEntity {
   telegram_link_expires_at: Date | null;
 
   @Column({ name: 'notification_prefs', type: 'jsonb', default: () => "'{}'" })
-  notification_prefs: Record<string, boolean>;
+  notification_prefs: Record<string, unknown>;
 
   /** Interfeys ko'rinishi: rejim, asosiy rang, sirt uslubi (UpdateUiPreferencesDto). */
   @Column({ name: 'ui_prefs', type: 'jsonb', default: () => "'{}'" })

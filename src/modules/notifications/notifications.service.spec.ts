@@ -19,6 +19,8 @@ function makeUser(overrides: Partial<User> = {}): User {
   } as User;
 }
 
+const UUID_168 = '11111111-2222-4333-8444-555555555555';
+
 describe('NotificationsService', () => {
   let service: NotificationsService;
   let notifRepo: {
@@ -218,6 +220,7 @@ describe('NotificationsService', () => {
       const userResponses = [
         [boss], // HIGH_VALUE_ALERT
         [officerA, officerB], // NEW_APPLICATION for d-A
+        [], // "Ariza xabarlari" qoidasini sozlagan hodimlar
         [boss], // CROSS_CASE boss/admins
         [officerA, officerB], // CROSS_CASE batched officers for ['d-A', 'd-B']
       ];
@@ -245,12 +248,12 @@ describe('NotificationsService', () => {
       await service.onApplicationCreated('app-1', 'a-off-a');
 
       // Real findUsersByRoles executed: batched district lookup uses IN (:...districtIds) with ['d-A', 'd-B']
-      expect(recordedUserQbs).toHaveLength(4);
-      expect(recordedUserQbs[3].whereCalls[0]).toEqual([
+      expect(recordedUserQbs).toHaveLength(5);
+      expect(recordedUserQbs[4].whereCalls[0]).toEqual([
         'auth.role IN (:...roles)',
         { roles: [Role.DISTRICT_OFFICER] },
       ]);
-      expect(recordedUserQbs[3].andWhereCalls[0]).toEqual([
+      expect(recordedUserQbs[4].andWhereCalls[0]).toEqual([
         'districts.id IN (:...districtIds)',
         { districtIds: ['d-A', 'd-B'] },
       ]);
@@ -301,6 +304,7 @@ describe('NotificationsService', () => {
       const methodAndRoleResponses = [
         [assignedOfficer], // findUsersByCrimeMethod('cm-apk')
         [assignedOfficer, otherMethodOfficer, plainDistrictOfficer], // findUsersByRoles([DISTRICT_OFFICER], 'd-A')
+        [], // findAppFeedUsers()
       ];
       userRepo.createQueryBuilder.mockImplementation(() => {
         const batch = methodAndRoleResponses.shift() ?? [];
@@ -324,7 +328,8 @@ describe('NotificationsService', () => {
       expect(methodNotif?.user_id).toBe('u-method');
       expect(methodNotif?.title).toBe('Yangi ariza — APK');
       expect(methodNotif?.message).toContain('M0110232/2026-9999');
-      expect(methodNotif?.message).toContain("O'g'rilik — APK");
+      expect(methodNotif?.message).toContain("Jinoyat: O'g'rilik");
+      expect(methodNotif?.message).toContain('Usul: APK');
       expect(methodNotif?.message).toContain('Qarshi sh.');
       expect(methodNotif?.message).not.toContain('Karimov Ali');
       expect(methodNotif?.message).not.toContain('Zararli APK');
@@ -335,7 +340,7 @@ describe('NotificationsService', () => {
         undefined,
       );
       const sentHtml = String(telegramBot.sendMessage.mock.calls[0]?.[1] || '');
-      expect(sentHtml).toContain('Yo‘nalish:');
+      expect(sentHtml).toContain('Usul:');
       expect(sentHtml).toContain('Hudud:');
       expect(sentHtml).toContain('Zarar:');
       expect(sentHtml).not.toContain('Arizachi');
@@ -344,6 +349,127 @@ describe('NotificationsService', () => {
 
       const districtNotif = savedNotifs.find((n) => n.type === 'NEW_APPLICATION');
       expect(districtNotif?.user_id).toBe('u-plain');
+    });
+  });
+
+  describe('app_feed — hodimning o‘z "Ariza xabarlari" qoidasi', () => {
+    const app = {
+      id: 'app-f',
+      application_number: 'A-77',
+      district_id: 'd-A',
+      district: { name: 'Qarshi sh.' },
+      citizen: { full_name: 'Karimov Ali', phone_number: '+998901234567' },
+      crime_id: 'c-168',
+      crime: { article: '168-modda' },
+      crime_method_id: 'cm-apk',
+      crime_method: { id: 'cm-apk', name: 'APK' },
+      description: 'Zararli APK ilova orqali pul yechilgan',
+      transfer: { amount: 1_000_000, receiver_card_id: null },
+      damages: [],
+    };
+    const qbReturning = (batches: unknown[][]) => () => {
+      const batch = batches.shift() ?? [];
+      const qbObj = {
+        innerJoinAndSelect: jest.fn().mockReturnThis(),
+        leftJoinAndSelect: jest.fn().mockReturnThis(),
+        innerJoin: jest.fn().mockReturnThis(),
+        where: jest.fn().mockReturnThis(),
+        andWhere: jest.fn().mockReturnThis(),
+        getMany: jest.fn().mockResolvedValue(batch),
+      };
+      return qbObj;
+    };
+    const saved = () => (notifRepo.save.mock.calls as Array<[Notification]>).map((c) => c[0]);
+
+    it('method officer who also chose "all" gets ONE message, with the fields they picked', async () => {
+      const officer = makeUser({
+        id: 'u-1',
+        auth_id: 'a-1',
+        telegram_chat_id: '111',
+        auth: { role: Role.ADMIN } as never,
+        assigned_crime_methods: [{ id: 'cm-apk', name: 'APK' }] as never,
+        notification_prefs: {
+          app_feed: { scope: 'all', fields: ['applicant', 'fabula'] },
+        },
+      });
+      applicationRepo.findOne.mockResolvedValue(app);
+      userRepo.createQueryBuilder.mockImplementation(
+        qbReturning([[officer], [officer], [officer]]),
+      );
+
+      await service.onApplicationCreated('app-f', 'someone-else');
+
+      expect(saved()).toHaveLength(1);
+      expect(saved()[0].type).toBe('CRIME_METHOD_ASSIGNED');
+      // Ariza raqami har doim + tanlanganlar; tanlanmagani (hudud) yo'q
+      expect(saved()[0].message).toBe(
+        'Ariza №: A-77\nArizachi: Karimov Ali\nFabula: Zararli APK ilova orqali pul yechilgan',
+      );
+      const html = String(telegramBot.sendMessage.mock.calls[0]?.[1] || '');
+      expect(html).toContain('<i>Zararli APK ilova orqali pul yechilgan</i>');
+      expect(html).not.toContain('Hudud');
+    });
+
+    it('"selected" crime type reaches a boss; district-scoped "all" stays inside own district', async () => {
+      const boss = makeUser({
+        id: 'u-boss',
+        auth_id: 'a-boss',
+        auth: { role: Role.BOSS } as never,
+        notification_prefs: { app_feed: { scope: 'selected', crime_ids: [UUID_168] } },
+      });
+      const otherDistrict = makeUser({
+        id: 'u-off',
+        auth_id: 'a-off',
+        auth: { role: Role.DISTRICT_OFFICER } as never,
+        assigned_districts: [{ id: 'd-B' }] as never,
+        notification_prefs: { app_feed: { scope: 'all' } },
+      });
+      applicationRepo.findOne.mockResolvedValue({ ...app, crime_id: UUID_168 });
+      // usul mas'ullari yo'q, tuman mas'ullari yo'q, qoidasi borlar: boss + boshqa tuman hodimi
+      userRepo.createQueryBuilder.mockImplementation(qbReturning([[], [], [boss, otherDistrict]]));
+
+      await service.onApplicationCreated('app-f', 'someone-else');
+
+      expect(saved().map((n) => [n.user_id, n.type])).toEqual([['u-boss', 'NEW_APPLICATION']]);
+    });
+
+    it('district officer who switched to "selected" no longer gets every district application', async () => {
+      const officer = makeUser({
+        id: 'u-d',
+        auth_id: 'a-d',
+        auth: { role: Role.DISTRICT_OFFICER } as never,
+        assigned_districts: [{ id: 'd-A' }] as never,
+        assigned_crime_methods: [],
+        notification_prefs: { app_feed: { scope: 'selected', crime_method_ids: [UUID_168] } },
+      });
+      applicationRepo.findOne.mockResolvedValue({
+        ...app,
+        crime_method_id: null,
+        crime_method: null,
+      });
+      userRepo.createQueryBuilder.mockImplementation(qbReturning([[officer], [officer]]));
+
+      await service.onApplicationCreated('app-f', 'someone-else');
+
+      expect(saved()).toHaveLength(0);
+    });
+
+    it('updateMyPreferences cleans the app_feed rule', async () => {
+      const user = makeUser({ id: 'u-1', notification_prefs: {} });
+      userRepo.findOne.mockResolvedValue(user);
+      await service.updateMyPreferences('a-1', {
+        app_feed: {
+          scope: 'selected',
+          crime_ids: [UUID_168, 'not-a-uuid', UUID_168],
+          fields: ['fabula', 'password', 'phone'],
+        },
+      });
+      expect(user.notification_prefs.app_feed).toEqual({
+        scope: 'selected',
+        crime_ids: [UUID_168],
+        crime_method_ids: [],
+        fields: ['number', 'phone', 'fabula'],
+      });
     });
   });
 
