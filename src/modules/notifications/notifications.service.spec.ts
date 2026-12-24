@@ -454,6 +454,21 @@ describe('NotificationsService', () => {
       expect(saved()).toHaveLength(0);
     });
 
+    it('staff picks their own crime methods (only active ones are kept)', async () => {
+      const user = makeUser({ id: 'u-1', assigned_crime_methods: [] as never });
+      userRepo.findOne.mockResolvedValue(user);
+      const findBy = jest.fn().mockResolvedValue([{ id: UUID_168, name: 'APK' }]);
+      (userRepo as unknown as { manager: unknown }).manager = {
+        getRepository: () => ({ findBy }),
+      };
+      await service.updateMyCrimeMethods('a-1', [UUID_168, UUID_168]);
+      expect(findBy).toHaveBeenCalledWith(expect.objectContaining({ is_active: true }));
+      expect(user.assigned_crime_methods).toEqual([{ id: UUID_168, name: 'APK' }]);
+
+      await service.updateMyCrimeMethods('a-1', []);
+      expect(user.assigned_crime_methods).toEqual([]);
+    });
+
     it('updateMyPreferences cleans the app_feed rule', async () => {
       const user = makeUser({ id: 'u-1', notification_prefs: {} });
       userRepo.findOne.mockResolvedValue(user);

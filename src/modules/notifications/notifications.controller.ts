@@ -7,6 +7,7 @@ import {
   ParseUUIDPipe,
   Patch,
   Post,
+  Put,
   Query,
   UseGuards,
 } from '@nestjs/common';
@@ -21,6 +22,7 @@ import {
   ConfigureTelegramBotDto,
   ToggleTelegramBotDto,
   UpdateAdminRulesDto,
+  UpdateMyCrimeMethodsDto,
   UpdateNotificationPrefsDto,
 } from './dto/notifications.dto';
 import { NotificationsService } from './notifications.service';
@@ -72,6 +74,15 @@ export class NotificationsController {
     @Body() body: UpdateNotificationPrefsDto,
   ) {
     return this.notificationsService.updateMyPreferences(user.sub, body);
+  }
+
+  /** Hodim o'z jinoyat usullarini o'zi tanlaydi (admin biriktirgani — boshlang'ich qiymat) */
+  @Put('preferences/crime-methods')
+  updateMyCrimeMethods(
+    @CurrentUser() user: JwtAccessPayload,
+    @Body() body: UpdateMyCrimeMethodsDto,
+  ) {
+    return this.notificationsService.updateMyCrimeMethods(user.sub, body.crime_method_ids);
   }
 
   @Post('telegram/link-token')

@@ -1,5 +1,7 @@
 import { Type } from 'class-transformer';
 import {
+  ArrayMaxSize,
+  IsArray,
   IsBoolean,
   IsInt,
   IsNotEmpty,
@@ -7,6 +9,7 @@ import {
   IsObject,
   IsOptional,
   IsString,
+  IsUUID,
   Max,
   MaxLength,
   Min,
@@ -119,4 +122,12 @@ export class ConfigureTelegramBotDto {
 export class ToggleTelegramBotDto {
   @IsBoolean()
   enabled: boolean;
+}
+
+/** Hodim o'zi uchun tanlagan jinoyat usullari (bildirishnoma yo'nalishlari) */
+export class UpdateMyCrimeMethodsDto {
+  @IsArray()
+  @ArrayMaxSize(300)
+  @IsUUID('all', { each: true })
+  crime_method_ids!: string[];
 }

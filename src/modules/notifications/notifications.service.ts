@@ -11,6 +11,7 @@ import {
 } from '../../common/utils/district-scope.util';
 import { normalizePagination } from '../../common/utils/pagination.util';
 import { Application } from '../applications/application.entity';
+import { CrimeMethod } from '../applications/crimes/methods/crime-method.entity';
 import { runAsSystem } from '../audit/audit-context';
 import { SystemSetting } from '../audit/system-setting.entity';
 import { DetectedCrime } from '../detected-crimes/entities/detected-crime.entity';
@@ -1208,6 +1209,26 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
         { is_read: true, read_at: new Date() },
       );
     }
+    return this.getMyPreferences(authId);
+  }
+
+  /**
+   * Hodim bildirishnoma yo'nalishlarini (jinoyat usullarini) o'zi belgilaydi.
+   * Faqat faol usullar; noma'lum ID lar e'tiborsiz qoldiriladi. Ko'rish huquqiga ta'sir qilmaydi.
+   */
+  async updateMyCrimeMethods(authId: string, ids: string[]) {
+    const user = await this.userRepo.findOne({
+      where: { auth_id: authId },
+      relations: { assigned_crime_methods: true },
+    });
+    if (!user) return { success: false };
+    const unique = [...new Set(ids)];
+    user.assigned_crime_methods = unique.length
+      ? await this.userRepo.manager
+          .getRepository(CrimeMethod)
+          .findBy({ id: In(unique), is_active: true })
+      : [];
+    await this.userRepo.save(user);
     return this.getMyPreferences(authId);
   }
 
