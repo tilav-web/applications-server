@@ -98,6 +98,31 @@ export interface FlowMatchResult {
 
 const EXACT_WINDOW_MS = 1_000;
 const SIMILAR_WINDOW_MS = 2 * 60_000;
+const DATE_TYPO_WINDOW_MS = 400 * 24 * 3600_000;
+const TASHKENT_OFFSET_MS = 5 * 3600_000;
+
+/** Toshkent vaqtida "DD.MM.YYYY" */
+export function tashkentDate(ms: number): string {
+  const d = new Date(ms + TASHKENT_OFFSET_MS).toISOString();
+  return `${d.slice(8, 10)}.${d.slice(5, 7)}.${d.slice(0, 4)}`;
+}
+
+/**
+ * Ikki vaqt soat-daqiqasi bir xil (±1 daqiqa) va sanasining faqat bitta qismi (kun, oy yoki yil)
+ * farq qiladi — masalan 22.11.2026 ↔ 22.12.2026. Qo'lda kiritishdagi xatoni ushlash uchun.
+ */
+export function isDateTypo(a: number, b: number): boolean {
+  const da = new Date(a + TASHKENT_OFFSET_MS);
+  const db = new Date(b + TASHKENT_OFFSET_MS);
+  const clock = (d: Date) => d.getUTCHours() * 60 + d.getUTCMinutes();
+  if (Math.abs(clock(da) - clock(db)) > 1) return false;
+  const diff = [
+    da.getUTCFullYear() !== db.getUTCFullYear(),
+    da.getUTCMonth() !== db.getUTCMonth(),
+    da.getUTCDate() !== db.getUTCDate(),
+  ].filter(Boolean).length;
+  return diff === 1;
+}
 
 let seq = 0;
 function m(partial: Omit<FlowIssue, 'id'>): FlowIssue {
@@ -414,6 +439,10 @@ export class FlowImportMatcherService {
     if (!senderNums.length || !times.length) return out;
     const from = new Date(Math.min(...times) - 24 * 3600_000).toISOString();
     const to = new Date(Math.max(...times) + 24 * 3600_000).toISOString();
+    // Sanasi xato kiritilgan (masalan, oy) yozuvlar uchun: summa aynan bir xil bo'lsa ±13 oy
+    const farFrom = new Date(Math.min(...times) - DATE_TYPO_WINDOW_MS).toISOString();
+    const farTo = new Date(Math.max(...times) + DATE_TYPO_WINDOW_MS).toISOString();
+    const amounts = [...new Set(edges.map((e) => e.amount).filter((a): a is number => a !== null))];
 
     const rows = await manager.query<
       Array<{
@@ -439,8 +468,9 @@ export class FlowImportMatcherService {
          LEFT JOIN payment_terminals pt ON pt.id = t.payment_terminal_id
          LEFT JOIN applications a ON a.id = t.application_id
         WHERE sc.card_number = ANY($1)
-          AND t.transfer_at BETWEEN $2 AND $3`,
-      [senderNums, from, to],
+          AND (t.transfer_at BETWEEN $2 AND $3
+               OR (t.amount = ANY($4::numeric[]) AND t.transfer_at BETWEEN $5 AND $6))`,
+      [senderNums, from, to, amounts, farFrom, farTo],
     );
 
     const bySender = new Map<string, typeof rows>();
@@ -505,7 +535,23 @@ export class FlowImportMatcherService {
           similar.push(
             toCandidate(
               r,
-              `summa bir xil, vaqt farqi ${Math.round(dt / 1000)} s, qabul qiluvchi boshqa`,
+              r.receiver
+                ? `summa bir xil, vaqt farqi ${Math.round(dt / 1000)} s, qabul qiluvchi boshqa`
+                : `summa va vaqt bir xil, bazada qabul qiluvchi ko‘rsatilmagan`,
+            ),
+          );
+        } else if (
+          r.amount === e.amount &&
+          dt > 24 * 3600_000 &&
+          (target || !r.receiver) &&
+          isDateTypo(rt, t)
+        ) {
+          // Summa va soat bir xil, sananing bitta qismi (kun / oy / yil) farq qiladi —
+          // kiritishda xato bo'lishi mumkin; qarorni hodim qabul qiladi
+          similar.push(
+            toCandidate(
+              r,
+              `summa va soat bir xil, sana farq qiladi (${tashkentDate(rt)} ↔ ${tashkentDate(t)}) — kiritishda xato bo‘lishi mumkin`,
             ),
           );
         } else if (

@@ -486,6 +486,29 @@ describe('FlowImportService', () => {
       expect(sync.syncApplicationById).toHaveBeenCalledWith('app-1');
     });
 
+    it('clears fields it filled into linked transfers, only if still unchanged', async () => {
+      const { service, batchRepo, manager } = setup();
+      batchRepo.findOne.mockResolvedValue({
+        ...batch,
+        decisions: {
+          backfilled: [{ transferId: 'old-1', fields: { receiver_card_id: 'card-9', bogus: 'x' } }],
+        },
+      });
+      await service.rollback('batch-1', user(Role.STAFF));
+      const calls = manager.query.mock.calls as unknown as Array<[string, unknown[]]>;
+      const undo = calls.filter(([sql]) => sql.startsWith('UPDATE transfers SET'));
+      expect(undo).toEqual([
+        [
+          'UPDATE transfers SET "receiver_card_id" = NULL WHERE id = $1 AND "receiver_card_id" = $2',
+          ['old-1', 'card-9'],
+        ],
+      ]);
+      // To'ldirishlar o'chirishdan oldin qaytariladi
+      const idxUndo = calls.findIndex(([sql]) => sql.startsWith('UPDATE transfers SET'));
+      const idxDel = calls.findIndex(([sql]) => sql.startsWith('DELETE FROM transfers'));
+      expect(idxUndo).toBeLessThan(idxDel);
+    });
+
     it('only the uploader or an admin may roll back', async () => {
       const { service, batchRepo, userRepo } = setup();
       batchRepo.findOne.mockResolvedValue({ ...batch });

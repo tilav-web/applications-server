@@ -2,7 +2,7 @@ import type { DataSource, EntityManager } from 'typeorm';
 
 import type { FlowDraft, FlowEdgeDraft } from './flow-import.types';
 import { applyUserInput } from './flow-import.validator';
-import { FlowImportMatcherService } from './flow-import-matcher.service';
+import { FlowImportMatcherService, isDateTypo } from './flow-import-matcher.service';
 import { syntheticCard } from './test-helpers';
 
 const V = syntheticCard('560000000000001');
@@ -154,6 +154,43 @@ describe('FlowImportMatcherService — dublikatlar', () => {
     expect(res.edges.e2.status).not.toBe('exact');
   });
 
+  it("bazada qabul qiluvchi yo'q (arizada kiritilmagan) — 'similar', sababi to'g'ri yoziladi", async () => {
+    const res = await run(
+      [edge({ id: 'e1', at: '2026-11-08T15:54:00+05:00', atPrecision: 'minute' })],
+      fakeManager({
+        cards: [existingCard(V)],
+        transfers: [dbTransfer({ receiver: null, transfer_at: '2026-11-08T10:54:00.000Z' })],
+      }),
+    );
+    expect(res.edges.e1.status).toBe('similar');
+    expect(res.edges.e1.similar[0].reason).toBe(
+      'summa va vaqt bir xil, bazada qabul qiluvchi ko‘rsatilmagan',
+    );
+  });
+
+  it("sanasi xato kiritilgan (oy farq qiladi, soat bir xil) — 'similar', hodim qaror qiladi", async () => {
+    const res = await run(
+      [edge({ id: 'e1', at: '2026-12-22T22:11:00+05:00', atPrecision: 'minute' })],
+      fakeManager({
+        cards: [existingCard(V)],
+        transfers: [dbTransfer({ receiver: null, transfer_at: '2026-11-22T17:11:00.000Z' })],
+      }),
+    );
+    expect(res.edges.e1.status).toBe('similar');
+    expect(res.edges.e1.similar[0].reason).toContain('22.11.2026 ↔ 22.12.2026');
+  });
+
+  it('summa bir xil, lekin soat ham, sana ham boshqa — yangi', async () => {
+    const res = await run(
+      [edge({ id: 'e1', at: '2026-12-22T22:11:00+05:00', atPrecision: 'minute' })],
+      fakeManager({
+        cards: [existingCard(V)],
+        transfers: [dbTransfer({ receiver: null, transfer_at: '2026-11-22T12:00:00.000Z' })],
+      }),
+    );
+    expect(res.edges.e1.status).toBe('new');
+  });
+
   it('boshqa qabul qiluvchi, summa boshqa — yangi', async () => {
     const res = await run(
       [edge({ id: 'e1', toCard: B, amount: 5 })],
@@ -209,5 +246,22 @@ describe('FlowImportMatcherService — dublikatlar', () => {
       },
     );
     expect(res.owners[A]).toMatchObject({ action: 'link-citizen', citizenId: 'c9' });
+  });
+});
+
+describe('isDateTypo', () => {
+  const at = (iso: string) => Date.parse(iso);
+  it('bitta qism (kun / oy / yil) farq qilsa va soat bir xil bo‘lsa — true', () => {
+    expect(isDateTypo(at('2026-11-22T22:11:00+05:00'), at('2026-12-22T22:11:00+05:00'))).toBe(true);
+    expect(isDateTypo(at('2026-12-02T09:00:00+05:00'), at('2026-12-20T09:00:30+05:00'))).toBe(true);
+    expect(isDateTypo(at('2025-12-22T09:00:00+05:00'), at('2026-12-22T09:00:00+05:00'))).toBe(true);
+  });
+  it('soat boshqa yoki ikki qism farq qilsa — false', () => {
+    expect(isDateTypo(at('2026-11-22T22:11:00+05:00'), at('2026-12-22T21:11:00+05:00'))).toBe(
+      false,
+    );
+    expect(isDateTypo(at('2026-11-21T22:11:00+05:00'), at('2026-12-22T22:11:00+05:00'))).toBe(
+      false,
+    );
   });
 });

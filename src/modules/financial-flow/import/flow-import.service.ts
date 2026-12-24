@@ -127,6 +127,21 @@ export interface FlowCommitResult {
   applicationIds: string[];
 }
 
+/** Bog'langan o'tkazmada fayldan to'ldirilishi mumkin bo'lgan (faqat bo'sh) ustunlar */
+const BACKFILL_COLUMNS = [
+  'sender_card_id',
+  'receiver_card_id',
+  'payment_terminal_id',
+  'merchant_id',
+  'payment_provider_id',
+  'parent_transfer_id',
+] as const;
+type BackfillColumn = (typeof BACKFILL_COLUMNS)[number];
+interface BackfillRecord {
+  transferId: string;
+  fields: Partial<Record<BackfillColumn, string>>;
+}
+
 @Injectable()
 export class FlowImportService {
   private readonly logger = new Logger(FlowImportService.name);
@@ -684,11 +699,46 @@ export class FlowImportService {
     let created = 0;
     let linked = 0;
     const touchedApps = new Set<string>();
+    /** Bog'langan (mavjud) o'tkazmalarda fayldan to'ldirilgan bo'sh maydonlar — bekor qilishda qaytariladi */
+    const backfilled: BackfillRecord[] = [];
 
     for (const e of ordered) {
       if (e.linkTransferId) {
         idMap.set(e.id, e.linkTransferId);
         linked += 1;
+        // Mavjud yozuvning faqat bo'sh maydonlari to'ldiriladi (masalan, arizada qabul qiluvchi
+        // karta kiritilmagan bo'lsa) — bor qiymat hech qachon ustidan yozilmaydi
+        const existing = await transferRepo.findOne({ where: { id: e.linkTransferId } });
+        if (existing) {
+          const fill: Partial<Record<BackfillColumn, string>> = {};
+          const offer = (col: BackfillColumn, value: string | null | undefined) => {
+            if (value && !existing[col]) fill[col] = value;
+          };
+          offer('sender_card_id', e.fromCard ? cardIdByNumber.get(e.fromCard) : null);
+          if (e.targetKind === 'CARD' && e.toCard)
+            offer('receiver_card_id', cardIdByNumber.get(e.toCard));
+          offer(
+            'payment_terminal_id',
+            await this.refs.findOrCreateCodeEntityId(terminalRepo, e.terminal),
+          );
+          offer(
+            'merchant_id',
+            await this.refs.findOrCreateCodeEntityId(merchantRepo, e.merchantId),
+          );
+          offer(
+            'payment_provider_id',
+            e.provider
+              ? await this.refs.findOrCreatePaymentProviderId(providerRepo, e.provider)
+              : null,
+          );
+          const parent = e.parentId ? idMap.get(e.parentId) : null;
+          if (parent !== existing.id) offer('parent_transfer_id', parent);
+          if (Object.keys(fill).length) {
+            await transferRepo.update(existing.id, fill);
+            backfilled.push({ transferId: existing.id, fields: fill });
+            if (existing.application_id) touchedApps.add(existing.application_id);
+          }
+        }
         continue;
       }
       const at = e.at ? new Date(e.at) : null;
@@ -754,7 +804,9 @@ export class FlowImportService {
       citizensCreated,
       roots: draft.roots.length,
       totalAmount: fresh.summary.totalAmount,
+      ...(backfilled.length ? { backfilled: backfilled.length } : {}),
     };
+    if (backfilled.length) batch.decisions = { ...(batch.decisions ?? {}), backfilled };
     await manager.getRepository(FlowImportBatch).save(batch);
 
     return {
@@ -828,6 +880,17 @@ export class FlowImportService {
         `UPDATE applications SET transfer_id = NULL WHERE transfer_id IN (SELECT id FROM transfers WHERE import_batch_id = $1)`,
         [id],
       );
+      // Bog'langan o'tkazmalarga to'ldirilgan maydonlar — hali o'sha qiymatda bo'lsa bo'shatiladi
+      const backfilled = (batch.decisions?.backfilled ?? []) as BackfillRecord[];
+      for (const rec of backfilled) {
+        for (const [col, value] of Object.entries(rec.fields)) {
+          if (!BACKFILL_COLUMNS.includes(col as BackfillColumn)) continue;
+          await manager.query(
+            `UPDATE transfers SET "${col}" = NULL WHERE id = $1 AND "${col}" = $2`,
+            [rec.transferId, value],
+          );
+        }
+      }
       const deleted = await manager.query<unknown[]>(
         `DELETE FROM transfers WHERE import_batch_id = $1 RETURNING id`,
         [id],
