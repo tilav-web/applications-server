@@ -324,7 +324,8 @@ export class ApplicationsStatisticsService {
     }
     return this.statsCache.getOrCompute({
       domains: ['applications'],
-      endpoint: 'apps-statistics',
+      // Javob tuzilishi o'zgarganda versiyani oshiring — eski kesh ishlatilmaydi (v2: byOccupation.icon)
+      endpoint: 'apps-statistics:v2',
       scopeKey: this.statsCache.buildScopeKey(assignedDistrictIds),
       params: {
         period,
