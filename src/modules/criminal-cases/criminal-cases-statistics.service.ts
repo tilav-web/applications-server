@@ -91,6 +91,8 @@ export interface CriminalCaseMapStatsResponse {
   totalDamage: number;
   /** Tuman ham, kiber-tuman ham ko'rsatilmagan ishlar soni (tuman yig'indisi + shu = total). */
   unassignedCount: number;
+  /** Modda × tuman (JK moddasi; tuman — `byDistrict` dagi bilan bir xil aniqlanadi) */
+  byArticle: Array<{ article: string; district_id: string | null; count: number }>;
   byDistrict: Array<{
     id: string;
     name: string;
@@ -905,7 +907,8 @@ export class CriminalCasesStatisticsService {
     }
     return this.statsCache.getOrCompute({
       domains: ['criminal_cases'],
-      endpoint: 'cc-map-stats',
+      // v2: byArticle qo'shildi (javob tuzilishi o'zgarganda versiyani oshiring)
+      endpoint: 'cc-map-stats:v2',
       scopeKey: this.statsCache.buildScopeKey(assignedDistrictIds),
       params: {
         period,
@@ -1056,6 +1059,10 @@ export class CriminalCasesStatisticsService {
 
     let totalDamage = 0;
     let unassignedCount = 0;
+    const articleMap = new Map<
+      string,
+      { article: string; district_id: string | null; count: number }
+    >();
     for (const c of cases) {
       const loss = getUzsLoss(c.damage_amount, c.damage_currency);
       totalDamage += loss;
@@ -1066,6 +1073,12 @@ export class CriminalCasesStatisticsService {
         (c.cyber_district_id && districtMap.has(c.cyber_district_id) ? c.cyber_district_id : null);
       // Hudud ko'rsatilmagan yoki qamrovdan tashqari tuman: tumanlar yig'indisi + shu = jami
       if (!resolvedDistrictId) unassignedCount++;
+
+      const article = c.crime_article?.trim() || c.case_article?.trim() || 'Ko‘rsatilmagan';
+      const aKey = `${resolvedDistrictId ?? '-'}|${article}`;
+      const a = articleMap.get(aKey) || { article, district_id: resolvedDistrictId, count: 0 };
+      a.count++;
+      articleMap.set(aKey, a);
 
       if (resolvedDistrictId) {
         const entry = districtMap.get(resolvedDistrictId)!;
@@ -1137,6 +1150,7 @@ export class CriminalCasesStatisticsService {
       total,
       totalDamage,
       unassignedCount,
+      byArticle: Array.from(articleMap.values()),
       byDistrict,
       byNeighborhood,
     };

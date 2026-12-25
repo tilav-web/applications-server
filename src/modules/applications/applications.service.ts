@@ -2360,6 +2360,7 @@ export class ApplicationsService {
       unassignedCount: stats.unassignedCount,
       byNeighborhood: stats.byNeighborhood,
       byOccupation: stats.byOccupation,
+      byVictim: stats.byVictim,
       scopedDistrictNames: stats.scopedDistrictNames,
     };
   }

@@ -34,6 +34,7 @@ import { District } from './districts/district.entity';
 import { QASHQADARYO_ORDERED_DISTRICTS } from './reports/applications-reports.service';
 import { ApplicationStatusCategory } from './statuses/application-status.entity';
 import { Transfer } from './transfers/transfer.entity';
+import { type VictimAgeGroup, victimAgeGroup } from './victim-age.util';
 
 export interface DistrictReportMethodMeta {
   id: string;
@@ -324,8 +325,8 @@ export class ApplicationsStatisticsService {
     }
     return this.statsCache.getOrCompute({
       domains: ['applications'],
-      // Javob tuzilishi o'zgarganda versiyani oshiring — eski kesh ishlatilmaydi (v2: byOccupation.icon)
-      endpoint: 'apps-statistics:v2',
+      // Javob tuzilishi o'zgarganda versiyani oshiring — eski kesh ishlatilmaydi (v3: byVictim)
+      endpoint: 'apps-statistics:v3',
       scopeKey: this.statsCache.buildScopeKey(assignedDistrictIds),
       params: {
         period,
@@ -600,6 +601,16 @@ export class ApplicationsStatisticsService {
         totalLoss: number;
       }
     >();
+    /** Jabrlanuvchi jinsi × yosh guruhi × tuman */
+    const victimMap = new Map<
+      string,
+      {
+        district_id: string | null;
+        gender: 'male' | 'female' | null;
+        age: VictimAgeGroup | null;
+        count: number;
+      }
+    >();
     const providerMap = new Map<string, { name: string; count: number; totalAmount: number }>();
     const awarenessMap = new Map<
       string,
@@ -733,6 +744,14 @@ export class ApplicationsStatisticsService {
         o.count++;
         o.totalLoss += amount;
         occupationMap.set(oKey, o);
+
+        const rawGender = app.citizen?.gender;
+        const gender = rawGender === 'male' || rawGender === 'female' ? rawGender : null;
+        const age = victimAgeGroup(app.citizen?.birth_date, new Date(app.date || app.created_at));
+        const vKey = `${occDistrict ?? '-'}|${gender ?? '-'}|${age ?? '-'}`;
+        const v = victimMap.get(vKey) || { district_id: occDistrict, gender, age, count: 0 };
+        v.count++;
+        victimMap.set(vKey, v);
       }
 
       if (app.crime) {
@@ -1254,6 +1273,7 @@ export class ApplicationsStatisticsService {
       byDistrict,
       unassignedCount,
       byNeighborhood,
+      byVictim: Array.from(victimMap.values()),
       byOccupation: Array.from(occupationMap.values()).sort((a, b) => b.count - a.count),
       byCrime,
       byCrimeAndMethod,
