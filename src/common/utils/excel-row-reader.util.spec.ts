@@ -32,6 +32,23 @@ describe('readFirstSheetLight', () => {
     expect(seen).toEqual([1, 2, 3]);
   });
 
+  it('keeps Cyrillic text intact across stream chunk boundaries', async () => {
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet('Sheet');
+    const texts = Array.from({ length: 4000 }, (_, i) =>
+      `${'a'.repeat(i % 7)}Фуқаро ${i} ўз картасидан пул ечилганини маълум қилган`.repeat(3),
+    );
+    texts.forEach((t) => ws.addRow([t]));
+
+    // Umumiy matnlar jadvali va katak ichidagi (inline) matn — ikkala saqlash usuli
+    for (const useSharedStrings of [true, false]) {
+      const buffer = Buffer.from(await wb.xlsx.writeBuffer({ useSharedStrings }));
+      const sheet = await readFirstSheetLight(buffer);
+      const broken = texts.filter((t, i) => sheet!.getRow(i + 1).getCell(1).value !== t);
+      expect(broken).toEqual([]);
+    }
+  });
+
   it('rejects a corrupt file instead of hanging', async () => {
     await expect(
       readFirstSheetLight(Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x00, 0x01])),
