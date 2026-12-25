@@ -2,6 +2,7 @@ import { parseInvestigatorRawLabel } from '../detected-crimes/investigators.serv
 import {
   analyzeCriminalCaseFabula,
   deriveProceduralStageAndSolved,
+  detectCrimeMethodCodeFromText,
   effectiveProceduralStage,
   extractDamageFromText,
   normalizeDistrictKey,
@@ -236,5 +237,19 @@ describe('criminal-cases.utils & investigator normalizer', () => {
         ),
       ).toEqual(uzs(600_000));
     });
+  });
+});
+
+describe('detectCrimeMethodCodeFromText — zaxira qoidalar', () => {
+  it.each([
+    ['168-модда', 'номаълум шахс пулларини кўпайтириб беришини айтиб алдаган', '4'],
+    ['168-модда', 'Германия давлатига ишга жўнатишини айтиб пул олган', '18'],
+    ['168-модда', 'телиграм ижтимоий тармоғи орқали танишган шахс алдаган', '10'],
+    ['168-модда', 'конпенсация пули чиқди деб 2 млн сўм ташлатиб олган', '25'],
+    ['169-модда', '“Mikrokredit bank” картасидан номаълум шахслар пулларини ечиб кетган', '27'],
+    ['168-модда', 'номаълум шахсга 800.000 сўм ўтказиб бериб алданган', null],
+    ['167-модда', 'мансабдор шахс бюджет маблағини яширин равишда талон-торож қилган', null],
+  ])('%s: %s -> %s', (article, text, code) => {
+    expect(detectCrimeMethodCodeFromText(text, article)).toBe(code);
   });
 });

@@ -513,6 +513,40 @@ export function detectCrimeMethodCodeFromText(
     return '27';
   }
 
+  return /16[89]/.test(article) ? detectMethodFallback(latin, article) : null;
+}
+
+/** Tartib muhim: birinchi mos kelgan qoida olinadi */
+const FALLBACK_METHOD_RULES: ReadonlyArray<readonly [code: string, pattern: RegExp]> = [
+  ['1', /\bfayl\S*(\s+\S+){0,3}\s+(bos|och|yukla)/],
+  ['19', /\byut[iu]b\s+ol|\byutgan/],
+  [
+    '18',
+    /\b(germaniya|rossiya|turkiya|polsha|litva|yaponiya|angliya|avstriya|ispaniya|dubay|amerika|xorij)\S*(\s+\S+){0,3}\s+ishga|\bishga\s+(jo'nat|yubor)/,
+  ],
+  ['25', /\bko[nm]pe\w*satsiya/],
+  ['23', /\b[hx]aydovchilik\s+guvohnoma/],
+  [
+    '6',
+    /\b(nomi(ga|dan)|onlayn)(\s+\S+){0,6}\s+kredit|\bkredit\S*(\s+\S+){0,4}\s+rasmiylash|\bmikro\s*(qarz|kredit|zaym)/,
+  ],
+  ['4', /\bpul\S*(\s+\S+){0,3}\s+ko'paytir|\btreding/],
+  ['9', /\b(sovg'a|posilka|seyf|yuk)\S*(\s+\S+){0,10}\s+(bojxona|jo'nat|yubor)/],
+  ['10', /\btel[ei]?gram/],
+];
+
+/**
+ * Asosiy qoidalar hech narsa topmagan 168/169-modda matnlari uchun: imlo xatolari va boshqacha
+ * tuzilgan jumlalar («pullarini ko'paytirib», «teligram»). Asosiy qoidalar natijasini o'zgartirmaydi.
+ */
+function detectMethodFallback(latin: string, article: string): string | null {
+  // «Mikrokreditbank» — bank nomi, kredit firibgarligi belgisi emas
+  const text = latin.replace(/mikro\s*kredit\s*-?["”»]?\s*bank\S*/g, 'bank');
+  const rule = FALLBACK_METHOD_RULES.find(([, pattern]) => pattern.test(text));
+  if (rule) return rule[0];
+
+  // O'g'rilik: faqat «kartadan pul yechib olingan» deyilgan, usul yozilmagan
+  if (/169/.test(article) && /(yech[iy]b|o'g'irla|yashirin|talon)/.test(text)) return '27';
   return null;
 }
 
