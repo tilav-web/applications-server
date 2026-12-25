@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 
 import { NotFoundException } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
+import ExcelJS from 'exceljs';
 import type { DataSource } from 'typeorm';
 
 import { Role } from '../../src/common/enums/role.enum';
@@ -9,6 +10,7 @@ import { RolesGuard } from '../../src/common/guards/roles.guard';
 import { Application } from '../../src/modules/applications/application.entity';
 import { ApplicationStatusHistory } from '../../src/modules/applications/application-status-history.entity';
 import { Citizen } from '../../src/modules/applications/citizens/citizen.entity';
+import { CrimeMethod } from '../../src/modules/applications/crimes/methods/crime-method.entity';
 import { District } from '../../src/modules/applications/districts/district.entity';
 import { AuditChangeService } from '../../src/modules/audit/audit-change.service';
 import { AuditDisplayService } from '../../src/modules/audit/audit-display.service';
@@ -17,8 +19,12 @@ import { EntityChangeLog } from '../../src/modules/audit/entity-change-log.entit
 import { RecordHistoryService } from '../../src/modules/audit/record-history.service';
 import { Auth } from '../../src/modules/auth/auth.entity';
 import { CriminalCase } from '../../src/modules/criminal-cases/entities/criminal-case.entity';
+import { ResponsibilityMatchService } from '../../src/modules/responsibilities/responsibility-match.service';
+import { UserResponsibility } from '../../src/modules/responsibilities/user-responsibility.entity';
 import { StaffActivityController } from '../../src/modules/staff-activity/staff-activity.controller';
+import { StaffExportService } from '../../src/modules/staff-activity/staff-export.service';
 import { StaffOverviewService } from '../../src/modules/staff-activity/staff-overview.service';
+import { StaffResponsibilityService } from '../../src/modules/staff-activity/staff-responsibility.service';
 import { StaffTimelineService } from '../../src/modules/staff-activity/staff-timeline.service';
 import { User } from '../../src/modules/users/user.entity';
 import { createIntegrationDataSource, resetAndMigrateDatabase } from './pg-test-harness';
@@ -35,6 +41,8 @@ describe('Staff overview on real PostgreSQL', () => {
   let ds: DataSource;
   let overview: StaffOverviewService;
   let timeline: StaffTimelineService;
+  let responsibility: StaffResponsibilityService;
+  let matcher: ResponsibilityMatchService;
   let ali: User;
   let vali: User;
   let idle: User;
@@ -108,7 +116,9 @@ describe('Staff overview on real PostgreSQL', () => {
       ),
       display,
     );
-    overview = new StaffOverviewService(ds);
+    matcher = new ResponsibilityMatchService(ds);
+    responsibility = new StaffResponsibilityService(ds, matcher, display);
+    overview = new StaffOverviewService(ds, responsibility);
     timeline = new StaffTimelineService(ds, overview, display, history);
 
     ali = await staff('ish_1', 'Aliyev');
@@ -253,6 +263,7 @@ describe('Staff overview on real PostgreSQL', () => {
       viewed: 3,
       exported: 1,
       imported: 1,
+      responsible: null,
     });
   });
 
@@ -291,7 +302,8 @@ describe('Staff overview on real PostgreSQL', () => {
   it('hodim sahifasi umumiy jadval bilan teng, kun/soat yig‘indisi mos', async () => {
     const q = custom('2026-12-18', '2026-12-20');
     const res = await overview.getUser(ali.auth_id, q);
-    expect(res.user).toEqual(await row(ali, q));
+    const { responsible: _, ...listed } = await row(ali, q);
+    expect(res.user).toEqual(listed);
     expect(res.days.map((d) => [d.day, d.minutes, d.works, d.viewed])).toEqual([
       ['2026-12-18', null, 0, 0],
       ['2026-12-19', null, 1, 0],
@@ -344,9 +356,146 @@ describe('Staff overview on real PostgreSQL', () => {
     expect(views.items).toHaveLength(3);
   });
 
+  describe('mas’uliyati bo‘yicha', () => {
+    const q = custom('2026-12-22');
+    const rec: Record<string, Application> = {};
+
+    beforeAll(async () => {
+      const method = await save(CrimeMethod, { name: 'Namuna usul', group_name: 'T' });
+      const [{ id: district_id }] = await ds.query(`SELECT id FROM districts LIMIT 1`);
+      const mk = async (n: string, v: object = {}, when = '2026-12-22T10:00:00') => {
+        rec[n] = await save(Application, {
+          application_number: n,
+          date: new Date(),
+          district_id,
+          crime_method_id: method.id,
+          ...v,
+        });
+        await ds.query('UPDATE applications SET created_at = $2 WHERE id = $1', [
+          rec[n].id,
+          at(when),
+        ]);
+      };
+      await mk('R-OZI', { created_by_id: ali.id });
+      await mk('R-TAHRIR');
+      await mk('R-KORGAN', { deadline_at: at('2026-12-23T00:00:00') });
+      await mk('R-BOSHQA');
+      await mk('R-TEGMAGAN', { deadline_at: at('2026-12-23T00:00:00') });
+      await mk('R-OCHIRILGAN', { is_deleted: true });
+      await mk('R-OLDIN', {}, '2026-12-21T23:59:00');
+      await mk('R-BOSHQA-USUL', { crime_method_id: null });
+      for (const u of [ali, idle]) {
+        await save(UserResponsibility, {
+          user_id: u.id,
+          entity_type: 'APPLICATION',
+          criterion: 'CRIME_METHOD',
+          crime_method_id: method.id,
+        });
+      }
+      const view = (u: User, id: string) =>
+        audit(u, '2026-12-23T09:00:00', {
+          action: 'VIEW_APPLICATION',
+          entity_type: 'application',
+          entity_id: id,
+          path: `/applications/${id}`,
+        });
+      const touch = (u: User, id: string) =>
+        edit(u, '2026-12-23T10:00:00', { type: 'application', id }, [
+          ['application', id, 'UPDATE'],
+        ]);
+      // Davrdan keyingi ish ham hisoblanadi
+      await view(ali, rec['R-TAHRIR'].id);
+      await touch(ali, rec['R-TAHRIR'].id);
+      await view(ali, rec['R-KORGAN'].id);
+      await touch(idle, rec['R-BOSHQA'].id);
+      // Mas'ul bo'lmagan hodimning ishi "boshqa mas'ul" emas
+      await touch(vali, rec['R-TEGMAGAN'].id);
+    });
+
+    it('holatlar qo‘lda hisoblangan bilan teng, umumiy jadvalga mos', async () => {
+      const res = await responsibility.getForUser(ali.auth_id, q);
+      expect(res.assigned).toBe(true);
+      expect(res.totals).toEqual({
+        total: 5,
+        changed: 2,
+        opened: 1,
+        other: 1,
+        untouched: 1,
+        overdue: 2,
+      });
+      const states = Object.fromEntries(res.items.map((i) => [i.record, [i.state, i.others]]));
+      expect(states).toEqual({
+        'R-OZI': ['changed', []],
+        'R-TAHRIR': ['changed', []],
+        'R-KORGAN': ['opened', []],
+        'R-BOSHQA': ['other', ['Bekorov Test']],
+        'R-TEGMAGAN': ['untouched', []],
+      });
+      expect(res.items[0].reasons).toEqual(['Usul: Namuna usul']);
+      expect((await row(ali, q)).responsible).toEqual({ total: 5, worked: 3 });
+      expect((await row(vali, q)).responsible).toBeNull();
+
+      const only = await responsibility.getForUser(ali.auth_id, { ...q, state: 'overdue' });
+      expect(only.items.map((i) => i.record).sort()).toEqual(['R-KORGAN', 'R-TEGMAGAN']);
+      expect((await responsibility.getForUser(vali.auth_id, q)).assigned).toBe(false);
+    });
+
+    it('«Menga tegishli» filtri bilan bir xil son', async () => {
+      const qb = ds
+        .getRepository(Application)
+        .createQueryBuilder('app')
+        .where('app.is_deleted = false AND app.created_at BETWEEN :a AND :b', {
+          a: at('2026-12-22T00:00:00'),
+          b: at('2026-12-22T23:59:59'),
+        });
+      await matcher.applyMineFilter(qb, 'APPLICATION', 'app', ali.auth_id);
+      expect(await qb.getCount()).toBe(
+        (await responsibility.getForUser(ali.auth_id, q)).totals.total,
+      );
+    });
+
+    it('Excel ekrandagi tanlov va tartibda, ma’lumot yo‘q joyi yozilgan', async () => {
+      const exporter = new StaffExportService(overview, timeline, responsibility);
+      const read = async (b: Buffer) => {
+        const wb = new ExcelJS.Workbook();
+        await wb.xlsx.load(b as never);
+        return wb;
+      };
+      const values = (wb: ExcelJS.Workbook, sheet: string, col: number) =>
+        (wb.getWorksheet(sheet)!.getColumn(col).values as unknown[]).slice(2);
+
+      const list = await read(
+        await exporter.exportOverview({
+          ...custom('2026-12-01'),
+          ids: [vali.auth_id, ali.auth_id],
+        }),
+      );
+      expect(list.worksheets.map((w) => w.name)).toEqual(['Hodimlar', 'Izoh']);
+      expect(values(list, 'Hodimlar', 1)).toEqual(['Valiyev Test', 'Aliyev Test', 'Jami']);
+      expect(values(list, 'Hodimlar', 5)).toEqual([1, 1, 2]);
+      expect(values(list, 'Hodimlar', 6)).toEqual([
+        'ma’lumot yo‘q',
+        'ma’lumot yo‘q',
+        'ma’lumot yo‘q',
+      ]);
+
+      const one = await read(
+        await exporter.exportUser(ali.auth_id, { ...custom('2026-12-20'), kind: 'viewed' }),
+      );
+      expect(one.worksheets.map((w) => w.name)).toEqual([
+        'Ko‘rsatkichlar',
+        'Ishlar',
+        'Mas’uliyati bo‘yicha',
+        'Izoh',
+      ]);
+      expect(values(one, 'Ishlar', 4)).toEqual(['Namuna Fuqaro', 'I-2', 'I-1']);
+      expect(values(one, 'Ishlar', 1)[0]).toBe('20.12.2026 12:30');
+    });
+  });
+
   it('faqat SUPER_ADMIN va BOSS kira oladi', () => {
     const guard = new RolesGuard(new Reflector());
-    const can = (method: 'getOverview' | 'getUser' | 'getTimeline', role: Role) => {
+    const can = (method: string, role: Role) => {
       try {
         return guard.canActivate({
           getHandler: () => Reflect.get(StaffActivityController.prototype, method) as unknown,
@@ -357,7 +506,14 @@ describe('Staff overview on real PostgreSQL', () => {
         return false;
       }
     };
-    for (const m of ['getOverview', 'getUser', 'getTimeline'] as const) {
+    for (const m of [
+      'getOverview',
+      'getUser',
+      'getTimeline',
+      'getResponsibility',
+      'exportOverview',
+      'exportUser',
+    ]) {
       expect([Role.SUPER_ADMIN, Role.BOSS].map((r) => can(m, r))).toEqual([true, true]);
       expect([Role.STAFF, Role.DISTRICT_OFFICER, Role.ADMIN].map((r) => can(m, r))).toEqual([
         false,

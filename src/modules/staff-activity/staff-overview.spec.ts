@@ -1,6 +1,6 @@
 import { BadRequestException } from '@nestjs/common';
 
-import { resolvePeriod } from './staff-overview.service';
+import { resolvePeriod } from './staff-period.util';
 import { workTitle } from './staff-timeline.service';
 
 describe('resolvePeriod', () => {

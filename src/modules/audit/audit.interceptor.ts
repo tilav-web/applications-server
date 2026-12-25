@@ -100,6 +100,7 @@ const ENTITY_KINDS: Array<{ prefix: string; type: string; label: string }> = [
   { prefix: '/rejection-reasons', type: 'rejection_reason', label: 'Rad etish sababi' },
   { prefix: '/external-systems', type: 'external_system', label: 'Tashqi tizim' },
   { prefix: '/workplaces', type: 'workplace', label: 'Ish joyi' },
+  { prefix: '/staff-activity', type: 'staff_activity', label: 'Hodimlar faoliyati' },
   { prefix: '/transfer-channels', type: 'transfer_channel', label: 'O‘tkazma kanali' },
 ];
 

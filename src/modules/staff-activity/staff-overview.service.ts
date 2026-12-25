@@ -1,16 +1,13 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable, NotFoundException } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
 
 import { loadStaffDirectory, type StaffIdentity } from '../../common/utils/staff-identity.util';
-import {
-  resolveTashkentRange,
-  tashkentDayEnd,
-  tashkentDayStart,
-  toTashkentYmd,
-} from '../../common/utils/tashkent-date.util';
+import { tashkentDayStart, toTashkentYmd } from '../../common/utils/tashkent-date.util';
 import { roleLabel } from '../audit/audit-labels';
 import type { StaffPeriodDto } from './dto/staff-activity-query.dto';
+import { type ResolvedPeriod, resolvePeriod } from './staff-period.util';
+import { StaffResponsibilityService, sumResponsible } from './staff-responsibility.service';
 import { ACTION_KINDS, NOT_REPEATED, WORKS_CTE, worksParams } from './staff-works.sql';
 
 /** Ko'rsatkichlar; `null` — davrda bu ma'lumot hali yig'ilmagan */
@@ -36,18 +33,16 @@ export interface StaffRow extends StaffMetrics {
   active: boolean;
 }
 
+export interface StaffOverviewRow extends StaffRow {
+  /** Mas'uliyatiga mos yozuvlar va shundan ishlagani; null — mas'uliyat belgilanmagan */
+  responsible: { total: number; worked: number } | null;
+}
+
 /** Har ko'rsatkich qaysi kundan yig'ilgani (Toshkent, YYYY-MM-DD) */
 export interface TrackedSince {
   changed: string | null;
   audit: string | null;
   active: string | null;
-}
-
-export interface ResolvedPeriod {
-  start: Date;
-  end: Date;
-  start_day: string;
-  end_day: string;
 }
 
 const EMPTY_WORKS = {
@@ -75,27 +70,16 @@ const DAY_MS = 24 * 3600_000;
 const toMinute = (at: Date | null): string | null =>
   at ? new Date(Math.floor(at.getTime() / 60_000) * 60_000).toISOString() : null;
 
-export function resolvePeriod(q: StaffPeriodDto, now = new Date()): ResolvedPeriod {
-  const range = resolveTashkentRange(q.period ?? 'today', q.startDate, q.endDate, now);
-  if (!range) throw new BadRequestException('Davr noto‘g‘ri ko‘rsatilgan');
-  // Oy tanlanganda kelajak kunlar ko'rsatilmaydi
-  const today = tashkentDayEnd(toTashkentYmd(now));
-  const end = range.end > today && range.start <= today ? today : range.end;
-  return {
-    start: range.start,
-    end,
-    start_day: toTashkentYmd(range.start),
-    end_day: toTashkentYmd(end),
-  };
-}
-
 @Injectable()
 export class StaffOverviewService {
-  constructor(@InjectDataSource() private readonly dataSource: DataSource) {}
+  constructor(
+    @InjectDataSource() private readonly dataSource: DataSource,
+    private readonly responsibility: StaffResponsibilityService,
+  ) {}
 
   async getOverview(q: StaffPeriodDto) {
     const period = resolvePeriod(q);
-    const [directory, since, works, minutes, last] = await Promise.all([
+    const [directory, since, works, minutes, last, responsible] = await Promise.all([
       loadStaffDirectory(this.dataSource),
       this.trackedSince(),
       this.dataSource.query<Array<WorkCounts & { user_id: string }>>(
@@ -108,11 +92,19 @@ export class StaffOverviewService {
         [period.start_day, period.end_day],
       ),
       this.lastActivity(),
+      this.responsibility.collect(period),
     ]);
     const worksOf = new Map(works.map((r) => [r.user_id, r]));
     const minutesOf = new Map(minutes.map((r) => [r.user_id, r.minutes]));
 
-    const items: StaffRow[] = directory.all
+    const responsibleOf = (userId: string) => {
+      const records = responsible.get(userId);
+      if (!records) return null;
+      const t = sumResponsible(records);
+      return { total: t.total, worked: t.changed + t.opened };
+    };
+
+    const items: StaffOverviewRow[] = directory.all
       .map((s) => ({
         ...this.person(s, last.get(s.user_id) ?? null),
         // Davrda qatori bor hodimning kirishi ham faollik
@@ -123,6 +115,7 @@ export class StaffOverviewService {
           period,
           since,
         ),
+        responsible: responsibleOf(s.user_id),
       }))
       .sort((a, b) => a.name.localeCompare(b.name, 'uz'));
 
@@ -245,15 +238,16 @@ export class StaffOverviewService {
        SELECT user_id, max(at) AS at FROM (
          SELECT user_id, last_active_at AS at FROM user_activity_days
          UNION ALL
-         SELECT s.user_id, (SELECT max(c.created_at) FROM entity_change_logs c
-                            WHERE c.user_id = s.auth_id AND c.source = 'HTTP') FROM staff s
+         -- Guruhlab olinadi: har hodimga alohida max() hech narsa qilmagan hodim uchun butun
+         -- jurnalni o'qib chiqardi (0.5 s)
+         SELECT s.user_id, max(c.created_at) FROM entity_change_logs c
+         JOIN staff s ON s.auth_id = c.user_id WHERE c.source = 'HTTP' GROUP BY 1
          UNION ALL
          SELECT changed_by_id, max(created_at) FROM application_status_history GROUP BY 1
          UNION ALL
-         SELECT s.user_id, (SELECT max(a.created_at) FROM audit_logs a
-                            WHERE a.user_id = s.auth_id AND a.is_success
-                              AND a.action NOT IN ('AGENT_TOKEN_ISSUED', 'AI_AGENT_QUERY', 'PROFILE_UPDATE')
-                              AND a.path NOT LIKE '/auth/agent-token%') FROM staff s
+         SELECT s.user_id, max(a.created_at) FROM audit_logs a JOIN staff s ON s.auth_id = a.user_id
+         WHERE a.is_success AND a.path NOT LIKE '/auth/agent-token%'
+           AND a.action NOT IN ('AGENT_TOKEN_ISSUED', 'AI_AGENT_QUERY', 'PROFILE_UPDATE') GROUP BY 1
          UNION ALL
          SELECT s.user_id, a.created_at FROM audit_logs a JOIN staff s ON s.login = lower(a.username)
          WHERE a.action = 'LOGIN_SUCCESS' AND a.is_success AND a.user_id IS NULL

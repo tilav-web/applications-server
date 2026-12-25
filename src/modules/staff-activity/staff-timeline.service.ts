@@ -9,7 +9,8 @@ import { AuditLog } from '../audit/audit-log.entity';
 import { EntityChangeLog } from '../audit/entity-change-log.entity';
 import { RecordHistoryService } from '../audit/record-history.service';
 import type { StaffTimelineQueryDto, TimelineKind } from './dto/staff-activity-query.dto';
-import { resolvePeriod, StaffOverviewService } from './staff-overview.service';
+import { StaffOverviewService } from './staff-overview.service';
+import { resolvePeriod } from './staff-period.util';
 import { NOT_REPEATED, type WorkKind, WORKS_CTE, worksParams } from './staff-works.sql';
 
 export interface TimelineItem {
@@ -61,9 +62,13 @@ export class StaffTimelineService {
 
   /** Ketma-ket bir xil ishlar (bir kunda, bitta yozuv ustida) bitta qatorga yig'iladi */
   async getTimeline(authId: string, q: StaffTimelineQueryDto) {
+    const { page, limit } = normalizePagination(q.page, q.limit, 30, 100);
+    return this.list(authId, q, page, limit);
+  }
+
+  async list(authId: string, q: StaffTimelineQueryDto, page: number, limit: number) {
     const period = resolvePeriod(q);
     const staff = await this.overview.findStaff(authId);
-    const { page, limit } = normalizePagination(q.page, q.limit, 30, 100);
     const kinds = q.kind ? FILTER_KINDS[q.kind] : null;
 
     const rows = await this.dataSource.query<GroupRow[]>(
@@ -143,9 +148,16 @@ export class StaffTimelineService {
       order: { created_at: 'ASC' },
     });
     const names = await this.display.load(logs);
+    const byRequest = new Map<string, EntityChangeLog[]>();
+    for (const l of logs) {
+      const key = l.request_id ?? '';
+      const list = byRequest.get(key);
+      if (list) list.push(l);
+      else byRequest.set(key, [l]);
+    }
     const out = new Map<GroupRow, string>();
     for (const row of edits) {
-      const own = logs.filter((l) => l.request_id && row.requests?.includes(l.request_id));
+      const own = (row.requests ?? []).flatMap((r) => byRequest.get(r) ?? []);
       const block = this.history.toBlock(
         '',
         own,
@@ -179,6 +191,7 @@ const EXPORT_TITLES: Array<[RegExp, string]> = [
   [/^\/regional-summaries/, 'Viloyat svodkasi'],
   [/\/dossier\/.*docx/, 'Dosye (Word)'],
   [/\/dossier\//, 'Dosye (Excel)'],
+  [/^\/staff-activity/, 'Hodimlar faoliyati (Excel)'],
   [/^\/audit/, 'O‘zgarishlar jurnali (Excel)'],
   [/^\/applications\/export/, 'Murojaatlar ro‘yxati (Excel)'],
   [/^\/criminal-cases/, 'Jinoyat ishlari ro‘yxati (Excel)'],
