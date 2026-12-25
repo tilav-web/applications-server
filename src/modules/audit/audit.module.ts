@@ -43,6 +43,8 @@ import { SystemSetting } from './system-setting.entity';
   exports: [
     AuditService,
     AuditChangeService,
+    AuditDisplayService,
+    RecordHistoryService,
     AuditInterceptor,
     IpBlockMiddleware,
     RequestContextMiddleware,

@@ -71,6 +71,7 @@ const EXTRA_REFS: Record<string, string> = {
 const NAME_SQL: Record<string, string> = {
   applications: 't.application_number',
   auth: 't.username',
+  users: `CONCAT_WS(' ', t.last_name, t.first_name)`,
   cards: `COALESCE(NULLIF(t.card_number, ''), t.masked_number)`,
   citizens: 't.full_name',
   crimes: `COALESCE(NULLIF(t.article, ''), t.title)`,
@@ -93,6 +94,13 @@ const SCOPE_SQL: Record<string, string> = {
     WHERE a.citizen_id = t.id AND a.is_deleted = false AND a.district_id = ANY($2::uuid[])))`,
   criminal_cases: '(t.district_id = ANY($2::uuid[]) OR t.cyber_district_id = ANY($2::uuid[]))',
   detected_crimes: '(t.district_id = ANY($2::uuid[]) OR t.cyber_district_id = ANY($2::uuid[]))',
+};
+
+/** Tur -> jadval; dosyeda telefon va identifikator ham ochiladi */
+const TABLE_OF: Record<string, string> = {
+  ...Object.fromEntries(Object.entries(AUDITED_TABLES).map(([t, m]) => [m.entity_type, t])),
+  phone: 'phones',
+  identifier: 'digital_identifiers',
 };
 
 const NESTED_FIRST = ['phone_id', 'citizen_id', 'evidence_type', 'measure_type', 'title'];
@@ -320,6 +328,37 @@ export class AuditDisplayService {
       }),
     ]);
     return new DisplayNames(staff, new Map(loaded), columns);
+  }
+
+  /** `tur:id` -> yozuv nomi va o'chirilganmi (cheklanmagan rollar uchun). Topilmagani qaytmaydi. */
+  async recordNames(
+    refs: ReadonlyArray<{ entity_type: string | null; entity_id: string | null }>,
+  ): Promise<Map<string, { name: string; deleted: boolean }>> {
+    const wanted = new Map<string, Set<string>>();
+    for (const { entity_type, entity_id } of refs) {
+      if (!entity_type || !entity_id || !UUID_RE.test(entity_id) || !TABLE_OF[entity_type])
+        continue;
+      wanted.set(entity_type, (wanted.get(entity_type) ?? new Set()).add(entity_id));
+    }
+    const out = new Map<string, { name: string; deleted: boolean }>();
+    await Promise.all(
+      [...wanted].map(async ([type, ids]) => {
+        const table = TABLE_OF[type];
+        const rows = await this.dataSource.query<
+          Array<{ id: string; name: string | null; deleted: boolean }>
+        >(
+          `SELECT t.id::text AS id, ${NAME_SQL[table] ?? `COALESCE(to_jsonb(t)->>'name', to_jsonb(t)->>'title')`} AS name,
+                  (COALESCE((to_jsonb(t)->>'is_deleted')::boolean, false)
+                    OR to_jsonb(t)->>'deleted_at' IS NOT NULL) AS deleted
+           FROM "${table}" t WHERE t.id = ANY($1::uuid[])`,
+          [[...ids]],
+        );
+        for (const r of rows) {
+          out.set(`${type}:${r.id}`, { name: this.present(table, r.name), deleted: r.deleted });
+        }
+      }),
+    );
+    return out;
   }
 
   private present(table: string, name: string | null): string {

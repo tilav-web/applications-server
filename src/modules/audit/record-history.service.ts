@@ -288,7 +288,8 @@ export class RecordHistoryService {
     return { sql: parts.join('\nUNION\n'), params };
   }
 
-  private toBlock(
+  /** Bitta saqlashdagi qatorlar -> tarix bloki (hodimlar faoliyati lentasi ham shundan foydalanadi) */
+  toBlock(
     key: string,
     rows: EntityChangeLog[],
     record: { type: string; id: string },
