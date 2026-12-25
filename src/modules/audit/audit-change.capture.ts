@@ -1,4 +1,10 @@
-import type { EntityManager, EntityTarget, FindOptionsWhere, ObjectLiteral } from 'typeorm';
+import type {
+  EntityManager,
+  EntityTarget,
+  FindOptionsRelations,
+  FindOptionsWhere,
+  ObjectLiteral,
+} from 'typeorm';
 import { In } from 'typeorm';
 
 import { buildChangeRow, recordEntityChange } from './audit-change.helper';
@@ -137,10 +143,13 @@ export async function trackChildItems<E extends ObjectLiteral>(
   where: FindOptionsWhere<E>,
   owner: { entity_type: string; entity_id: string; field: string },
   pick: (row: E) => Record<string, unknown> | null,
+  relations?: FindOptionsRelations<E>,
 ): Promise<() => Promise<void>> {
   if (!manager?.connection?.hasMetadata?.(target)) return () => Promise.resolve();
   const read = async () => {
-    const rows = await manager.getRepository(target).find({ where, loadEagerRelations: false });
+    const rows = await manager
+      .getRepository(target)
+      .find({ where, relations, loadEagerRelations: false });
     return rows.map(pick).filter((r): r is Record<string, unknown> => r !== null);
   };
   const before = await read();

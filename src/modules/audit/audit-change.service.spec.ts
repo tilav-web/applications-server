@@ -1,13 +1,14 @@
 import { ForbiddenException, HttpException, NotFoundException } from '@nestjs/common';
-
 import { PassThrough } from 'stream';
 
 import { Role } from '../../common/enums/role.enum';
+import { StaffDirectory } from '../../common/utils/staff-identity.util';
 import {
   AuditChangeService,
   CHANGES_EXPORT_MAX_ROWS,
   formatTashkentDateTime,
 } from './audit-change.service';
+import { DisplayNames } from './audit-display.service';
 
 const UUID = '3f2b8c1e-1111-4222-8333-444455556666';
 const DISTRICT_A = 'aaaaaaaa-1111-4222-8333-444455556666';
@@ -23,12 +24,21 @@ function setup(opts: { allowed: string[]; row?: Record<string, string | null> | 
   };
   const changeRepo = { createQueryBuilder: jest.fn().mockReturnValue(qb) };
   const userRepo = {
-    findOne: jest.fn().mockResolvedValue({ assigned_districts: opts.allowed.map((id) => ({ id })) }),
+    findOne: jest
+      .fn()
+      .mockResolvedValue({ assigned_districts: opts.allowed.map((id) => ({ id })) }),
   };
   const dataSource = {
-    query: jest.fn().mockResolvedValue(opts.row === null ? [] : [opts.row ?? { district_id: DISTRICT_A }]),
+    query: jest
+      .fn()
+      .mockResolvedValue(opts.row === null ? [] : [opts.row ?? { district_id: DISTRICT_A }]),
   };
-  const service = new AuditChangeService(changeRepo as never, userRepo as never, dataSource as never);
+  const service = new AuditChangeService(
+    changeRepo as never,
+    userRepo as never,
+    dataSource as never,
+    { load: jest.fn().mockResolvedValue({ describe: () => ({ fields: [] }) }) } as never,
+  );
   return { service, qb, dataSource };
 }
 
@@ -115,6 +125,10 @@ describe('AuditChangeService.exportChangesToExcel', () => {
       { createQueryBuilder: jest.fn().mockReturnValue(qb) } as never,
       {} as never,
       {} as never,
+      // Haqiqiy nomlash: bo'sh lug'at bilan
+      {
+        load: () => Promise.resolve(new DisplayNames(new StaffDirectory([]), new Map(), new Map())),
+      } as never,
       redis as never,
     );
     const headers: Record<string, string> = {};
@@ -150,7 +164,11 @@ describe('AuditChangeService.exportChangesToExcel', () => {
     await expect(
       service.exportChangesToExcel({}, { sub: 'u', username: 'x', role: Role.STAFF }, res as never),
     ).rejects.toBeInstanceOf(ForbiddenException);
-    await service.exportChangesToExcel({ entity_type: 'application', username: 'ali' }, ADMIN, res as never);
+    await service.exportChangesToExcel(
+      { entity_type: 'application', username: 'ali' },
+      ADMIN,
+      res as never,
+    );
     expect(qb.andWhere.mock.calls.map((c) => c[0] as string).join(' ')).toContain('entity_type');
     expect(headers['X-Export-Rows']).toBe('3');
     expect(headers['X-Export-Truncated']).toBe('false');
@@ -181,7 +199,9 @@ describe('AuditChangeService.exportChangesToExcel', () => {
 
   it('returns 429 with an Uzbek message when another export of the same user is running', async () => {
     const { service, res, redis } = exportSetup([], 0, false);
-    const err = await service.exportChangesToExcel({}, ADMIN, res as never).catch((e: unknown) => e);
+    const err = await service
+      .exportChangesToExcel({}, ADMIN, res as never)
+      .catch((e: unknown) => e);
     expect(err).toBeInstanceOf(HttpException);
     expect((err as HttpException).getStatus()).toBe(429);
     expect((err as HttpException).message).toMatch(/eksport/i);

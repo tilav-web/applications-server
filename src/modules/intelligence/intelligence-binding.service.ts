@@ -32,6 +32,7 @@ import {
   type CardPhoneLinkType,
 } from '../applications/transfers/cards/card-phone.entity';
 import type { InlineCitizenInputDto } from '../applications/transfers/cards/dto/card-phone.dto';
+import { trackCardPhones } from '../applications/transfers/cards/track-card-phones.util';
 import { PaymentProvider } from '../applications/transfers/payment_providers/payment_provider.entity';
 import { Transfer } from '../applications/transfers/transfer.entity';
 import { FinancialFlowService } from '../financial-flow/financial-flow.service';
@@ -593,6 +594,7 @@ export class IntelligenceBindingService extends IntelligenceBaseService {
         }
       }
       if (phone) {
+        const recordPhones = await trackCardPhones(this.cardPhoneRepo.manager, cardId);
         if (params.phoneDetachOwner) {
           if (phone.citizen_id !== null) {
             phone.citizen_id = null;
@@ -639,6 +641,7 @@ export class IntelligenceBindingService extends IntelligenceBaseService {
             if (!isPgUniqueViolation(err)) throw err;
           }
         }
+        await recordPhones();
       }
     }
   }

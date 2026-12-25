@@ -22,6 +22,7 @@ import { toTashkentYmd } from '../../common/utils/tashkent-date.util';
 import { RedisService } from '../redis/redis.service';
 import { User } from '../users/user.entity';
 import { type RecordChangeInput, recordEntityChange } from './audit-change.helper';
+import { AuditDisplayService } from './audit-display.service';
 import { EntityChangeLog } from './entity-change-log.entity';
 
 export interface EntityChangeQuery {
@@ -39,7 +40,7 @@ export interface EntityChangeQuery {
 }
 
 /** Yozuv sahifasidagi «Tarix» ko'ra oladigan entity turlari va ularning tuman ustunlari. */
-const HISTORY_SCOPE: Record<string, { table: string; districtCols: string[] }> = {
+export const HISTORY_SCOPE: Record<string, { table: string; districtCols: string[] }> = {
   application: { table: 'applications', districtCols: ['district_id'] },
   criminal_case: { table: 'criminal_cases', districtCols: ['district_id', 'cyber_district_id'] },
   detected_crime: { table: 'detected_crimes', districtCols: ['district_id', 'cyber_district_id'] },
@@ -53,45 +54,6 @@ const EXPORT_LOCK_TTL_SECONDS = 300;
 /** ms aniqligidagi created_at (JS Date bilan keyset solishtirish uchun) */
 const CREATED_MS_EXPR = "date_trunc('milliseconds', c.created_at)";
 
-/** entity_type -> o'zbekcha bo'lim nomi (Excel va hisobotlar uchun) */
-export const ENTITY_TYPE_LABELS_UZ: Record<string, string> = {
-  application: 'Ariza',
-  citizen: 'Fuqaro',
-  criminal_case: 'Jinoyat ishi',
-  detected_crime: 'Aniqlangan jinoyat',
-  card: 'Plastik karta',
-  transfer: 'O‘tkazma',
-  application_damage: 'Zarar',
-  user: 'Hodim',
-  user_responsibility: 'Hodim mas’uliyati',
-  auth: 'Hisob (login/rol)',
-  application_status: 'Ariza statusi',
-  awareness_status: 'Xabardorlik statusi',
-  rejection_reason: 'Rad etish sababi',
-  application_source: 'Ariza manbasi',
-  application_row_color: 'Qator rangi',
-  crime: 'Jinoyat moddasi',
-  crime_method: 'Jinoyat usuli',
-  district: 'Tuman',
-  region: 'Viloyat',
-  neighborhood: 'Mahalla',
-  occupation_category: 'Kasb toifasi',
-  occupation: 'Kasb',
-  workplace: 'Ish joyi',
-  bank: 'Bank',
-  payment_provider: 'To‘lov provayderi',
-  merchant: 'Savdo nuqtasi',
-  payment_terminal: 'To‘lov terminali',
-  transfer_channel: 'O‘tkazma kanali',
-  external_system: 'Tashqi tizim',
-  detected_crime_status: 'Aniqlangan jinoyat statusi',
-  detection_source: 'Aniqlash manbasi',
-  investigating_organ: 'Tergov organi',
-  investigator: 'Tergovchi',
-  extension: 'Kengaytma',
-  document_template: 'Hujjat shabloni',
-};
-
 export function formatTashkentDateTime(d: Date | string | null | undefined): string {
   if (!d) return '—';
   const date = d instanceof Date ? d : new Date(d);
@@ -101,17 +63,6 @@ export function formatTashkentDateTime(d: Date | string | null | undefined): str
   const hh = String(shifted.getUTCHours()).padStart(2, '0');
   const mm = String(shifted.getUTCMinutes()).padStart(2, '0');
   return `${day}.${m}.${y} ${hh}:${mm}`;
-}
-
-function cellValue(v: unknown): string {
-  if (v === null || v === undefined) return '';
-  if (typeof v === 'string') return v;
-  if (typeof v === 'number' || typeof v === 'boolean') return String(v);
-  try {
-    return JSON.stringify(v);
-  } catch {
-    return '';
-  }
 }
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -125,6 +76,7 @@ export class AuditChangeService {
     private readonly userRepo: Repository<User>,
     @InjectDataSource()
     private readonly dataSource: DataSource,
+    private readonly display: AuditDisplayService,
     @Optional()
     private readonly redisService?: RedisService,
   ) {}
@@ -170,12 +122,19 @@ export class AuditChangeService {
     return qb;
   }
 
-  private async paged(q: EntityChangeQuery, defaultLimit: number) {
+  private async paged(
+    q: EntityChangeQuery,
+    defaultLimit: number,
+    allowedDistrictIds: string[] | null = null,
+  ) {
     const { page, limit } = normalizePagination(q.page, q.limit, defaultLimit, 100);
     const qb = this.buildQuery(q)
       .skip((page - 1) * limit)
       .take(limit);
-    const [items, total] = await qb.getManyAndCount();
+    const [logs, total] = await qb.getManyAndCount();
+    const names = await this.display.load(logs, allowedDistrictIds);
+    // Asl maydonlar qoladi, `display` — ekranga tayyor nomlar (ichki kodlarsiz)
+    const items = logs.map((log) => ({ ...log, display: names.describe(log) }));
     const totalPages = Math.ceil(total / limit) || 1;
     return {
       items,
@@ -201,11 +160,12 @@ export class AuditChangeService {
     const entityId = q.entity_id?.trim();
 
     if (entityType && entityId) {
-      await this.assertCanViewHistory(entityType, entityId, currentUser);
+      const allowed = await this.assertCanViewHistory(entityType, entityId, currentUser);
       // Yozuv tarixida boshqa filtrlar kerak emas (xavfsizlik uchun faqat shu yozuv)
       return this.paged(
         { page: q.page, limit: q.limit, entity_type: entityType, entity_id: entityId },
         20,
+        allowed,
       );
     }
 
@@ -322,21 +282,22 @@ export class AuditChangeService {
         if (batch.length === 0) break;
         const last = batch[batch.length - 1];
         cursor = { ts: new Date(last.created_at), id: last.id };
+        const names = await this.display.load(batch);
         for (const c of batch) {
+          const shown = names.describe(c);
           const base = {
             date: formatTashkentDateTime(c.created_at),
-            user: c.username || 'Tizim',
-            role: c.role || '',
-            section: ENTITY_TYPE_LABELS_UZ[c.entity_type] ?? c.entity_type,
-            record: c.summary || c.entity_id,
-            action: c.action,
-            source: c.source,
+            user: shown.actor,
+            role: shown.role,
+            section: shown.entity,
+            record: shown.record ?? '',
+            action: shown.action,
+            source: shown.source,
             request_id: c.request_id || '',
           };
-          const fields = c.changes ? Object.entries(c.changes) : [];
           const lines =
-            fields.length > 0
-              ? fields.map(([f, v]) => ({ field: f, old: cellValue(v.old), new: cellValue(v.new) }))
+            shown.fields.length > 0
+              ? shown.fields.map((f) => ({ field: f.label, old: f.old ?? '', new: f.new ?? '' }))
               : [{ field: '', old: '', new: '' }];
           for (const l of lines) {
             if (written >= CHANGES_EXPORT_MAX_ROWS) break outer;
@@ -356,12 +317,13 @@ export class AuditChangeService {
     }
   }
 
-  private async assertCanViewHistory(
+  /** Yozuvga kirish huquqini tekshiradi; tuman bilan cheklangan rolda ruxsat etilgan tumanlar qaytadi */
+  async assertCanViewHistory(
     entityType: string,
     entityId: string,
     currentUser: JwtAccessPayload,
-  ): Promise<void> {
-    if (currentUser.role === Role.SUPER_ADMIN) return;
+  ): Promise<string[] | null> {
+    if (currentUser.role === Role.SUPER_ADMIN) return null;
 
     const scope = HISTORY_SCOPE[entityType];
     if (!scope) {
@@ -372,7 +334,7 @@ export class AuditChangeService {
     }
 
     const allowedDistrictIds = await getAllowedDistrictIds(this.userRepo, currentUser);
-    if (allowedDistrictIds === null) return; // cheklanmagan rollar yozuvni ko'ra oladi
+    if (allowedDistrictIds === null) return null; // cheklanmagan rollar yozuvni ko'ra oladi
 
     const cols = scope.districtCols.map((c) => `"${c}"`).join(', ');
     const rows = await this.dataSource.query<Array<Record<string, string | null>>>(
@@ -400,5 +362,6 @@ export class AuditChangeService {
       // «topilmadi» va «tumaningiz emas» bir xil javob (mavjudlikni oshkor qilmaslik)
       throw new NotFoundException('Yozuv topilmadi');
     }
+    return allowedDistrictIds;
   }
 }

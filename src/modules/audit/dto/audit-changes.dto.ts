@@ -1,5 +1,36 @@
 import { Type } from 'class-transformer';
-import { IsInt, IsOptional, IsString, Max, MaxLength, Min } from 'class-validator';
+import { IsIn, IsInt, IsOptional, IsString, IsUUID, Max, MaxLength, Min } from 'class-validator';
+
+export const HISTORY_ENTITY_TYPES = [
+  'application',
+  'criminal_case',
+  'detected_crime',
+  'citizen',
+] as const;
+
+/** Yozuv tarixi va «Kim ko'rgan» uchun: qaysi yozuv */
+export class RecordRefDto {
+  @IsIn(HISTORY_ENTITY_TYPES)
+  entity_type: (typeof HISTORY_ENTITY_TYPES)[number];
+
+  @IsUUID()
+  entity_id: string;
+}
+
+export class RecordHistoryQueryDto extends RecordRefDto {
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  page?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(50)
+  limit?: number;
+}
 
 export class EntityChangesQueryDto {
   @IsOptional()

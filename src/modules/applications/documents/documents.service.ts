@@ -1,6 +1,7 @@
 import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
+import { isUUID } from 'class-validator';
 import { randomUUID } from 'crypto';
 import { Document, Packer, Paragraph } from 'docx';
 import type { Request } from 'express';
@@ -18,6 +19,7 @@ import { escapeLikePattern } from '../../../common/utils/normalization.util';
 import { parseUuidFilterList } from '../../../common/utils/report-filter.util';
 import { tashkentDayEnd, tashkentDayStart } from '../../../common/utils/tashkent-date.util';
 import { recordEntityChange } from '../../audit/audit-change.helper';
+import { getAuditContext, runWithAuditContext } from '../../audit/audit-context';
 import { DetectedCrime } from '../../detected-crimes/entities/detected-crime.entity';
 import { MinioService } from '../../minio/minio.service';
 import { ResponsibilityMatchService } from '../../responsibilities/responsibility-match.service';
@@ -148,6 +150,7 @@ export class DocumentsService {
   private async recordDocumentChange(
     doc: Pick<ApplicationDocument, 'application_id' | 'detected_crime_id'>,
     change: { old: string | null; new: string | null },
+    field: 'documents' | 'document_text' = 'documents',
   ): Promise<void> {
     const entityId = doc.application_id ?? doc.detected_crime_id;
     if (!entityId) return;
@@ -155,8 +158,42 @@ export class DocumentsService {
       entity_type: doc.application_id ? 'application' : 'detected_crime',
       entity_id: entityId,
       action: 'UPDATE',
-      changes: { documents: change },
+      changes: { [field]: change },
     });
+  }
+
+  /**
+   * Word ichidagi tahrir. Callback'ni ONLYOFFICE yuboradi, hodim sessiyasi yo'q: kim tahrirlagani
+   * `users` da keladi (muharrir ochilganda berilgan `users.id`).
+   */
+  private async recordDocumentEdit(
+    doc: ApplicationDocument,
+    previousVersion: number,
+    editors: unknown,
+  ): Promise<void> {
+    const editorId = Array.isArray(editors)
+      ? editors.find((x): x is string => typeof x === 'string' && isUUID(x))
+      : undefined;
+    const editor = editorId
+      ? await this.usersRepository.findOne({
+          where: [{ id: editorId }, { auth_id: editorId }],
+          relations: { auth: true },
+        })
+      : null;
+    await runWithAuditContext(
+      {
+        ...getAuditContext(),
+        user_id: editor?.auth_id ?? null,
+        username: editor?.auth?.username ?? null,
+        role: editor?.auth?.role ?? null,
+      },
+      () =>
+        this.recordDocumentChange(
+          doc,
+          { old: `${doc.title} (v${previousVersion})`, new: `${doc.title} (v${doc.version})` },
+          'document_text',
+        ),
+    );
   }
 
   private async resolveActorUser(user?: DocumentActor | null): Promise<User | null> {
@@ -723,10 +760,12 @@ export class DocumentsService {
           doc.file_name,
         );
 
+        const previousVersion = doc.version;
         doc.version += 1;
         doc.size = buffer.length;
         doc.doc_key = `doc_${randomUUID().slice(0, 8)}_${Date.now()}`;
         await this.documentsRepository.save(doc);
+        await this.recordDocumentEdit(doc, previousVersion, verifiedPayload?.users);
 
         this.logger.log(
           `Hujjat (ID: ${id}) muvaffaqiyatli saqlandi va yangilandi (v${doc.version}, hajmi: ${doc.size} bayt)`,

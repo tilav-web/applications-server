@@ -18,10 +18,11 @@ import { Role } from '../../common/enums/role.enum';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../../common/guards/roles.guard';
 import type { JwtAccessPayload } from '../../common/types/jwt-payload.interface';
-import { AuditChangeService } from './audit-change.service';
 import { type AuditLogQuery, AuditService } from './audit.service';
+import { AuditChangeService } from './audit-change.service';
 import { BlockIpDto, UpdateAuditSettingsDto } from './dto/audit.dto';
-import { EntityChangesQueryDto } from './dto/audit-changes.dto';
+import { EntityChangesQueryDto, RecordHistoryQueryDto } from './dto/audit-changes.dto';
+import { RecordHistoryService } from './record-history.service';
 
 @Controller('audit')
 @UseGuards(JwtAuthGuard, RolesGuard)
@@ -30,6 +31,7 @@ export class AuditController {
   constructor(
     private readonly auditService: AuditService,
     private readonly changeService: AuditChangeService,
+    private readonly historyService: RecordHistoryService,
   ) {}
 
   @Get('logs')
@@ -54,6 +56,22 @@ export class AuditController {
   )
   getChanges(@Query() query: EntityChangesQueryDto, @CurrentUser() currentUser: JwtAccessPayload) {
     return this.changeService.getChanges(query, currentUser);
+  }
+
+  /** Yozuv sahifasidagi «Tarix»: bitta saqlash — bitta blok, o'tkazma va zararlari bilan. */
+  @Get('history')
+  @Roles(
+    Role.SUPER_ADMIN,
+    Role.ADMIN,
+    Role.BOSS,
+    Role.STAFF,
+    Role.INSPECTOR,
+    Role.DISTRICT_OFFICER,
+    Role.OPERATOR,
+    Role.USER,
+  )
+  getHistory(@Query() query: RecordHistoryQueryDto, @CurrentUser() currentUser: JwtAccessPayload) {
+    return this.historyService.getHistory(query, currentUser);
   }
 
   /** O'zgarishlarni Excel ga eksport (SUPER_ADMIN, ADMIN) — interceptor EXPORT_EXCEL sifatida audit qiladi. */

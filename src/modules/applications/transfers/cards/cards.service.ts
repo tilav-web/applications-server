@@ -50,6 +50,7 @@ import type {
 import type { CreateCardDto } from './dto/create-card.dto';
 import type { UpdateCardDto } from './dto/update-card.dto';
 import { CardsExcelService } from './export/cards-excel.service';
+import { trackCardPhones } from './track-card-phones.util';
 
 @Injectable()
 export class CardsService {
@@ -729,6 +730,7 @@ export class CardsService {
     }
 
     // 1. Yagona phones master jadvalidan qidirish yoki 1 marta yaratish (AGENTS.md 1.A)
+    const recordPhones = await trackCardPhones(this.cardPhoneRepo.manager, cardId);
     let phone = await this.phoneRepo.findOne({ where: { phone_number: cleanPhone } });
     if (!phone) {
       phone = this.phoneRepo.create({ phone_number: cleanPhone });
@@ -804,6 +806,7 @@ export class CardsService {
       });
       await this.cardPhoneRepo.save(link);
     }
+    await recordPhones();
 
     return this.findOne(cardId, currentUser);
   }
@@ -831,6 +834,7 @@ export class CardsService {
       throw new NotFoundException('Kartaga bog‘langan telefon raqami topilmadi');
     }
 
+    const recordPhones = await trackCardPhones(this.cardPhoneRepo.manager, cardId);
     // Telefon egasini yangilash
     if (link.phone) {
       if (dto.detach_owner) {
@@ -876,6 +880,7 @@ export class CardsService {
 
     delete (link as unknown as Record<string, unknown>).phone;
     await this.cardPhoneRepo.save(link);
+    await recordPhones();
 
     return this.findOne(cardId, currentUser);
   }
@@ -901,7 +906,9 @@ export class CardsService {
       throw new NotFoundException('Kartaga bog‘langan telefon raqami topilmadi');
     }
 
+    const recordPhones = await trackCardPhones(this.cardPhoneRepo.manager, cardId);
     await this.cardPhoneRepo.remove(link);
+    await recordPhones();
     return this.findOne(cardId, currentUser);
   }
 

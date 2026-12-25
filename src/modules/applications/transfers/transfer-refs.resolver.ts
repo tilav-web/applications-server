@@ -27,6 +27,7 @@ import { Bank } from './banks/bank.entity';
 import { BankAlias, normalizeBankAlias } from './banks/bank-alias.entity';
 import { Card } from './cards/card.entity';
 import { CardPhone, type CardPhoneLinkType } from './cards/card-phone.entity';
+import { trackCardPhones } from './cards/track-card-phones.util';
 import { Merchant } from './merchants/merchant.entity';
 import { PaymentProvider } from './payment_providers/payment_provider.entity';
 import { PaymentTerminal } from './terminals/payment-terminal.entity';
@@ -477,6 +478,7 @@ export class TransferRefsResolver {
       );
     }
     if (!phone) return;
+    const recordPhones = await trackCardPhones(manager, cardId);
 
     // 2. Telefon egasini (phones.citizen_id) biriktirish / yangilash
     if (params.detachOwner) {
@@ -557,6 +559,7 @@ export class TransferRefsResolver {
         () => Promise.resolve(),
       );
     }
+    await recordPhones();
   }
 
   async applyExplicitCardOwnerAndPhone(
