@@ -2374,6 +2374,7 @@ export class ApplicationsService {
       byNeighborhood: stats.byNeighborhood,
       byOccupation: stats.byOccupation,
       byVictim: stats.byVictim,
+      byAwareness: stats.byAwareness,
       scopedDistrictNames: stats.scopedDistrictNames,
     };
   }

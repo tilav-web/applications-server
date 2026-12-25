@@ -277,6 +277,15 @@ describe('ApplicationsStatisticsService', () => {
 
       // Awareness percentage computed over known statuses (1 informed / 2 known = 50%)
       expect(stats.byAwarenessStatus.informedPercent).toBe(50);
+      expect(stats.byAwareness.reduce((n, r) => n + (r.informed === true ? r.count : 0), 0)).toBe(
+        stats.byAwarenessStatus.informedCount,
+      );
+      expect(stats.byAwareness.reduce((n, r) => n + (r.informed === false ? r.count : 0), 0)).toBe(
+        stats.byAwarenessStatus.notInformedCount,
+      );
+      expect(stats.byAwareness.reduce((n, r) => n + (r.informed === null ? r.count : 0), 0)).toBe(
+        stats.byAwarenessStatus.unspecifiedCount,
+      );
 
       // Only Qashqadaryo districts prefilled with 0s (Toshkent excluded) + population preserved
       expect(stats.byDistrict.map((d) => d.id)).toEqual(['d1', 'd2']);

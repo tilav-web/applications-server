@@ -325,8 +325,8 @@ export class ApplicationsStatisticsService {
     }
     return this.statsCache.getOrCompute({
       domains: ['applications'],
-      // Javob tuzilishi o'zgarganda versiyani oshiring — eski kesh ishlatilmaydi (v3: byVictim)
-      endpoint: 'apps-statistics:v3',
+      // Javob tuzilishi o'zgarganda versiyani oshiring — eski kesh ishlatilmaydi (v4: byAwareness)
+      endpoint: 'apps-statistics:v4',
       scopeKey: this.statsCache.buildScopeKey(assignedDistrictIds),
       params: {
         period,
@@ -611,6 +611,16 @@ export class ApplicationsStatisticsService {
         count: number;
       }
     >();
+    /** Targ'ibot holati × kanal × tuman (`informed: null` — ko'rsatilmagan) */
+    const awarenessDistrictMap = new Map<
+      string,
+      {
+        district_id: string | null;
+        informed: boolean | null;
+        channel: string | null;
+        count: number;
+      }
+    >();
     const providerMap = new Map<string, { name: string; count: number; totalAmount: number }>();
     const awarenessMap = new Map<
       string,
@@ -752,6 +762,18 @@ export class ApplicationsStatisticsService {
         const v = victimMap.get(vKey) || { district_id: occDistrict, gender, age, count: 0 };
         v.count++;
         victimMap.set(vKey, v);
+
+        const informed = app.awareness_status ? Boolean(app.awareness_status.is_informed) : null;
+        const channel = app.awareness_status?.source_channel?.trim() || null;
+        const awKey = `${occDistrict ?? '-'}|${informed ?? '-'}|${channel ?? '-'}`;
+        const aw = awarenessDistrictMap.get(awKey) || {
+          district_id: occDistrict,
+          informed,
+          channel,
+          count: 0,
+        };
+        aw.count++;
+        awarenessDistrictMap.set(awKey, aw);
       }
 
       if (app.crime) {
@@ -1274,6 +1296,7 @@ export class ApplicationsStatisticsService {
       unassignedCount,
       byNeighborhood,
       byVictim: Array.from(victimMap.values()),
+      byAwareness: Array.from(awarenessDistrictMap.values()),
       byOccupation: Array.from(occupationMap.values()).sort((a, b) => b.count - a.count),
       byCrime,
       byCrimeAndMethod,
