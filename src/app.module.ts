@@ -29,6 +29,7 @@ import { RedisModule } from './modules/redis/redis.module';
 import { StatisticsInvalidationInterceptor } from './modules/redis/statistics-invalidation.interceptor';
 import { RegionalSummariesModule } from './modules/regional-summaries/regional-summaries.module';
 import { ResponsibilitiesModule } from './modules/responsibilities/responsibilities.module';
+import { StaffActivityModule } from './modules/staff-activity/staff-activity.module';
 import { UsersModule } from './modules/users/users.module';
 
 @Module({
@@ -90,6 +91,7 @@ import { UsersModule } from './modules/users/users.module';
     AgentModule,
     NotificationsModule,
     ResponsibilitiesModule,
+    StaffActivityModule,
     UsersModule,
     ApplicationsModule,
     AnalyticalReportModule,

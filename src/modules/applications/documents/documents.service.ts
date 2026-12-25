@@ -17,6 +17,7 @@ import {
 import { escapeLikePattern } from '../../../common/utils/normalization.util';
 import { parseUuidFilterList } from '../../../common/utils/report-filter.util';
 import { tashkentDayEnd, tashkentDayStart } from '../../../common/utils/tashkent-date.util';
+import { recordEntityChange } from '../../audit/audit-change.helper';
 import { DetectedCrime } from '../../detected-crimes/entities/detected-crime.entity';
 import { MinioService } from '../../minio/minio.service';
 import { ResponsibilityMatchService } from '../../responsibilities/responsibility-match.service';
@@ -136,6 +137,27 @@ export class DocumentsService {
     private readonly docxEngine: DocxEngineService,
     private readonly responsibilityMatch?: ResponsibilityMatchService,
   ) {}
+
+  private async saveNewDocument(doc: ApplicationDocument): Promise<ApplicationDocument> {
+    const saved = await this.documentsRepository.save(doc);
+    await this.recordDocumentChange(saved, { old: null, new: saved.title });
+    return saved;
+  }
+
+  /** Hujjat egasining (murojaat / aniqlangan jinoyat) tarixiga yoziladi */
+  private async recordDocumentChange(
+    doc: Pick<ApplicationDocument, 'application_id' | 'detected_crime_id'>,
+    change: { old: string | null; new: string | null },
+  ): Promise<void> {
+    const entityId = doc.application_id ?? doc.detected_crime_id;
+    if (!entityId) return;
+    await recordEntityChange(this.documentsRepository.manager, {
+      entity_type: doc.application_id ? 'application' : 'detected_crime',
+      entity_id: entityId,
+      action: 'UPDATE',
+      changes: { documents: change },
+    });
+  }
 
   private async resolveActorUser(user?: DocumentActor | null): Promise<User | null> {
     if (!user) return null;
@@ -276,7 +298,7 @@ export class DocumentsService {
       created_by_id: createdById,
     });
 
-    return this.documentsRepository.save(appDoc);
+    return this.saveNewDocument(appDoc);
   }
 
   private assertValidWordDocumentBuffer(file: Express.Multer.File, ext: string): string {
@@ -360,7 +382,7 @@ export class DocumentsService {
       created_by_id: createdById,
     });
 
-    return this.documentsRepository.save(appDoc);
+    return this.saveNewDocument(appDoc);
   }
 
   /**
@@ -443,7 +465,7 @@ export class DocumentsService {
       created_by_id: createdById,
     });
 
-    return this.documentsRepository.save(entity);
+    return this.saveNewDocument(entity);
   }
 
   /**
@@ -502,7 +524,7 @@ export class DocumentsService {
       created_by_id: createdById,
     });
 
-    return this.documentsRepository.save(entity);
+    return this.saveNewDocument(entity);
   }
 
   /**
@@ -741,7 +763,9 @@ export class DocumentsService {
       this.logger.warn(`MinIO dan faylni o'chirishda ogohlantirish: ${e}`);
     }
 
+    const { title } = doc;
     await this.documentsRepository.remove(doc);
+    await this.recordDocumentChange(doc, { old: title, new: null });
     return true;
   }
 
@@ -1048,7 +1072,7 @@ export class DocumentsService {
       created_by_id: createdById,
     });
 
-    const saved = await this.documentsRepository.save(appDoc);
+    const saved = await this.saveNewDocument(appDoc);
     this.logger.log(`Shablondan ariza hujjati yaratildi: ${saved.title} (ID: ${saved.id})`);
     return saved;
   }
@@ -1234,7 +1258,7 @@ export class DocumentsService {
       created_by_id: createdById,
     });
 
-    const saved = await this.documentsRepository.save(entity);
+    const saved = await this.saveNewDocument(entity);
     this.logger.log(
       `Shablondan aniqlangan jinoyat hujjati yaratildi: ${saved.title} (ID: ${saved.id})`,
     );

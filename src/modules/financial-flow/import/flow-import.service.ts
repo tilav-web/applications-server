@@ -9,7 +9,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
-import { DataSource, type EntityManager, Repository } from 'typeorm';
+import { DataSource, type EntityManager, In, Repository } from 'typeorm';
 
 import { runWithUniqueSavepoint } from '../../../common/database/pg-savepoint.util';
 import { Role } from '../../../common/enums/role.enum';
@@ -19,6 +19,7 @@ import type { JwtAccessPayload } from '../../../common/types/jwt-payload.interfa
 import { isDistrictScopedRole } from '../../../common/utils/district-scope.util';
 import { formatUzbekName } from '../../../common/utils/name-formatter.util';
 import { normalizeUzPhone } from '../../../common/utils/normalization.util';
+import { Application } from '../../applications/application.entity';
 import { Citizen } from '../../applications/citizens/citizen.entity';
 import { Bank } from '../../applications/transfers/banks/bank.entity';
 import { Card } from '../../applications/transfers/cards/card.entity';
@@ -27,6 +28,7 @@ import { PaymentProvider } from '../../applications/transfers/payment_providers/
 import { PaymentTerminal } from '../../applications/transfers/terminals/payment-terminal.entity';
 import { Transfer } from '../../applications/transfers/transfer.entity';
 import { TransferRefsResolver } from '../../applications/transfers/transfer-refs.resolver';
+import { captureDirectWrite } from '../../audit/audit-change.capture';
 import { IntelligenceSyncService } from '../../intelligence/intelligence-sync.service';
 import { MinioService } from '../../minio/minio.service';
 import { RedisService } from '../../redis/redis.service';
@@ -734,7 +736,9 @@ export class FlowImportService {
           const parent = e.parentId ? idMap.get(e.parentId) : null;
           if (parent !== existing.id) offer('parent_transfer_id', parent);
           if (Object.keys(fill).length) {
-            await transferRepo.update(existing.id, fill);
+            await captureDirectWrite(manager, Transfer, { id: existing.id }, () =>
+              transferRepo.update(existing.id, fill),
+            );
             backfilled.push({ transferId: existing.id, fields: fill });
             if (existing.application_id) touchedApps.add(existing.application_id);
           }
@@ -876,24 +880,30 @@ export class FlowImportService {
         [id],
       );
       // Boshqa yozuvlar (arizaning asosiy o'tkazmasi) shu o'tkazmalarga ishora qilsa — uzib qo'yiladi
-      await manager.query(
-        `UPDATE applications SET transfer_id = NULL WHERE transfer_id IN (SELECT id FROM transfers WHERE import_batch_id = $1)`,
-        [id],
+      await captureDirectWrite(manager, Application, { transfer: { import_batch_id: id } }, () =>
+        manager.query(
+          `UPDATE applications SET transfer_id = NULL WHERE transfer_id IN (SELECT id FROM transfers WHERE import_batch_id = $1)`,
+          [id],
+        ),
       );
       // Bog'langan o'tkazmalarga to'ldirilgan maydonlar — hali o'sha qiymatda bo'lsa bo'shatiladi
       const backfilled = (batch.decisions?.backfilled ?? []) as BackfillRecord[];
-      for (const rec of backfilled) {
-        for (const [col, value] of Object.entries(rec.fields)) {
-          if (!BACKFILL_COLUMNS.includes(col as BackfillColumn)) continue;
-          await manager.query(
-            `UPDATE transfers SET "${col}" = NULL WHERE id = $1 AND "${col}" = $2`,
-            [rec.transferId, value],
-          );
+      const filled = { id: In(backfilled.map((r) => r.transferId)) };
+      await captureDirectWrite(manager, Transfer, filled, async () => {
+        for (const rec of backfilled) {
+          for (const [col, value] of Object.entries(rec.fields)) {
+            if (!BACKFILL_COLUMNS.includes(col as BackfillColumn)) continue;
+            await manager.query(
+              `UPDATE transfers SET "${col}" = NULL WHERE id = $1 AND "${col}" = $2`,
+              [rec.transferId, value],
+            );
+          }
         }
-      }
-      const deleted = await manager.query<unknown[]>(
-        `DELETE FROM transfers WHERE import_batch_id = $1 RETURNING id`,
-        [id],
+      });
+      const deleted = await captureDirectWrite(manager, Transfer, { import_batch_id: id }, () =>
+        manager.query<unknown[]>(`DELETE FROM transfers WHERE import_batch_id = $1 RETURNING id`, [
+          id,
+        ]),
       );
       await manager.update(FlowImportBatch, id, {
         status: 'ROLLED_BACK',

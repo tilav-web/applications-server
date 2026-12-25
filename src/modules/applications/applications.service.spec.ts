@@ -128,7 +128,7 @@ describe('ApplicationsService', () => {
   let userRepo: { findOne: jest.Mock };
   let historyRepo: { create: jest.Mock; save: jest.Mock };
   let customFieldRepo: { find: jest.Mock; save: jest.Mock; delete: jest.Mock; count: jest.Mock };
-  let damageRepo: { create: jest.Mock; save: jest.Mock; delete: jest.Mock };
+  let damageRepo: { find: jest.Mock; create: jest.Mock; save: jest.Mock; delete: jest.Mock };
   let extSysRepo: { find: jest.Mock; findOne: jest.Mock };
   let appExtSysRepo: {
     find: jest.Mock;
@@ -172,6 +172,7 @@ describe('ApplicationsService', () => {
       count: jest.fn().mockResolvedValue(0),
     };
     damageRepo = {
+      find: jest.fn().mockResolvedValue([]),
       create: jest.fn((d: Record<string, unknown>) => ({ ...d })),
       save: jest.fn().mockResolvedValue([]),
       delete: jest.fn().mockResolvedValue(undefined),

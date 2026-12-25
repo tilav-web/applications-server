@@ -19,6 +19,7 @@ const EXCLUDED_PREFIXES = [
   '/agent',
   '/users',
   '/responsibilities',
+  '/staff-activity',
 ];
 
 const EXCLUDED_SEGMENTS = [

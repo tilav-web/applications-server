@@ -31,6 +31,7 @@ import {
   resolveCanonicalChannelIdentifierType,
 } from '../../intelligence/utils/identifier-normalizer.util';
 import { User } from '../../users/user.entity';
+import { trackTransferFields } from './custom-fields/track-transfer-fields.util';
 import { TransferCustomField } from './custom-fields/transfer-custom-field.entity';
 import type { CreateTransferDto } from './dto/create-transfer.dto';
 import type { UpdateTransferDto } from './dto/update-transfer.dto';
@@ -607,6 +608,7 @@ export class TransfersService {
 
         if (custom_fields !== undefined) {
           // Mavjud maydonlarni tranzaksiya ichida yangilash yoki almashtirish
+          const recordFields = await trackTransferFields(txFieldRepo.manager, id);
           await txFieldRepo.delete({ transfer_id: id });
           if (custom_fields.length > 0) {
             const fieldEntities = custom_fields.map((f) =>
@@ -617,6 +619,7 @@ export class TransfersService {
             );
             await txFieldRepo.save(fieldEntities);
           }
+          await recordFields();
         }
       });
     } catch (err) {

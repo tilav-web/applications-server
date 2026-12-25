@@ -16,6 +16,7 @@ import { Application } from '../applications/application.entity';
 import { Crime } from '../applications/crimes/crime.entity';
 import { District } from '../applications/districts/district.entity';
 import { Neighborhood } from '../applications/neighborhoods/neighborhood.entity';
+import { captureDirectWrite } from '../audit/audit-change.capture';
 import {
   DetectedCrime,
   DetectedCrimeQualification,
@@ -930,13 +931,19 @@ export class CriminalCasesImportService {
           if (caseNumberChanged && oldCaseNumber && nextCaseNumber) {
             result.caseNumberChangedCount++;
             // Bog'langan arizalarda eski vaqtinchalik raqam turgan bo'lsa yangisiga sinxronlash
-            const syncRes = await this.applicationRepo
-              .createQueryBuilder()
-              .update(Application)
-              .set({ decision_number: nextCaseNumber })
-              .where('criminal_case_id = :ccId', { ccId: saved.id })
-              .andWhere('decision_number = :oldNum', { oldNum: oldCaseNumber })
-              .execute();
+            const syncRes = await captureDirectWrite(
+              this.applicationRepo.manager,
+              Application,
+              { criminal_case_id: saved.id, decision_number: oldCaseNumber },
+              () =>
+                this.applicationRepo
+                  .createQueryBuilder()
+                  .update(Application)
+                  .set({ decision_number: nextCaseNumber })
+                  .where('criminal_case_id = :ccId', { ccId: saved.id })
+                  .andWhere('decision_number = :oldNum', { oldNum: oldCaseNumber })
+                  .execute(),
+            );
 
             result.changedCases.push({
               id: saved.id,

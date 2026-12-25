@@ -9,7 +9,7 @@ import {
 import { InjectRepository } from '@nestjs/typeorm';
 import { isUUID } from 'class-validator';
 import type { Response } from 'express';
-import { type EntityManager, ILike, In, Repository } from 'typeorm';
+import { type EntityManager, ILike, In, Not, Repository } from 'typeorm';
 
 import { ApplicationRepeatType } from '../../common/enums/appeal-classification.enum';
 import { ApplicationDamageType } from '../../common/enums/damage-type.enum';
@@ -32,6 +32,7 @@ import {
   tashkentDayStart,
   toTashkentYmd,
 } from '../../common/utils/tashkent-date.util';
+import { captureDirectWrite, trackChildItems } from '../audit/audit-change.capture';
 import { recordSoftDeleteBatch } from '../audit/audit-change.helper';
 import { IntelligenceSyncService } from '../intelligence/intelligence-sync.service';
 import { NotificationsService } from '../notifications/notifications.service';
@@ -56,6 +57,7 @@ import {
 import { ApplicationCustomField } from './custom-fields/application-custom-field.entity';
 import { ApplicationDamage } from './damages/application-damage.entity';
 import { pickDamageCounterparty } from './damages/damage-counterparty.util';
+import { replaceDamages } from './damages/replace-damages.util';
 import type {
   CreateApplicationDamageDto,
   CreateApplicationDto,
@@ -206,9 +208,7 @@ export class ApplicationsService {
       );
     }
 
-    if (entities.length > 0) {
-      await damageRepo.save(entities);
-    }
+    await replaceDamages(manager, { application_id: applicationId }, entities);
   }
 
   private async syncApplicationExternalSystems(
@@ -233,6 +233,7 @@ export class ApplicationsService {
     const targetSet = new Set(validSystemIds);
 
     const existingLinks = await linkRepo.find({ where: { application_id: applicationId } });
+    const recordLinks = await this.trackExternalSystems(manager, applicationId);
     const existingSet = new Set(existingLinks.map((l) => l.external_system_id));
 
     const toRemoveIds = existingLinks
@@ -255,6 +256,17 @@ export class ApplicationsService {
     if (toInsert.length > 0) {
       await linkRepo.save(toInsert);
     }
+    await recordLinks();
+  }
+
+  private trackExternalSystems(manager: EntityManager, applicationId: string) {
+    return trackChildItems(
+      manager,
+      ApplicationExternalSystem,
+      { application_id: applicationId },
+      { entity_type: 'application', entity_id: applicationId, field: 'external_systems' },
+      (l) => ({ external_system_id: l.external_system_id }),
+    );
   }
 
   async toggleExternalSystem(
@@ -296,6 +308,7 @@ export class ApplicationsService {
         where: { application_id: applicationId, external_system_id: externalSystemId },
       });
 
+      const recordLinks = await this.trackExternalSystems(manager, applicationId);
       if (entered) {
         if (!existing) {
           await linkRepo.save(
@@ -310,6 +323,7 @@ export class ApplicationsService {
       } else if (existing) {
         await linkRepo.remove(existing);
       }
+      await recordLinks();
     });
 
     return this.findOne(applicationId, currentUser);
@@ -1957,15 +1971,24 @@ export class ApplicationsService {
             // Agar joriy ariza avval ildiz yoki bo'g'in bo'lgan bo'lsa, uning barcha avlodlarining root_application_id sini ham sinxronlaymiz
             const nextSubtreeRootId = chainResolved.root_application_id || id;
             if (typeof txAppRepo.createQueryBuilder === 'function') {
-              await txAppRepo
-                .createQueryBuilder()
-                .update(Application)
-                .set({ root_application_id: nextSubtreeRootId })
-                .where('(root_application_id = :selfId OR parent_application_id = :selfId)', {
-                  selfId: id,
-                })
-                .andWhere('id != :selfId', { selfId: id })
-                .execute();
+              await captureDirectWrite(
+                manager,
+                Application,
+                [
+                  { root_application_id: id, id: Not(id) },
+                  { parent_application_id: id, id: Not(id) },
+                ],
+                () =>
+                  txAppRepo
+                    .createQueryBuilder()
+                    .update(Application)
+                    .set({ root_application_id: nextSubtreeRootId })
+                    .where('(root_application_id = :selfId OR parent_application_id = :selfId)', {
+                      selfId: id,
+                    })
+                    .andWhere('id != :selfId', { selfId: id })
+                    .execute(),
+              );
             }
           }
         }
@@ -2090,6 +2113,26 @@ export class ApplicationsService {
             prevTransferIds.add(oldPrimaryTransferId);
           }
 
+          // Qo'shimcha o'tkazmalar o'z yozuvi bilan jurnalga tushadi, shuning uchun bu yerda chiqarib tashlanadi
+          const recordFields = await trackChildItems(
+            manager,
+            ApplicationCustomField,
+            { application_id: id },
+            { entity_type: 'application', entity_id: id, field: 'custom_fields' },
+            (f) =>
+              f.transfer_id
+                ? null
+                : {
+                    label: f.label,
+                    entity_role: f.entity_role,
+                    type: f.type,
+                    value: f.value,
+                    citizen_id: f.citizen_id,
+                    card_id: f.card_id,
+                    crime_id: f.crime_id,
+                    district_id: f.district_id,
+                  },
+          );
           await txCustomFieldRepo.delete({ application_id: id });
 
           // O'chirilgan qo'shimcha o'tkazmalarni processCustomFields dan OLDIN tozalaymiz,
@@ -2106,7 +2149,6 @@ export class ApplicationsService {
             (tid) => !incomingTransferIds.has(tid),
           );
           if (preRemovedTransferIds.length > 0) {
-            const txTransferRepo = manager.getRepository(Transfer);
             for (const orphanTid of preRemovedTransferIds) {
               const otherAppRef = await txAppRepo.count({
                 where: { transfer_id: orphanTid },
@@ -2115,7 +2157,7 @@ export class ApplicationsService {
                 where: { transfer_id: orphanTid },
               });
               if (otherAppRef === 0 && otherFieldRef === 0) {
-                await txTransferRepo.delete({ id: orphanTid, application_id: id });
+                await this.deleteOrphanTransfer(manager, orphanTid, id);
                 deletedTransferIds.add(orphanTid);
               }
             }
@@ -2138,13 +2180,13 @@ export class ApplicationsService {
             }
             await txCustomFieldRepo.save(fieldEntities);
           }
+          await recordFields();
 
           // O'chirilgan qo'shimcha o'tkazmalarning bazada yetim qolishini oldini olamiz
           const removedTransferIds = Array.from(prevTransferIds).filter(
             (tid) => !keptTransferIds.has(tid) && !deletedTransferIds.has(tid),
           );
           if (removedTransferIds.length > 0) {
-            const txTransferRepo = manager.getRepository(Transfer);
             for (const orphanTid of removedTransferIds) {
               const otherAppRef = await txAppRepo.count({
                 where: { transfer_id: orphanTid },
@@ -2153,13 +2195,12 @@ export class ApplicationsService {
                 where: { transfer_id: orphanTid },
               });
               if (otherAppRef === 0 && otherFieldRef === 0) {
-                await txTransferRepo.delete({ id: orphanTid, application_id: id });
+                await this.deleteOrphanTransfer(manager, orphanTid, id);
               }
             }
           }
         } else if (oldPrimaryTransferId && oldPrimaryTransferId !== application.transfer_id) {
           // custom_fields yuborilmagan PATCH so'rovida ham almashtirilgan/tozalangan asosiy transferni yetim qoldirmaymiz
-          const txTransferRepo = manager.getRepository(Transfer);
           const otherAppRef = await txAppRepo.count({
             where: { transfer_id: oldPrimaryTransferId },
           });
@@ -2167,15 +2208,12 @@ export class ApplicationsService {
             where: { transfer_id: oldPrimaryTransferId },
           });
           if (otherAppRef === 0 && otherFieldRef === 0) {
-            await txTransferRepo.delete({ id: oldPrimaryTransferId, application_id: id });
+            await this.deleteOrphanTransfer(manager, oldPrimaryTransferId, id);
           }
         }
 
         if (damages !== undefined) {
-          await manager.getRepository(ApplicationDamage).delete({ application_id: id });
-          if (damages.length > 0) {
-            await this.saveApplicationDamages(manager, id, damages);
-          }
+          await this.saveApplicationDamages(manager, id, damages);
         }
 
         if (external_system_ids !== undefined) {
@@ -2229,6 +2267,18 @@ export class ApplicationsService {
       return updatedApp;
     }
     return this.findOne(id, currentUser);
+  }
+
+  /** `repo.delete()` subscriberni chetlab o'tadi — o'chirilgan o'tkazma tarixda ko'rinishi uchun */
+  private async deleteOrphanTransfer(
+    manager: EntityManager,
+    transferId: string,
+    applicationId: string,
+  ): Promise<void> {
+    const where = { id: transferId, application_id: applicationId };
+    await captureDirectWrite(manager, Transfer, where, () =>
+      manager.getRepository(Transfer).delete(where),
+    );
   }
 
   private async detachDeletedApplicationFromChain(deletedApp: Application): Promise<void> {

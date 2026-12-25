@@ -48,7 +48,8 @@ import {
   ApplicationStatus,
   ApplicationStatusCategory,
 } from '../applications/statuses/application-status.entity';
-import { recordEntityChange, recordSoftDeleteBatch } from '../audit/audit-change.helper';
+import { captureDirectWrite, trackChildItems } from '../audit/audit-change.capture';
+import { recordSoftDeleteBatch } from '../audit/audit-change.helper';
 import { IntelligenceSyncService } from '../intelligence/intelligence-sync.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { SlaQueueService } from '../notifications/sla-queue.service';
@@ -1076,10 +1077,35 @@ export class DetectedCrimesService {
         await manager.getRepository(DetectedCrime).save(item);
 
         if (suspects !== undefined) {
+          const record = await trackChildItems(
+            manager,
+            DetectedCrimeSuspect,
+            { detected_crime_id: id },
+            { entity_type: 'detected_crime', entity_id: id, field: 'suspects' },
+            (s) => ({
+              citizen_id: s.citizen_id,
+              role_in_crime: s.role_in_crime,
+              detention_status: s.detention_status,
+              notes: s.notes,
+            }),
+          );
           await this.syncSuspects(id, suspects, manager);
+          await record();
         }
         if (evidences !== undefined) {
+          const record = await trackChildItems(
+            manager,
+            DetectedCrimeEvidence,
+            { detected_crime_id: id },
+            { entity_type: 'detected_crime', entity_id: id, field: 'evidences' },
+            (e) => ({
+              evidence_type: e.evidence_type,
+              title: e.title,
+              identifier_value: e.identifier_value,
+            }),
+          );
           await this.syncEvidences(id, evidences, manager);
+          await record();
         }
 
         if (
@@ -1169,14 +1195,16 @@ export class DetectedCrimesService {
       where: [{ code: 'MUDDATI_UZAYTIRILGAN' }, { category: ApplicationStatusCategory.EXTENDED }],
     });
 
-    await this.repo.update(id, {
-      deadline_at: newDeadline,
-      extended_until: newDeadline,
-      sla_days: days,
-      extension_reason: dto.reason.trim(),
-      prosecutor_approval_number: dto.prosecutor_approval_number?.trim() || null,
-      ...(extStatus ? { status_id: extStatus.id } : {}),
-    });
+    await captureDirectWrite(this.repo.manager, DetectedCrime, { id }, () =>
+      this.repo.update(id, {
+        deadline_at: newDeadline,
+        extended_until: newDeadline,
+        sla_days: days,
+        extension_reason: dto.reason.trim(),
+        prosecutor_approval_number: dto.prosecutor_approval_number?.trim() || null,
+        ...(extStatus ? { status_id: extStatus.id } : {}),
+      }),
+    );
 
     const updated = await this.findOne(id, currentUser);
     if (prevDeadlineMs !== undefined) {
@@ -1384,20 +1412,13 @@ export class DetectedCrimesService {
     const CHUNK = 1000;
     for (let i = 0; i < targetIds.length; i += CHUNK) {
       const chunk = targetIds.slice(i, i + CHUNK);
-      await this.repo
-        .createQueryBuilder()
-        .update(DetectedCrime)
-        .set({ is_solved: Boolean(isSolved) })
-        .where('id IN (:...chunk)', { chunk })
-        .execute();
-      await recordEntityChange(
-        this.repo.manager,
-        chunk.map((id) => ({
-          entity_type: 'detected_crime',
-          entity_id: id,
-          action: 'UPDATE' as const,
-          changes: { is_solved: { old: null, new: Boolean(isSolved) } },
-        })),
+      await captureDirectWrite(this.repo.manager, DetectedCrime, { id: In(chunk) }, () =>
+        this.repo
+          .createQueryBuilder()
+          .update(DetectedCrime)
+          .set({ is_solved: Boolean(isSolved) })
+          .where('id IN (:...chunk)', { chunk })
+          .execute(),
       );
     }
 

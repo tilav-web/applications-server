@@ -21,6 +21,7 @@ export function isExpiredTokenError(err: unknown): boolean {
 
 /**
  * Xavfsizlik jurnalini to'ldiradigan shovqin hodisalarni aniqlaydi.
+ * - /staff-activity/ping (faol vaqt belgisi, har daqiqada) audit qilinmaydi;
  * - /auth/refresh muvaffaqiyatli chaqiruvi audit qilinmaydi (agent-token alohida: AGENT_TOKEN_ISSUED, soatiga 1 marta);
  * - /auth/refresh dagi 401 xavfsizlik hodisasi emas;
  * - GET dagi 401 faqat sababi MUDDATI O'TGAN token bo'lsa o'tkazib yuboriladi
@@ -36,6 +37,8 @@ export function isNoiseAuditEvent(
   const m = (method || 'GET').toUpperCase();
   const isRefresh = /\/auth\/refresh(\/|$)/.test(path);
 
+  // Faol vaqt belgisi: o'z jadvaliga yoziladi (user_activity_days)
+  if (path === '/staff-activity/ping') return true;
   if (isRefresh && statusCode < 400) return true;
   if (statusCode === 401 && isRefresh) return true;
   if (statusCode === 401 && m === 'GET' && isExpiredTokenError(err)) return true;

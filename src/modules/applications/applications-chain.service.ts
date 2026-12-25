@@ -1,6 +1,6 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { In, Repository } from 'typeorm';
 
 import { ApplicationRepeatType } from '../../common/enums/appeal-classification.enum';
 import type { JwtAccessPayload } from '../../common/types/jwt-payload.interface';
@@ -9,6 +9,7 @@ import {
   getAllowedDistrictIds,
   isDistrictScopedRole,
 } from '../../common/utils/district-scope.util';
+import { captureDirectWrite } from '../audit/audit-change.capture';
 import { User } from '../users/user.entity';
 import { Application } from './application.entity';
 import {
@@ -205,9 +206,11 @@ export class ApplicationsChainService {
     const deletedId = deletedApp.id;
 
     if (deletedApp.parent_application_id) {
-      await this.applicationRepo.update(
-        { parent_application_id: deletedId, is_deleted: false },
-        { parent_application_id: deletedApp.parent_application_id },
+      const where = { parent_application_id: deletedId, is_deleted: false };
+      await captureDirectWrite(this.applicationRepo.manager, Application, where, () =>
+        this.applicationRepo.update(where, {
+          parent_application_id: deletedApp.parent_application_id,
+        }),
       );
       return;
     }
@@ -223,17 +226,22 @@ export class ApplicationsChainService {
     if (descendants.length === 0) return;
 
     const newRoot = descendants[0];
-    await this.applicationRepo.update(newRoot.id, {
-      parent_application_id: null,
-      root_application_id: null,
-      repeat_sequence: 1,
-    });
-
-    for (const desc of descendants.slice(1)) {
-      await this.applicationRepo.update(desc.id, {
-        root_application_id: newRoot.id,
-        ...(desc.parent_application_id === deletedId ? { parent_application_id: newRoot.id } : {}),
+    const affected = { id: In(descendants.map((d) => d.id)) };
+    await captureDirectWrite(this.applicationRepo.manager, Application, affected, async () => {
+      await this.applicationRepo.update(newRoot.id, {
+        parent_application_id: null,
+        root_application_id: null,
+        repeat_sequence: 1,
       });
-    }
+
+      for (const desc of descendants.slice(1)) {
+        await this.applicationRepo.update(desc.id, {
+          root_application_id: newRoot.id,
+          ...(desc.parent_application_id === deletedId
+            ? { parent_application_id: newRoot.id }
+            : {}),
+        });
+      }
+    });
   }
 }

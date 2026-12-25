@@ -36,6 +36,7 @@ import {
   validateCitizenIdentifiers,
 } from '../../common/utils/normalization.util';
 import { cyrillicToLatinNormalized } from '../../common/utils/uzbek-latin.util';
+import { captureDirectWrite } from '../audit/audit-change.capture';
 import { recordFieldChange } from '../audit/audit-change.helper';
 import { DigitalIdentifierEntity } from '../intelligence/entities/digital-identifier.entity';
 import {
@@ -48,6 +49,7 @@ import { Citizen } from './citizens/citizen.entity';
 import { Crime } from './crimes/crime.entity';
 import { ApplicationCustomField } from './custom-fields/application-custom-field.entity';
 import { ApplicationDamage } from './damages/application-damage.entity';
+import { replaceDamages } from './damages/replace-damages.util';
 import { District } from './districts/district.entity';
 import type { CreateApplicationDto } from './dto/create-application.dto';
 import type { UpdateApplicationDto } from './dto/update-application.dto';
@@ -55,6 +57,7 @@ import { Neighborhood } from './neighborhoods/neighborhood.entity';
 import { ApplicationStatus as ApplicationStatusEntity } from './statuses/application-status.entity';
 import { Bank } from './transfers/banks/bank.entity';
 import { Card } from './transfers/cards/card.entity';
+import { trackTransferFields } from './transfers/custom-fields/track-transfer-fields.util';
 import { TransferCustomField } from './transfers/custom-fields/transfer-custom-field.entity';
 import { Merchant } from './transfers/merchants/merchant.entity';
 import { PaymentProvider } from './transfers/payment_providers/payment_provider.entity';
@@ -176,15 +179,19 @@ export class ApplicationsResolverService {
       for (const link of pendingParentLinks) {
         const resolvedParentId = clientKeyToTransferId.get(link.parentClientKey);
         if (resolvedParentId && resolvedParentId !== link.transferId) {
-          await transferRepo.update(link.transferId, { parent_transfer_id: resolvedParentId });
+          await captureDirectWrite(manager, Transfer, { id: link.transferId }, () =>
+            transferRepo.update(link.transferId, { parent_transfer_id: resolvedParentId }),
+          );
         }
       }
 
       const removedIds = existingIds.filter((id) => !keptIds.includes(id));
       if (removedIds.length > 0) {
-        await transferRepo.update(
-          { id: In(removedIds) },
-          ownerWhere.criminal_case_id ? { criminal_case_id: null } : { detected_crime_id: null },
+        await captureDirectWrite(manager, Transfer, { id: In(removedIds) }, () =>
+          transferRepo.update(
+            { id: In(removedIds) },
+            ownerWhere.criminal_case_id ? { criminal_case_id: null } : { detected_crime_id: null },
+          ),
         );
       }
     }
@@ -193,8 +200,6 @@ export class ApplicationsResolverService {
       const damageRepo = manager.getRepository(ApplicationDamage);
       const bankRepo = manager.getRepository(Bank);
       const providerRepo = manager.getRepository(PaymentProvider);
-
-      await damageRepo.delete(ownerWhere);
 
       const entities: ApplicationDamage[] = [];
       for (const d of payload.damages) {
@@ -256,9 +261,7 @@ export class ApplicationsResolverService {
           }),
         );
       }
-      if (entities.length > 0) {
-        await damageRepo.save(entities);
-      }
+      await replaceDamages(manager, ownerWhere, entities);
     }
   }
 
@@ -462,7 +465,9 @@ export class ApplicationsResolverService {
           hasActiveFieldRef = activeFieldCount > 0;
         }
         if (!hasActiveAppRef && !hasActiveFieldRef) {
-          await transferRepo.update(existing.id, { transaction_id: null });
+          await captureDirectWrite(transferRepo.manager, Transfer, { id: existing.id }, () =>
+            transferRepo.update(existing.id, { transaction_id: null }),
+          );
           return;
         }
       }
@@ -807,6 +812,7 @@ export class ApplicationsResolverService {
         }
 
         if (rawTransferFields && rawTransferFields.length > 0) {
+          const recordFields = await trackTransferFields(manager, existingTransfer.id);
           if (typeof transferCustomFieldRepo.delete === 'function') {
             await transferCustomFieldRepo.delete({ transfer_id: existingTransfer.id });
           }
@@ -828,6 +834,7 @@ export class ApplicationsResolverService {
             }),
           );
           await transferCustomFieldRepo.save(tFields);
+          await recordFields();
         }
 
         return existingTransfer.id;
@@ -1341,7 +1348,9 @@ export class ApplicationsResolverService {
         if (resolvedParentId === link.transferId) {
           throw new BadRequestException('O‘tkazma o‘ziga ota-o‘tkazma bo‘la olmaydi');
         }
-        await transferRepo.update(link.transferId, { parent_transfer_id: resolvedParentId });
+        await captureDirectWrite(manager, Transfer, { id: link.transferId }, () =>
+          transferRepo.update(link.transferId, { parent_transfer_id: resolvedParentId }),
+        );
       }
     }
 
@@ -1860,7 +1869,12 @@ export class ApplicationsResolverService {
           );
         }
         if (cardId && existingTransfer.sender_card_id !== cardId) {
-          await transferRepo.update(transferId, { sender_card_id: cardId });
+          await captureDirectWrite(
+            transferRepo.manager,
+            Transfer,
+            { id: existingTransfer.id },
+            () => transferRepo.update(existingTransfer.id, { sender_card_id: cardId }),
+          );
         }
       }
     }

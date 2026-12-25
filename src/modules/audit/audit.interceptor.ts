@@ -132,6 +132,13 @@ export function matchViewDetail(
   };
 }
 
+/** Login javobidan hodim ID (auth.id) va rolini oladi: login paytida req.user hali yo'q. */
+export function extractLoginActor(body: unknown): { id: string; role: string | null } | null {
+  const user = (body as { user?: { id?: unknown; role?: unknown } } | null)?.user;
+  if (!user || typeof user.id !== 'string') return null;
+  return { id: user.id, role: typeof user.role === 'string' ? user.role : null };
+}
+
 /** Javob tanasidan yaratilgan yozuv ID si va raqamini (ariza/ish raqami) ajratadi. */
 export function extractCreatedRecord(body: unknown): { id: string | null; number: string | null } {
   if (!body || typeof body !== 'object') return { id: null, number: null };
@@ -431,11 +438,13 @@ export class AuditInterceptor implements NestInterceptor {
             }
 
             if (classified.shouldAudit) {
+              const loginActor =
+                classified.action === 'LOGIN_SUCCESS' ? extractLoginActor(body) : null;
               const dispatch = (): void =>
                 void this.auditService.log({
-                  user_id: req.user?.sub ?? null,
+                  user_id: req.user?.sub ?? loginActor?.id ?? null,
                   username,
-                  role: req.user?.role ?? null,
+                  role: req.user?.role ?? loginActor?.role ?? null,
                   action: classified.action,
                   entity_type: classified.entity_type,
                   entity_id: entityId,

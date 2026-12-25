@@ -45,6 +45,8 @@ import {
   ApplicationStatus,
   ApplicationStatusCategory,
 } from '../applications/statuses/application-status.entity';
+import { captureDirectWrite } from '../audit/audit-change.capture';
+import { recordSoftDeleteBatch } from '../audit/audit-change.helper';
 import { InvestigatingOrgan } from '../detected-crimes/entities/investigating-organ.entity';
 import { Investigator } from '../detected-crimes/entities/investigator.entity';
 import { NotificationsService } from '../notifications/notifications.service';
@@ -298,10 +300,13 @@ export class CriminalCasesService {
       }
     }
     if (amount === null) return;
-    await manager.getRepository(CriminalCase).update(criminalCaseId, {
-      damage_amount: amount.toFixed(2),
-      damage_currency: currency,
-    });
+    const total = amount.toFixed(2);
+    await captureDirectWrite(manager, CriminalCase, { id: criminalCaseId }, () =>
+      manager.getRepository(CriminalCase).update(criminalCaseId, {
+        damage_amount: total,
+        damage_currency: currency,
+      }),
+    );
   }
 
   /** Fabuladagi karta/telefonlarni master jadvalga bog'laydi (xatolik saqlashni to'xtatmaydi). */
@@ -411,7 +416,9 @@ export class CriminalCasesService {
         }
       }
 
-      await appRepo.update(app.id, patch as never);
+      await captureDirectWrite(appRepo.manager, Application, { id: app.id }, () =>
+        appRepo.update(app.id, patch as never),
+      );
     }
   }
 
@@ -1205,13 +1212,16 @@ export class CriminalCasesService {
       }
 
       if (oldCaseNumber && newCaseNumber) {
-        await manager
-          .createQueryBuilder()
-          .update(Application)
-          .set({ decision_number: newCaseNumber })
-          .where('criminal_case_id = :ccId', { ccId: id })
-          .andWhere('decision_number = :oldNum', { oldNum: oldCaseNumber })
-          .execute();
+        const linked = { criminal_case_id: id, decision_number: oldCaseNumber };
+        await captureDirectWrite(manager, Application, linked, () =>
+          manager
+            .createQueryBuilder()
+            .update(Application)
+            .set({ decision_number: newCaseNumber })
+            .where('criminal_case_id = :ccId', { ccId: id })
+            .andWhere('decision_number = :oldNum', { oldNum: oldCaseNumber })
+            .execute(),
+        );
       }
     });
 
@@ -1266,6 +1276,9 @@ export class CriminalCasesService {
         deleted_at: new Date(),
         deleted_by_id: actor?.id || null,
       });
+      await recordSoftDeleteBatch(ccRepo.manager, 'criminal_case', [
+        { id: cc.id, summary: cc.case_number },
+      ]);
     });
 
     return { success: true };
@@ -1329,6 +1342,11 @@ export class CriminalCasesService {
           })
           .where('id IN (:...chunk)', { chunk })
           .execute();
+        await recordSoftDeleteBatch(
+          ccRepo.manager,
+          'criminal_case',
+          chunkCases.map((c) => ({ id: c.id, summary: c.case_number })),
+        );
       }
     });
 
@@ -1354,7 +1372,7 @@ export class CriminalCasesService {
     const CHUNK = 1000;
     for (let i = 0; i < targetIds.length; i += CHUNK) {
       const chunk = targetIds.slice(i, i + CHUNK);
-      await this.criminalCaseRepo
+      const update = this.criminalCaseRepo
         .createQueryBuilder()
         .update(CriminalCase)
         .set({
@@ -1366,8 +1384,10 @@ export class CriminalCasesService {
               : `CASE WHEN procedural_stage IN ('SENT_TO_COURT', 'TERMINATED', 'WANTED') THEN 'IN_INVESTIGATION' ELSE procedural_stage END`,
           updated_by_id: actor?.id || null,
         })
-        .where('id IN (:...chunk)', { chunk })
-        .execute();
+        .where('id IN (:...chunk)', { chunk });
+      await captureDirectWrite(this.criminalCaseRepo.manager, CriminalCase, { id: In(chunk) }, () =>
+        update.execute(),
+      );
     }
 
     return { success: true, affected: targetIds.length };
