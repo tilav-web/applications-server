@@ -142,6 +142,52 @@ describe('ImportJobsService', () => {
     expect(notificationsService.notifyUser).toHaveBeenCalledTimes(1);
   });
 
+  it('marks a job interrupted by a server restart as FAILED once, leaving finished jobs alone', async () => {
+    const store = new Map<string, string>();
+    const put = (jobId: string, status: string) =>
+      store.set(
+        `uvd:import_job:${jobId}`,
+        JSON.stringify({ jobId, status, percent: 3, entityType: 'CRIMINAL_CASES', userId: 'u-1' }),
+      );
+    put('stuck', 'PARSING');
+    put('done', 'COMPLETED');
+    const notifyUser = jest.fn(() => Promise.resolve({}));
+    const service = new ImportJobsService(
+      { get: jest.fn(() => '') } as never,
+      {
+        get: jest.fn((k: string) => Promise.resolve(store.get(k) ?? null)),
+        set: jest.fn((k: string, v: string) => {
+          store.set(k, v);
+          return Promise.resolve();
+        }),
+      } as never,
+      { notifyUser } as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      { findOne: jest.fn(() => Promise.resolve({ id: 'u-1' })) } as never,
+    );
+    const internals = service as unknown as {
+      queue: unknown;
+      reconcileInterruptedJobs(): Promise<void>;
+    };
+    internals.queue = {
+      getFailed: jest.fn(() =>
+        Promise.resolve([{ data: { jobId: 'stuck' } }, { data: { jobId: 'done' } }]),
+      ),
+    };
+
+    await internals.reconcileInterruptedJobs();
+    await internals.reconcileInterruptedJobs();
+
+    const read = (id: string) =>
+      JSON.parse(store.get(`uvd:import_job:${id}`) as string) as Record<string, unknown>;
+    expect(read('stuck').status).toBe('FAILED');
+    expect(read('stuck').errorMessage).toContain('qayta yuklang');
+    expect(read('done').status).toBe('COMPLETED');
+    expect(notifyUser).toHaveBeenCalledTimes(1);
+  });
+
   it('blocks read-only BOSS role and invalid entityType on enqueueImport', async () => {
     const service = new ImportJobsService(
       { get: jest.fn(() => '') } as never,
@@ -453,7 +499,7 @@ describe('ImportJobsService', () => {
       entityType: 'CRIMINAL_CASES',
       buffer: Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x00]),
       fileName: 'x.xlsx',
-      currentUser: { sub: 'auth-1', username: 'ali', role: Role.ADMIN } as never,
+      currentUser: { sub: 'auth-1', username: 'ali', role: Role.ADMIN },
     });
     await notified;
     await (service as unknown as { fallbackChain: Promise<void> }).fallbackChain;

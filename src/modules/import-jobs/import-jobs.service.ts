@@ -22,10 +22,10 @@ import { Repository } from 'typeorm';
 import { Role } from '../../common/enums/role.enum';
 import type { JwtAccessPayload } from '../../common/types/jwt-payload.interface';
 import { ApplicationsImportService } from '../applications/import/applications-import.service';
+import { AuditService } from '../audit/audit.service';
+import { runAsJob } from '../audit/audit-context';
 import { CriminalCasesImportService } from '../criminal-cases/criminal-cases-import.service';
 import { DetectedCrimesImportService } from '../detected-crimes/detected-crimes-import.service';
-import { runAsJob } from '../audit/audit-context';
-import { AuditService } from '../audit/audit.service';
 import { MinioService } from '../minio/minio.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { ServerErrorAlertService } from '../notifications/server-error-alert.service';
@@ -212,12 +212,19 @@ export class ImportJobsService implements OnModuleInit, OnModuleDestroy {
           connection: this.workerConnection,
           concurrency: 1,
           lockDuration: 600_000, // 10 daqiqa (katta fayllar uchun)
+          // Import vaqtida server yiqilgan bo'lsa, ish avtomatik qayta boshlanmaydi: og'ir fayl
+          // serverni takror yiqitmasligi uchun hodim faylni o'zi qayta yuklaydi.
+          maxStalledCount: 0,
         },
       );
 
       this.worker.on('error', (err) => {
         this.logger.error(`Excel Import Worker xatosi: ${err.message}`);
       });
+      this.worker.on('failed', (job) => {
+        if (job) void this.markInterruptedJobFailed(job.data);
+      });
+      await this.reconcileInterruptedJobs();
 
       this.logger.log(`BullMQ Excel Import navbati ishga tushdi (${host}:${port})`);
     } catch (err) {
@@ -225,6 +232,48 @@ export class ImportJobsService implements OnModuleInit, OnModuleDestroy {
         `BullMQ Excel Import navbatini ulashda ogohlantirish (lokal FIFO navbat ishlaydi): ${
           err instanceof Error ? err.message : String(err)
         }`,
+      );
+    }
+  }
+
+  /** Server o'chiq paytda FAILED bo'lgan ishlar holati «3%» da qotib qolmasligi uchun */
+  private async reconcileInterruptedJobs(): Promise<void> {
+    try {
+      const failed = (await this.queue?.getFailed(0, 99)) ?? [];
+      for (const job of failed) {
+        if (job) await this.markInterruptedJobFailed(job.data);
+      }
+    } catch (err) {
+      this.logger.warn(
+        `Uzilgan importlarni tekshirib bo'lmadi: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+
+  /**
+   * `processImportJob` o'z xatolarini o'zi FAILED qiladi. Bu yerga faqat jarayon uzilib (server
+   * qayta ishga tushib) BullMQ to'xtatgan ishlar yakunlanmagan holatda yetib keladi.
+   */
+  private async markInterruptedJobFailed(payload: ExcelImportQueuePayload): Promise<void> {
+    try {
+      const state = await this.loadState(payload.jobId);
+      if (!state || state.status === 'COMPLETED' || state.status === 'FAILED') return;
+
+      state.status = 'FAILED';
+      state.phaseLabel = 'Import uzilib qoldi';
+      state.errorMessage =
+        'Import paytida server qayta ishga tushdi. Faylni qayta yuklang — yozilgan qatorlar takrorlanmaydi.';
+      state.finishedAt = new Date().toISOString();
+      state.estimatedRemainingSec = null;
+
+      // Uzilishgacha yozilgan qatorlar bo'lishi mumkin
+      await this.invalidateStatsSafely(state.entityType);
+      await this.saveState(state, true);
+      await this.logJobAudit(state, payload);
+      await this.sendCompletionNotification(state);
+    } catch (err) {
+      this.logger.warn(
+        `Uzilgan import holatini yangilab bo'lmadi (${payload.jobId}): ${err instanceof Error ? err.message : String(err)}`,
       );
     }
   }
@@ -411,7 +460,10 @@ export class ImportJobsService implements OnModuleInit, OnModuleDestroy {
     );
   }
 
-  private async logJobAudit(state: ImportJobState, payload: ExcelImportQueuePayload): Promise<void> {
+  private async logJobAudit(
+    state: ImportJobState,
+    payload: ExcelImportQueuePayload,
+  ): Promise<void> {
     if (!this.auditService) return;
     try {
       await this.auditService.logJobSummary({
@@ -432,7 +484,9 @@ export class ImportJobsService implements OnModuleInit, OnModuleDestroy {
         },
       });
     } catch (err) {
-      this.logger.warn(`Import audit yozuvi xatosi: ${err instanceof Error ? err.message : String(err)}`);
+      this.logger.warn(
+        `Import audit yozuvi xatosi: ${err instanceof Error ? err.message : String(err)}`,
+      );
     }
   }
 

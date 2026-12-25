@@ -1,10 +1,10 @@
 import { BadRequestException, Injectable, Logger, Optional } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import * as ExcelJS from 'exceljs';
 import { ILike, IsNull, Not, Repository } from 'typeorm';
 
 import type { JwtAccessPayload } from '../../common/types/jwt-payload.interface';
 import { getAllowedDistrictIds } from '../../common/utils/district-scope.util';
+import { type LightSheet, readFirstSheetLight } from '../../common/utils/excel-row-reader.util';
 import {
   escapeLikePattern,
   getApostropheVariants,
@@ -236,16 +236,15 @@ export class CriminalCasesImportService {
   ) {}
 
   async previewArticles(buffer: Buffer): Promise<CriminalCaseImportPreviewResult> {
-    const workbook = new ExcelJS.Workbook();
+    let sheet: LightSheet | null;
     try {
-      await workbook.xlsx.load(buffer as unknown as ArrayBuffer);
+      sheet = await readFirstSheetLight(buffer);
     } catch {
       throw new BadRequestException(
         'Excel faylini o‘qib bo‘lmadi. Iltimos, haqiqiy .xlsx fayl yuklang.',
       );
     }
 
-    const sheet = workbook.worksheets[0];
     if (!sheet || sheet.rowCount < 2) {
       throw new BadRequestException('Excel fayli bo‘sh yoki ma’lumot qatorlari mavjud emas');
     }
@@ -323,16 +322,15 @@ export class CriminalCasesImportService {
       caseNumberChangedCount: 0,
     });
 
-    const workbook = new ExcelJS.Workbook();
+    let sheet: LightSheet | null;
     try {
-      await workbook.xlsx.load(buffer as unknown as ArrayBuffer);
+      sheet = await readFirstSheetLight(buffer);
     } catch {
       throw new BadRequestException(
         'Excel faylini o‘qib bo‘lmadi. Iltimos, haqiqiy .xlsx fayl yuklang.',
       );
     }
 
-    const sheet = workbook.worksheets[0];
     if (!sheet || sheet.rowCount < 2) {
       throw new BadRequestException('Excel fayli bo‘sh yoki ma’lumot qatorlari mavjud emas');
     }
@@ -1090,7 +1088,7 @@ export class CriminalCasesImportService {
     }
   }
 
-  private detectHeaderRow(sheet: ExcelJS.Worksheet): {
+  private detectHeaderRow(sheet: LightSheet): {
     headerRowNumber: number | null;
     colMap: Partial<Record<ColumnKey, number>>;
   } {
