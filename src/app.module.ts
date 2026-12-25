@@ -28,6 +28,7 @@ import { NotificationsModule } from './modules/notifications/notifications.modul
 import { RedisModule } from './modules/redis/redis.module';
 import { StatisticsInvalidationInterceptor } from './modules/redis/statistics-invalidation.interceptor';
 import { RegionalSummariesModule } from './modules/regional-summaries/regional-summaries.module';
+import { ResponsibilitiesModule } from './modules/responsibilities/responsibilities.module';
 import { UsersModule } from './modules/users/users.module';
 
 @Module({
@@ -88,6 +89,7 @@ import { UsersModule } from './modules/users/users.module';
     AuditModule,
     AgentModule,
     NotificationsModule,
+    ResponsibilitiesModule,
     UsersModule,
     ApplicationsModule,
     AnalyticalReportModule,

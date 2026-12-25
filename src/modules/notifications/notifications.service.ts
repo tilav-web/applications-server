@@ -3,7 +3,6 @@ import { InjectRepository } from '@nestjs/typeorm';
 import * as crypto from 'crypto';
 import { In, Repository } from 'typeorm';
 
-import { ApplicationStatus } from '../../common/enums/application-status.enum';
 import { Role } from '../../common/enums/role.enum';
 import {
   isDistrictScopedRole,
@@ -11,19 +10,20 @@ import {
 } from '../../common/utils/district-scope.util';
 import { normalizePagination } from '../../common/utils/pagination.util';
 import { Application } from '../applications/application.entity';
-import { CrimeMethod } from '../applications/crimes/methods/crime-method.entity';
 import { runAsSystem } from '../audit/audit-context';
 import { SystemSetting } from '../audit/system-setting.entity';
+import { CriminalCase } from '../criminal-cases/entities/criminal-case.entity';
 import { DetectedCrime } from '../detected-crimes/entities/detected-crime.entity';
 import { RedisService } from '../redis/redis.service';
+import { formatSum, type ResponsibilityEntityType } from '../responsibilities/responsibility.types';
+import { ResponsibilityMatchService } from '../responsibilities/responsibility-match.service';
+import { UserResponsibility } from '../responsibilities/user-responsibility.entity';
 import { User } from '../users/user.entity';
 import {
-  type AppFeedField,
   type AppFeedPrefs,
   type AppSnapshot,
   DEFAULT_APP_FEED,
   FABULA_MAX,
-  matchesAppFeed,
   normalizeAppFeed,
   renderAppHtml,
   renderAppText,
@@ -41,11 +41,12 @@ export interface NotificationPrefs {
   cross_case: boolean;
   sla: boolean;
   new_application: boolean;
-  crime_method_assigned: boolean;
+  new_criminal_case: boolean;
+  new_detected_crime: boolean;
   status_changed: boolean;
   daily_digest: boolean;
   security: boolean;
-  /** Qaysi yangi arizalar haqida va qaysi ma'lumotlar bilan xabar kelishi */
+  /** Yangi murojaat xabarida qaysi ma'lumotlar bo'lishi */
   app_feed: AppFeedPrefs;
 }
 
@@ -57,7 +58,8 @@ const DEFAULT_PREFS: NotificationPrefs = {
   cross_case: true,
   sla: true,
   new_application: true,
-  crime_method_assigned: true,
+  new_criminal_case: true,
+  new_detected_crime: true,
   status_changed: true,
   daily_digest: true,
   security: true,
@@ -73,12 +75,29 @@ const PREF_TYPES = {
   high_value: ['HIGH_VALUE_ALERT'],
   cross_case: ['CROSS_CASE_MATCH'],
   sla: ['SLA_WARNING', 'SLA_OVERDUE'],
-  new_application: ['NEW_APPLICATION'],
-  crime_method_assigned: ['CRIME_METHOD_ASSIGNED'],
+  // CRIME_METHOD_ASSIGNED — eski xabarlar turi (endi yuborilmaydi)
+  new_application: ['NEW_APPLICATION', 'CRIME_METHOD_ASSIGNED'],
+  new_criminal_case: ['NEW_CRIMINAL_CASE'],
+  new_detected_crime: ['NEW_DETECTED_CRIME'],
   status_changed: ['STATUS_CHANGED'],
   daily_digest: ['DAILY_DIGEST'],
   security: ['SECURITY_ALERT'],
 } satisfies Partial<Record<BoolPrefKey, NotificationType[]>>;
+
+interface DigestStats {
+  total: number;
+  resolved: number;
+  loss: string | null;
+  cases: number;
+  detected: number;
+  overdue: number;
+  top_districts: string | null;
+}
+
+/** Muddati o'tgan, hali yopilmagan murojaat (a — applications, s — application_statuses) */
+const OVERDUE_APP_SQL = `a.is_deleted = false AND a.deadline_at IS NOT NULL AND a.deadline_at < NOW()
+  AND a.closed_at IS NULL AND COALESCE(s.category::text, '') <> 'CLOSED'
+  AND a.status::text NOT IN ('HAL_QILINDI', 'RAD_ETILDI')`;
 
 @Injectable()
 export class NotificationsService implements OnModuleInit, OnModuleDestroy {
@@ -97,6 +116,7 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
     private readonly applicationRepo: Repository<Application>,
     private readonly telegramBot: TelegramBotService,
     private readonly redisService: RedisService,
+    private readonly responsibilityMatch: ResponsibilityMatchService,
   ) {}
 
   onModuleInit(): void {
@@ -165,8 +185,10 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
         return prefs.sla;
       case 'NEW_APPLICATION':
         return prefs.new_application;
-      case 'CRIME_METHOD_ASSIGNED':
-        return prefs.crime_method_assigned;
+      case 'NEW_CRIMINAL_CASE':
+        return prefs.new_criminal_case;
+      case 'NEW_DETECTED_CRIME':
+        return prefs.new_detected_crime;
       case 'STATUS_CHANGED':
         return prefs.status_changed;
       case 'DAILY_DIGEST':
@@ -182,36 +204,7 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
     priority: NotificationPriority,
     title: string,
     message: string,
-    type?: NotificationType,
-    metadata?: Record<string, unknown> | null,
   ): string {
-    if (type === 'CRIME_METHOD_ASSIGNED' && metadata) {
-      const asStr = (v: unknown): string =>
-        typeof v === 'string' || typeof v === 'number' ? String(v).trim() : '';
-      const esc = (v: unknown) => this.telegramBot.escapeHtml(asStr(v));
-      const lines: string[] = [`🎯 <b>${esc(title)}</b>`, ''];
-      const appNo = asStr(metadata.application_number);
-      if (appNo) {
-        lines.push(`📄 <b>Ariza №:</b> <code>${esc(appNo)}</code>`);
-      }
-      const directionParts = [
-        asStr(metadata.crime_article),
-        asStr(metadata.crime_method_name),
-      ].filter(Boolean);
-      if (directionParts.length > 0) {
-        lines.push(`🏷 <b>Yo‘nalish:</b> ${esc(directionParts.join(' — '))}`);
-      }
-      const distName = asStr(metadata.district_name);
-      if (distName) {
-        lines.push(`📍 <b>Hudud:</b> ${esc(distName)}`);
-      }
-      const amt = asStr(metadata.formatted_amount);
-      if (amt) {
-        lines.push(`💰 <b>Zarar:</b> ${esc(amt)}`);
-      }
-      return lines.join('\n');
-    }
-
     const icon = priority === 'CRITICAL' ? '🚨' : priority === 'WARNING' ? '⚠️' : 'ℹ️';
     return `${icon} <b>${this.telegramBot.escapeHtml(title)}</b>\n\n${this.telegramBot.escapeHtml(message)}`;
   }
@@ -243,13 +236,7 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
     ) {
       const html =
         payload.telegramHtml ??
-        this.formatTelegramHtml(
-          payload.priority,
-          payload.title,
-          payload.message,
-          payload.type,
-          payload.metadata,
-        );
+        this.formatTelegramHtml(payload.priority, payload.title, payload.message);
       sentToTelegram = await this.telegramBot.sendMessage(
         user.telegram_chat_id,
         html,
@@ -277,7 +264,6 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
       .createQueryBuilder('user')
       .innerJoinAndSelect('user.auth', 'auth')
       .leftJoinAndSelect('user.assigned_districts', 'districts')
-      .leftJoinAndSelect('user.assigned_crime_methods', 'crimeMethods')
       .where('auth.role IN (:...roles)', { roles });
 
     if (Array.isArray(districtId)) {
@@ -290,15 +276,23 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
     return qb.getMany();
   }
 
-  async findUsersByCrimeMethod(crimeMethodId: string): Promise<User[]> {
-    if (!crimeMethodId) return [];
-    return this.userRepo
-      .createQueryBuilder('user')
-      .innerJoinAndSelect('user.auth', 'auth')
-      .innerJoin('user.assigned_crime_methods', 'crimeMethod', 'crimeMethod.id = :crimeMethodId', {
-        crimeMethodId,
-      })
-      .getMany();
+  /** Yozuv tegishli bo'lgan hodimlar (mas'uliyat bo'yicha) va sabablari; amalni bajargan hodim chiqariladi */
+  private async findResponsible(
+    kind: ResponsibilityEntityType,
+    recordId: string,
+    actorAuthId?: string,
+  ): Promise<Array<{ user: User; reasons: string[] }>> {
+    const matches = await this.responsibilityMatch.findMatches(kind, [recordId]);
+    if (matches.length === 0) return [];
+    const users = await this.userRepo.find({
+      where: { id: In(matches.map((m) => m.user_id)) },
+      relations: { auth: true },
+    });
+    const byId = new Map(users.map((u) => [u.id, u]));
+    return matches.flatMap(({ user_id, reasons }) => {
+      const user = byId.get(user_id);
+      return user && (!actorAuthId || user.auth_id !== actorAuthId) ? [{ user, reasons }] : [];
+    });
   }
 
   private computeApplicationLossAmount(app: Application): number {
@@ -314,23 +308,6 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
       }
     }
     return total;
-  }
-
-  /** Hodim huquqi bo'yicha ruxsat etilgan tumanlar (null — cheklovsiz) */
-  private allowedDistrictsOf(user: User): string[] | null {
-    return isDistrictScopedRole(user.auth?.role)
-      ? (user.assigned_districts ?? []).map((d) => d.id)
-      : null;
-  }
-
-  /** "Ariza xabarlari" qoidasini o'zi sozlagan hodimlar (barchasi / tanlanganlar) */
-  async findAppFeedUsers(): Promise<User[]> {
-    return this.userRepo
-      .createQueryBuilder('user')
-      .innerJoinAndSelect('user.auth', 'auth')
-      .leftJoinAndSelect('user.assigned_districts', 'districts')
-      .where(`user.notification_prefs -> 'app_feed' ->> 'scope' IN ('all', 'selected')`)
-      .getMany();
   }
 
   /** Xabar uchun arizaning barcha mumkin bo'lgan qiymatlari (hodim qaysilarini ko'rishini tanlaydi) */
@@ -371,118 +348,192 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
     };
   }
 
-  private buildApplicationPayload(
+  /** Yangi (yoki endi tegishli bo'lgan) murojaat: har bir mas'ul hodimga bitta xabar, sababi bilan */
+  private async notifyResponsibleOfApplication(
     app: Application,
-    snap: AppSnapshot,
-    fields: readonly AppFeedField[],
-    type: 'CRIME_METHOD_ASSIGNED' | 'NEW_APPLICATION',
-    reassigned: boolean,
-  ) {
-    const method = snap.method || 'Biriktirilgan yo‘nalish';
-    const title =
-      type === 'CRIME_METHOD_ASSIGNED'
-        ? reassigned
-          ? `Yo‘nalishingizga o‘tkazildi — ${method}`
-          : `Yangi ariza — ${method}`
-        : `Yangi ariza: № ${snap.number}${snap.district ? ` (${snap.district})` : ''}`;
-    return {
-      type,
-      priority: (type === 'CRIME_METHOD_ASSIGNED' ? 'WARNING' : 'INFO') as NotificationPriority,
-      title,
-      message: renderAppText(snap, fields),
-      telegramHtml: renderAppHtml(
-        type === 'CRIME_METHOD_ASSIGNED' ? '🎯' : '🆕',
+    recipients: Array<{ user: User; reasons: string[] }>,
+    updated: boolean,
+  ): Promise<void> {
+    const snap = this.buildAppSnapshot(app);
+    const title = `${updated ? 'Sizga tegishli bo‘ldi: murojaat' : 'Yangi murojaat:'} № ${snap.number}${snap.district ? ` (${snap.district})` : ''}`;
+    for (const { user, reasons } of recipients) {
+      const { fields } = this.mergePrefs(user.notification_prefs).app_feed;
+      const why = reasons.join('; ');
+      await this.notifyUser(user, {
+        type: 'NEW_APPLICATION',
+        priority: 'WARNING',
         title,
-        snap,
-        fields,
-        (v) => this.telegramBot.escapeHtml(v),
-      ),
-      link_url: `/applications/${app.id}`,
-      metadata: {
-        application_id: app.id,
-        application_number: snap.number,
-        crime_method_id: app.crime_method_id ?? null,
-        crime_method_name: snap.method || null,
-        crime_article: app.crime?.article?.trim() || null,
-        district_id: app.district_id || null,
-        district_name: snap.district || null,
-        amount: this.computeApplicationLossAmount(app),
-        formatted_amount: snap.amount || null,
+        message: `${renderAppText(snap, fields)}\nSababi: ${why}`,
+        telegramHtml: `${renderAppHtml('🆕', title, snap, fields, (v) => this.telegramBot.escapeHtml(v))}\n\n🎯 <b>Sababi:</b> ${this.telegramBot.escapeHtml(why)}`,
+        link_url: `/applications/${app.id}`,
+        metadata: { application_id: app.id, application_number: snap.number, reasons },
+      });
+    }
+  }
+
+  private loadApplicationForNotice(id: string): Promise<Application | null> {
+    return this.applicationRepo.findOne({
+      where: { id, is_deleted: false },
+      relations: {
+        district: true,
+        citizen: { neighborhood: true },
+        crime: true,
+        crime_method: true,
+        damages: true,
+        application_status: true,
+        transfer: { receiver_card: true },
       },
+    });
+  }
+
+  /** Jinoyat ishi / aniqlangan jinoyat haqida xabar matni */
+  private async loadCrimeRecordNotice(
+    kind: 'CRIMINAL_CASE' | 'DETECTED_CRIME',
+    id: string,
+  ): Promise<{ number: string; message: string; link: string } | null> {
+    const manager = this.applicationRepo.manager;
+    const relations = { crime: true, crime_method: true, district: true } as const;
+    const record =
+      kind === 'CRIMINAL_CASE'
+        ? await manager
+            .getRepository(CriminalCase)
+            .findOne({ where: { id, is_deleted: false }, relations })
+        : await manager
+            .getRepository(DetectedCrime)
+            .findOne({ where: { id, is_deleted: false }, relations });
+    if (!record) return null;
+    const amount = Number(
+      ('damage_amount' in record ? record.damage_amount : record.estimated_damage) || 0,
+    );
+    const lines = [
+      'title' in record && record.title ? `Sarlavha: ${record.title}` : '',
+      record.crime?.article ? `Modda: ${record.crime.article}` : '',
+      record.crime_method?.name ? `Usul: ${record.crime_method.name}` : '',
+      record.district?.name ? `Hudud: ${record.district.name}` : '',
+      amount > 0 ? `Zarar: ${formatSum(amount)}` : '',
+    ];
+    return {
+      number: record.case_number || 'Raqamsiz',
+      message: lines.filter(Boolean).join('\n'),
+      link: `/${kind === 'CRIMINAL_CASE' ? 'criminal-cases' : 'detected-crimes'}/${id}`,
     };
   }
 
-  /**
-   * Ariza haqida xabar: har bir hodimga bitta ariza uchun FAQAT BITTA xabar.
-   * - biriktirilgan jinoyat usuli bo'yicha → CRIME_METHOD_ASSIGNED ("Biriktirilgan jinoyat usullari");
-   * - o'z qoidasi (barchasi / tanlangan turlar) yoki avtomatik tuman qoidasi → NEW_APPLICATION ("Yangi arizalar").
-   * Hududiy cheklov saqlanadi; xabardagi maydonlar hodim tanlaganicha.
-   */
-  private async dispatchApplicationFeed(
-    app: Application,
-    actorAuthId?: string,
-    reassigned = false,
+  private async notifyResponsible(
+    kind: ResponsibilityEntityType,
+    id: string,
+    recipients: Array<{ user: User; reasons: string[] }>,
+    updated: boolean,
   ): Promise<void> {
-    const methodOfficers = app.crime_method_id
-      ? await this.findUsersByCrimeMethod(app.crime_method_id)
-      : [];
-    const districtOfficers =
-      !reassigned && app.district_id
-        ? await this.findUsersByRoles([Role.DISTRICT_OFFICER], app.district_id)
-        : [];
-    const feedUsers = await this.findAppFeedUsers();
+    if (recipients.length === 0) return;
+    if (kind === 'APPLICATION') {
+      const app = await this.loadApplicationForNotice(id);
+      if (app) await this.notifyResponsibleOfApplication(app, recipients, updated);
+      return;
+    }
+    const notice = await this.loadCrimeRecordNotice(kind, id);
+    if (!notice) return;
+    const label = kind === 'CRIMINAL_CASE' ? 'jinoyat ishi' : 'aniqlangan jinoyat';
+    for (const { user, reasons } of recipients) {
+      await this.notifyUser(user, {
+        type: kind === 'CRIMINAL_CASE' ? 'NEW_CRIMINAL_CASE' : 'NEW_DETECTED_CRIME',
+        priority: 'WARNING',
+        title: `${updated ? 'Sizga tegishli bo‘ldi:' : 'Yangi'} ${label} № ${notice.number}`,
+        message: [notice.message, `Sababi: ${reasons.join('; ')}`].filter(Boolean).join('\n'),
+        link_url: notice.link,
+        metadata: { record_id: id, entity_type: kind, reasons },
+      });
+    }
+  }
 
-    const methodIds = new Set(methodOfficers.map((u) => u.id));
-    // Avtomatik tuman qoidasi: jinoyat usuli biriktirilmagan tuman mas'uli
-    const districtAuto = new Set(
-      districtOfficers.filter((o) => !o.assigned_crime_methods?.length).map((o) => o.id),
-    );
-    const feedById = new Map(feedUsers.map((u) => [u.id, u]));
-    const users = new Map<string, User>();
-    for (const u of [...methodOfficers, ...districtOfficers, ...feedUsers])
-      if (!users.has(u.id)) users.set(u.id, u);
-
-    const snap = this.buildAppSnapshot(app);
-    for (const user of users.values()) {
-      if (actorAuthId && user.auth_id === actorAuthId) continue;
-      const prefs = this.mergePrefs(user.notification_prefs);
-      const feedUser = feedById.get(user.id);
-      const byFeed = feedUser
-        ? matchesAppFeed(prefs.app_feed, app, this.allowedDistrictsOf(feedUser), { reassigned })
-        : false;
-      const byDistrict = districtAuto.has(user.id) && prefs.app_feed.scope === 'auto';
-      let type: 'CRIME_METHOD_ASSIGNED' | 'NEW_APPLICATION' | null = null;
-      if (methodIds.has(user.id) && prefs.crime_method_assigned) type = 'CRIME_METHOD_ASSIGNED';
-      else if ((byFeed || byDistrict) && prefs.new_application) type = 'NEW_APPLICATION';
-      if (!type) continue;
-      await this.notifyUser(
-        user,
-        this.buildApplicationPayload(app, snap, prefs.app_feed.fields, type, reassigned),
+  /** Yangi jinoyat ishi yoki aniqlangan jinoyat qo'lda kiritilganda */
+  async onRecordCreated(
+    kind: 'CRIMINAL_CASE' | 'DETECTED_CRIME',
+    id: string,
+    actorAuthId?: string,
+  ): Promise<void> {
+    try {
+      await this.notifyResponsible(
+        kind,
+        id,
+        await this.findResponsible(kind, id, actorAuthId),
+        false,
       );
+    } catch (err) {
+      this.logger.warn(`onRecordCreated (${kind}) xatosi: ${(err as Error).message}`);
+    }
+  }
+
+  /** Tahrirdan oldin: yozuv hozir kimlarga tegishli (`onRecordUpdated` ga beriladi) */
+  async responsibleBefore(kind: ResponsibilityEntityType, id: string): Promise<string[] | null> {
+    try {
+      return await this.responsibilityMatch.findUserIds(kind, id);
+    } catch (err) {
+      this.logger.warn(`responsibleBefore (${kind}) xatosi: ${(err as Error).message}`);
+      return null;
+    }
+  }
+
+  /** Tahrirdan keyin: faqat yozuv ENDI tegishli bo'lib qolgan hodimlarga xabar */
+  async onRecordUpdated(
+    kind: ResponsibilityEntityType,
+    id: string,
+    before: string[] | null,
+    actorAuthId?: string,
+  ): Promise<void> {
+    if (!before) return;
+    try {
+      const known = new Set(before);
+      const recipients = (await this.findResponsible(kind, id, actorAuthId)).filter(
+        ({ user }) => !known.has(user.id),
+      );
+      await this.notifyResponsible(kind, id, recipients, true);
+    } catch (err) {
+      this.logger.warn(`onRecordUpdated (${kind}) xatosi: ${(err as Error).message}`);
+    }
+  }
+
+  /** Excel import: har hodimga o'ziga tegishli yangi yozuvlar soni bilan BITTA xabar */
+  async onRecordsImported(kind: ResponsibilityEntityType, ids: readonly string[]): Promise<void> {
+    if (ids.length === 0) return;
+    try {
+      const counts = new Map<string, number>();
+      for (const m of await this.responsibilityMatch.findMatches(kind, ids)) {
+        counts.set(m.user_id, (counts.get(m.user_id) ?? 0) + 1);
+      }
+      if (counts.size === 0) return;
+      const meta = {
+        APPLICATION: ['NEW_APPLICATION', 'murojaat', '/applications'],
+        CRIMINAL_CASE: ['NEW_CRIMINAL_CASE', 'jinoyat ishi', '/criminal-cases'],
+        DETECTED_CRIME: ['NEW_DETECTED_CRIME', 'aniqlangan jinoyat', '/detected-crimes'],
+      } as const;
+      const [type, label, path] = meta[kind];
+      const users = await this.userRepo.findBy({ id: In([...counts.keys()]) });
+      for (const user of users) {
+        const count = counts.get(user.id) ?? 0;
+        await this.notifyUser(user, {
+          type,
+          priority: 'WARNING',
+          title: `Importda sizga tegishli ${count} ta yangi ${label}`,
+          message: `Excel fayldan ${ids.length} ta yangi yozuv kiritildi, shundan ${count} tasi mas’uliyatingizga tegishli.`,
+          link_url: `${path}?mine=1`,
+          metadata: { entity_type: kind, imported: ids.length, count },
+        });
+      }
+    } catch (err) {
+      this.logger.warn(`onRecordsImported (${kind}) xatosi: ${(err as Error).message}`);
     }
   }
 
   /**
    * 1. Yangi ariza yaratilganda:
    * - Yirik zarar (High-Value) -> BOSS + SUPER_ADMIN
-   * - Jinoyat usuliga biriktirilgan mas'ul hodimlar -> CRIME_METHOD_ASSIGNED (tizim + Telegram)
-   * - Tuman mas'uli (faqat jinoyat usuli biriktirilmaganlar) -> o'z tumaniga yangi ariza
+   * - Murojaat mas'uliyatiga mos keladigan hodimlar -> NEW_APPLICATION
    * - Takroriy firibgar kartasi (Cross-Case Match) -> BOSS + tegishli mas'ullar
    */
   async onApplicationCreated(appId: string, actorAuthId?: string): Promise<void> {
     try {
-      const app = await this.applicationRepo.findOne({
-        where: { id: appId, is_deleted: false },
-        relations: {
-          district: true,
-          citizen: { neighborhood: true },
-          crime: true,
-          crime_method: true,
-          damages: true,
-          application_status: true,
-          transfer: { receiver_card: true },
-        },
-      });
+      const app = await this.loadApplicationForNotice(appId);
       if (!app) return;
 
       const appNum = app.application_number || 'Raqamsiz';
@@ -508,9 +559,13 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
         }
       }
 
-      // A2/B. Jinoyat usuli mas'ullari, tuman mas'ullari va o'z qoidasini sozlaganlar —
-      // har biriga bitta xabar (takrorlanmaydi), hodim tanlagan maydonlar bilan
-      await this.dispatchApplicationFeed(app, actorAuthId, false);
+      // B. Mas'ul hodimlar — har biriga bitta xabar, hodim tanlagan maydonlar bilan
+      const responsible = await this.findResponsible('APPLICATION', app.id);
+      await this.notifyResponsibleOfApplication(
+        app,
+        responsible.filter(({ user }) => !actorAuthId || user.auth_id !== actorAuthId),
+        false,
+      );
 
       // C. Takroriy firibgar kartasi (Cross-Case / Cross-District Match)
       const receiverCardId = app.transfer?.receiver_card_id;
@@ -530,29 +585,11 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
           const districts = Array.from(
             new Set(matchedApps.map((m) => m.district?.name).filter(Boolean)),
           );
-          const districtIds = Array.from(
-            new Set(
-              matchedApps.map((m) => m.district_id).filter((id): id is string => Boolean(id)),
-            ),
-          );
-
-          const [bossAndAdmins, officers] = await Promise.all([
-            this.findUsersByRoles([Role.BOSS, Role.SUPER_ADMIN]),
-            districtIds.length > 0
-              ? this.findUsersByRoles([Role.DISTRICT_OFFICER], districtIds)
-              : Promise.resolve([]),
-          ]);
-
-          const eligibleOfficers = officers.filter((o) => {
-            const assignedMethods = o.assigned_crime_methods || [];
-            if (assignedMethods.length === 0) return true;
-            return Boolean(
-              app.crime_method_id && assignedMethods.some((m) => m.id === app.crime_method_id),
-            );
-          });
-
+          const bossAndAdmins = await this.findUsersByRoles([Role.BOSS, Role.SUPER_ADMIN]);
           const uniqueUsers = new Map<string, User>();
-          [...bossAndAdmins, ...eligibleOfficers].forEach((u) => uniqueUsers.set(u.id, u));
+          [...bossAndAdmins, ...responsible.map((r) => r.user)].forEach((u) =>
+            uniqueUsers.set(u.id, u),
+          );
 
           for (const u of uniqueUsers.values()) {
             await this.notifyUser(u, {
@@ -576,30 +613,6 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
-   * 1b. Mavjud ariza tahrirlanib, uning jinoyat usuli yangi usulga o'zgartirilganda
-   */
-  async onApplicationCrimeMethodChanged(appId: string, actorAuthId?: string): Promise<void> {
-    try {
-      const app = await this.applicationRepo.findOne({
-        where: { id: appId, is_deleted: false },
-        relations: {
-          district: true,
-          citizen: { neighborhood: true },
-          crime: true,
-          crime_method: true,
-          damages: true,
-          application_status: true,
-          transfer: { receiver_card: true },
-        },
-      });
-      if (!app || !app.crime_method_id) return;
-      await this.dispatchApplicationFeed(app, actorAuthId, true);
-    } catch (err) {
-      this.logger.warn(`onApplicationCrimeMethodChanged xatosi: ${(err as Error).message}`);
-    }
-  }
-
-  /**
    * 2. Ariza holati o'zgartirilganda
    */
   async onApplicationStatusChanged(
@@ -614,24 +627,11 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
       });
       if (!app) return;
 
-      const uniqueOfficers = new Map<string, User>();
-      if (app.crime_method_id) {
-        const methodOfficers = await this.findUsersByCrimeMethod(app.crime_method_id);
-        methodOfficers.forEach((u) => uniqueOfficers.set(u.id, u));
-      }
-      if (app.district_id) {
-        const districtOfficers = await this.findUsersByRoles(
-          [Role.DISTRICT_OFFICER],
-          app.district_id,
-        );
-        for (const officer of districtOfficers) {
-          if ((officer.assigned_crime_methods?.length || 0) > 0) continue;
-          uniqueOfficers.set(officer.id, officer);
-        }
-      }
-
-      for (const officer of uniqueOfficers.values()) {
-        if (actorAuthId && officer.auth_id === actorAuthId) continue;
+      for (const { user: officer } of await this.findResponsible(
+        'APPLICATION',
+        app.id,
+        actorAuthId,
+      )) {
         await this.notifyUser(officer, {
           type: 'STATUS_CHANGED',
           priority: 'INFO',
@@ -686,134 +686,170 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
     return { dateStr: `${yyyy}-${mm}-${dd}`, hour, startOfDayUtc };
   }
 
+  /** Svodka raqamlari: `districtIds` null — butun tizim, aks holda faqat shu tumanlar */
+  private async computeDigestStats(
+    startOfDay: Date,
+    districtIds: string[] | null,
+  ): Promise<DigestStats> {
+    const rows: DigestStats[] = await this.applicationRepo.manager.query(
+      `WITH today AS (
+         SELECT a.id, a.transfer_id, a.district_id,
+                UPPER(COALESCE(a.repeat_type::text, 'PRIMARY')) = 'DUPLICATE' AS is_duplicate,
+                (a.status::text = 'HAL_QILINDI' OR COALESCE(s.category::text, '') = 'CLOSED') AS is_resolved
+         FROM applications a LEFT JOIN application_statuses s ON s.id = a.status_id
+         WHERE a.is_deleted = false AND a.created_at >= $1
+           AND ($2::uuid[] IS NULL OR a.district_id = ANY($2::uuid[]))
+       )
+       SELECT
+         (SELECT COUNT(*)::int FROM today) AS total,
+         (SELECT COUNT(*)::int FROM today WHERE is_resolved) AS resolved,
+         (SELECT COALESCE(SUM(t.amount), 0) FROM transfers t
+           WHERE (t.currency IS NULL OR UPPER(t.currency) = 'UZS') AND COALESCE(t.is_transit, false) = false
+             AND (t.application_id IN (SELECT id FROM today WHERE NOT is_duplicate)
+               OR t.id IN (SELECT transfer_id FROM today WHERE NOT is_duplicate AND transfer_id IS NOT NULL)))
+         + (SELECT COALESCE(SUM(d.amount), 0) FROM application_damages d
+           WHERE d.application_id IN (SELECT id FROM today WHERE NOT is_duplicate)
+             AND (d.currency IS NULL OR UPPER(d.currency) = 'UZS')) AS loss,
+         (SELECT COUNT(*)::int FROM criminal_cases c WHERE c.is_deleted = false AND c.created_at >= $1
+           AND ($2::uuid[] IS NULL OR c.district_id = ANY($2::uuid[]) OR c.cyber_district_id = ANY($2::uuid[]))) AS cases,
+         (SELECT COUNT(*)::int FROM detected_crimes d WHERE d.is_deleted = false AND d.created_at >= $1
+           AND ($2::uuid[] IS NULL OR d.district_id = ANY($2::uuid[]))) AS detected,
+         (SELECT COUNT(*)::int FROM applications a LEFT JOIN application_statuses s ON s.id = a.status_id
+           WHERE ${OVERDUE_APP_SQL}
+             AND ($2::uuid[] IS NULL OR a.district_id = ANY($2::uuid[]))) AS overdue,
+         (SELECT string_agg(name || ' (' || cnt || ')', ', ' ORDER BY cnt DESC, name) FROM (
+           SELECT COALESCE(di.name, 'Noma''lum') AS name, COUNT(*) AS cnt
+           FROM today LEFT JOIN districts di ON di.id = today.district_id
+           GROUP BY 1 ORDER BY cnt DESC, name LIMIT 3) top) AS top_districts`,
+      [startOfDay, districtIds],
+    );
+    return rows[0];
+  }
+
+  /** Har hodim uchun: bugun qo'shilgan va muddati o'tgan O'ZIGA TEGISHLI yozuvlar soni */
+  private async computeMineCounts(
+    startOfDay: Date,
+  ): Promise<Map<string, { fresh: number; overdue: number }>> {
+    const manager = this.applicationRepo.manager;
+    const idsOf = async (sql: string, params: unknown[] = []): Promise<string[]> =>
+      (await manager.query<Array<{ id: string }>>(sql, params)).map((r) => r.id);
+    const todayIds = (table: string) =>
+      idsOf(`SELECT id FROM ${table} WHERE is_deleted = false AND created_at >= $1`, [startOfDay]);
+    const [apps, cases, detected, overdueApps, overdueDetected] = await Promise.all([
+      todayIds('applications'),
+      todayIds('criminal_cases'),
+      todayIds('detected_crimes'),
+      idsOf(
+        `SELECT a.id FROM applications a LEFT JOIN application_statuses s ON s.id = a.status_id WHERE ${OVERDUE_APP_SQL}`,
+      ),
+      idsOf(
+        `SELECT id FROM detected_crimes WHERE is_deleted = false AND closed_at IS NULL AND deadline_at < NOW()`,
+      ),
+    ]);
+    const out = new Map<string, { fresh: number; overdue: number }>();
+    const add = async (
+      kind: ResponsibilityEntityType,
+      ids: string[],
+      field: 'fresh' | 'overdue',
+    ) => {
+      for (const { user_id } of await this.responsibilityMatch.findMatches(kind, ids)) {
+        const row = out.get(user_id) ?? { fresh: 0, overdue: 0 };
+        row[field]++;
+        out.set(user_id, row);
+      }
+    };
+    await add('APPLICATION', apps, 'fresh');
+    await add('CRIMINAL_CASE', cases, 'fresh');
+    await add('DETECTED_CRIME', detected, 'fresh');
+    await add('APPLICATION', overdueApps, 'overdue');
+    await add('DETECTED_CRIME', overdueDetected, 'overdue');
+    return out;
+  }
+
   /**
-   * 4. Kunlik Telegram & In-App Svodka (BOSS + SUPER_ADMIN)
-   * Excel fayl oldindan saqlanmaydi — hodim/rahbar tugmani bosganda on-demand generatsiya qilinadi.
+   * 4. Kunlik svodka — BARCHA hodimlarga, har kimga o'z roli doirasida: rahbariyat va viloyat rollari
+   * butun tizimni, tuman hodimlari biriktirilgan tumanlarini ko'radi. Bir xil doira bir marta hisoblanadi.
+   * Excel (butun viloyat) tugmasi faqat BOSS va SUPER_ADMIN da.
    */
   async sendDailyDigest(): Promise<{ sentCount: number }> {
     const { dateStr, startOfDayUtc } = this.getTashkentNowParts();
-
-    const todayApps = await this.applicationRepo
-      .createQueryBuilder('app')
-      .leftJoinAndSelect('app.transfer', 'transfer')
-      .leftJoinAndSelect('app.district', 'district')
-      .leftJoinAndSelect('app.application_status', 'application_status')
-      .where('app.is_deleted = false')
-      .andWhere('app.created_at >= :startOfDay', { startOfDay: startOfDayUtc })
-      .getMany();
-
-    const totalCount = todayApps.length;
-    let totalLoss = 0;
-
-    if (totalCount > 0) {
-      const nonDuplicateIds = todayApps
-        .filter((a) => String(a.repeat_type || 'PRIMARY').toUpperCase() !== 'DUPLICATE')
-        .map((a) => a.id);
-      if (nonDuplicateIds.length > 0) {
-        const lossRows: Array<{ total: string | number | null }> =
-          await this.applicationRepo.manager.query(
-            `SELECT (
-               COALESCE((
-                 SELECT SUM(t.amount)
-                 FROM transfers t
-                 WHERE (t.currency IS NULL OR UPPER(t.currency) = 'UZS')
-                   AND COALESCE(t.is_transit, false) = false
-                   AND (
-                     t.application_id = ANY($1::uuid[])
-                     OR t.id IN (SELECT transfer_id FROM applications WHERE id = ANY($1::uuid[]) AND transfer_id IS NOT NULL)
-                   )
-               ), 0)
-               +
-               COALESCE((
-                 SELECT SUM(d.amount)
-                 FROM application_damages d
-                 WHERE d.application_id = ANY($1::uuid[])
-                   AND (d.currency IS NULL OR UPPER(d.currency) = 'UZS')
-               ), 0)
-             ) AS total`,
-            [nonDuplicateIds],
-          );
-        totalLoss = Number(lossRows[0]?.total || 0);
-      }
-    }
-
-    const resolvedCount = todayApps.filter(
-      (a) =>
-        a.status === ApplicationStatus.HAL_QILINDI ||
-        String(a.application_status?.category || '') === 'CLOSED',
-    ).length;
-
-    const detectedRows: Array<{ cnt: number }> = await this.applicationRepo.manager.query(
-      `SELECT COUNT(*)::int AS cnt
-       FROM detected_crimes
-       WHERE is_deleted = false AND created_at >= $1`,
-      [startOfDayUtc],
-    );
-    const todayDetectedCount = detectedRows[0]?.cnt ?? 0;
-
-    const overdueSlaRows: Array<{ cnt: number }> = await this.applicationRepo.manager.query(
-      `SELECT COUNT(*)::int AS cnt
-       FROM applications a
-       LEFT JOIN application_statuses s ON s.id = a.status_id
-       WHERE a.is_deleted = false
-         AND a.deadline_at IS NOT NULL
-         AND a.deadline_at < NOW()
-         AND a.closed_at IS NULL
-         AND COALESCE(s.category, '') <> 'CLOSED'
-         AND a.status NOT IN ('HAL_QILINDI', 'RAD_ETILDI')`,
-    );
-    const overdueSlaCount = overdueSlaRows[0]?.cnt ?? 0;
-
-    const districtCounts = new Map<string, number>();
-    for (const a of todayApps) {
-      const dName = a.district?.name || "Noma'lum";
-      districtCounts.set(dName, (districtCounts.get(dName) || 0) + 1);
-    }
-    const topDistricts = Array.from(districtCounts.entries())
-      .sort((a, b) => b[1] - a[1])
-      .slice(0, 3)
-      .map(([name, cnt]) => `${name} (${cnt})`)
-      .join(', ');
-
-    const formattedLoss = `${new Intl.NumberFormat('uz-UZ').format(Math.round(totalLoss))} UZS`;
-    const message =
-      `Sana: ${dateStr}\n` +
-      `Bugungi arizalar: ${totalCount} ta (Yopilgan: ${resolvedCount} ta)\n` +
-      `Aniqlangan jinoyatlar: ${todayDetectedCount} ta\n` +
-      `Umumiy zarar: ${formattedLoss}` +
-      (overdueSlaCount > 0 ? `\nMuddati o'tgan (SLA): ${overdueSlaCount} ta` : '') +
-      (topDistricts ? `\nFaol hududlar: ${topDistricts}` : '');
-
-    const recipients = await this.findUsersByRoles([Role.BOSS, Role.SUPER_ADMIN]);
-    let sentCount = 0;
+    const [recipients, mine] = await Promise.all([
+      this.findUsersByRoles(Object.values(Role)),
+      this.computeMineCounts(startOfDayUtc),
+    ]);
+    // Avval hamma hisoblanadi, keyin yuboriladi: hisobdagi xato yarim yuborilgan svodka qoldirmaydi
+    const plan: Array<{ u: User; scopeKey: string }> = [];
+    const statsByScope = new Map<string, DigestStats>();
     for (const u of recipients) {
-      await this.notifyUser(u, {
-        type: 'DAILY_DIGEST',
-        priority: overdueSlaCount > 0 ? 'WARNING' : 'INFO',
-        title: `Kunlik Svodka (${dateStr})`,
-        message,
-        link_url: `/reports?tab=matrix&date=${dateStr}`,
-        metadata: {
-          date: dateStr,
-          totalCount,
-          resolvedCount,
-          todayDetectedCount,
-          overdueSlaCount,
-          totalLoss,
-          excelExportType: 'operational_matrix',
-        },
-        telegramReplyMarkup: {
-          inline_keyboard: [
-            [
-              {
-                text: `📊 Excel svodkani yuklab olish (${dateStr})`,
-                callback_data: `svodka_excel:${dateStr}`,
-              },
-            ],
-          ],
-        },
-      });
-      sentCount++;
+      const districtIds = isDistrictScopedRole(u.auth?.role)
+        ? (u.assigned_districts ?? []).map((d) => d.id).sort()
+        : null;
+      // Tuman biriktirilmagan tuman hodimi hech narsa ko'ra olmaydi — svodkasi ham yo'q
+      if (districtIds?.length === 0) continue;
+      const scopeKey = districtIds ? districtIds.join(',') : 'ALL';
+      if (!statsByScope.has(scopeKey)) {
+        statsByScope.set(scopeKey, await this.computeDigestStats(startOfDayUtc, districtIds));
+      }
+      plan.push({ u, scopeKey });
+    }
+
+    let sentCount = 0;
+    for (const { u, scopeKey } of plan) {
+      const stats = statsByScope.get(scopeKey)!;
+      const role = u.auth?.role;
+      const own = mine.get(u.id);
+      const loss = Number(stats.loss || 0);
+      const isLeader = role === Role.BOSS || role === Role.SUPER_ADMIN;
+      const message = [
+        `Sana: ${dateStr}`,
+        `Bugungi murojaatlar: ${stats.total} ta (Yopilgan: ${stats.resolved} ta)`,
+        `Qo‘zg‘atilgan jinoyatlar: ${stats.cases} ta`,
+        `Aniqlangan jinoyatlar: ${stats.detected} ta`,
+        `Umumiy zarar: ${formatSum(loss)}`,
+        stats.overdue > 0 ? `Muddati o‘tgan murojaatlar: ${stats.overdue} ta` : '',
+        stats.top_districts ? `Faol hududlar: ${stats.top_districts}` : '',
+        own
+          ? `Sizga tegishli: ${own.fresh} ta yangi${own.overdue > 0 ? `, ${own.overdue} tasining muddati o‘tgan` : ''}`
+          : '',
+      ]
+        .filter(Boolean)
+        .join('\n');
+
+      try {
+        const sent = await this.notifyUser(u, {
+          type: 'DAILY_DIGEST',
+          priority: stats.overdue > 0 ? 'WARNING' : 'INFO',
+          title: `Kunlik Svodka (${dateStr})`,
+          message,
+          link_url: isLeader ? `/reports?tab=matrix&date=${dateStr}` : '/applications',
+          metadata: {
+            date: dateStr,
+            totalCount: stats.total,
+            resolvedCount: stats.resolved,
+            todayCriminalCaseCount: stats.cases,
+            todayDetectedCount: stats.detected,
+            overdueSlaCount: stats.overdue,
+            totalLoss: loss,
+            ...(isLeader && { excelExportType: 'operational_matrix' }),
+          },
+          telegramReplyMarkup: isLeader
+            ? {
+                inline_keyboard: [
+                  [
+                    {
+                      text: `📊 Excel svodkani yuklab olish (${dateStr})`,
+                      callback_data: `svodka_excel:${dateStr}`,
+                    },
+                  ],
+                ],
+              }
+            : undefined,
+        });
+        if (sent) sentCount++;
+      } catch (err) {
+        // Bitta hodimdagi xato qolganlarning svodkasini to'xtatmaydi (va qayta yuborishga olib kelmaydi)
+        this.logger.warn(`Svodka yuborilmadi (${u.id}): ${(err as Error).message}`);
+      }
     }
     return { sentCount };
   }
@@ -844,12 +880,10 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
         for (const u of list) recipientMap.set(u.id, u);
       };
 
-      const districtOfficers = app.district_id
-        ? await this.findUsersByRoles([Role.DISTRICT_OFFICER], app.district_id)
-        : [];
-      const creatorUser = app.created_by_id
-        ? await this.userRepo.findOne({ where: { id: app.created_by_id } })
-        : null;
+      const responsible =
+        stage === 'ESCALATE_24H'
+          ? []
+          : (await this.findResponsible('APPLICATION', app.id)).map((r) => r.user);
 
       let type: NotificationType = 'SLA_WARNING';
       let priority: NotificationPriority = 'WARNING';
@@ -857,22 +891,19 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
       let message = '';
 
       if (stage === 'WARN_72H') {
-        addUsers(districtOfficers);
-        if (creatorUser) addUsers([creatorUser]);
+        addUsers(responsible);
         type = 'SLA_WARNING';
         priority = 'WARNING';
         title = `Muddat yaqinlashmoqda: Ariza № ${appNum}`;
         message = `Hudud: ${districtName}\nHolat: ${statusName}\nProtsessual muddat: ${deadlineStr}\nMuddat tugashidan oldin qaror qabul qiling yoki JPK 329-m. bo‘yicha uzaytiring.`;
       } else if (stage === 'URGENT_24H') {
-        addUsers(districtOfficers);
-        if (creatorUser) addUsers([creatorUser]);
+        addUsers(responsible);
         type = 'SLA_WARNING';
         priority = 'WARNING';
         title = `Shoshilinch! 24 soat qoldi: Ariza № ${appNum}`;
         message = `Hudud: ${districtName}\nHolat: ${statusName}\nMuddat tugash vaqti: ${deadlineStr}\nIltimos, zudlik bilan choralar ko‘ring.`;
       } else if (stage === 'OVERDUE_0H') {
-        addUsers(districtOfficers);
-        if (creatorUser) addUsers([creatorUser]);
+        addUsers(responsible);
         addUsers(await this.findUsersByRoles([Role.BOSS]));
         type = 'SLA_OVERDUE';
         priority = 'CRITICAL';
@@ -916,9 +947,7 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
       const districtName = app.district?.name || 'Noma‘lum tuman';
       const dateStr = newDeadline.toLocaleDateString('uz-UZ');
       const bosses = await this.findUsersByRoles([Role.BOSS]);
-      const officers = app.district_id
-        ? await this.findUsersByRoles([Role.DISTRICT_OFFICER], app.district_id)
-        : [];
+      const officers = (await this.findResponsible('APPLICATION', app.id)).map((r) => r.user);
 
       const unique = new Map<string, User>();
       [...bosses, ...officers].forEach((u) => {
@@ -966,13 +995,10 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
         for (const u of list) recipientMap.set(u.id, u);
       };
 
-      const districtOfficers = dc.district_id
-        ? await this.findUsersByRoles([Role.DISTRICT_OFFICER], dc.district_id)
-        : [];
-      const creatorId = dc.created_by_id || dc.detected_by_id;
-      const creatorUser = creatorId
-        ? await this.userRepo.findOne({ where: { id: creatorId } })
-        : null;
+      const responsible =
+        stage === 'ESCALATE_24H'
+          ? []
+          : (await this.findResponsible('DETECTED_CRIME', dc.id)).map((r) => r.user);
 
       let type: NotificationType = 'SLA_WARNING';
       let priority: NotificationPriority = 'WARNING';
@@ -980,22 +1006,19 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
       let message = '';
 
       if (stage === 'WARN_72H') {
-        addUsers(districtOfficers);
-        if (creatorUser) addUsers([creatorUser]);
+        addUsers(responsible);
         type = 'SLA_WARNING';
         priority = 'WARNING';
         title = `Muddat yaqinlashmoqda: Aniqlangan jinoyat ${code}`;
         message = `Sarlavha: ${dc.title}\nHudud: ${districtName}\nHolat: ${statusName}\nProtsessual muddat: ${deadlineStr}`;
       } else if (stage === 'URGENT_24H') {
-        addUsers(districtOfficers);
-        if (creatorUser) addUsers([creatorUser]);
+        addUsers(responsible);
         type = 'SLA_WARNING';
         priority = 'WARNING';
         title = `Shoshilinch! 24 soat qoldi: Aniqlangan jinoyat ${code}`;
         message = `Sarlavha: ${dc.title}\nHudud: ${districtName}\nMuddat tugash vaqti: ${deadlineStr}`;
       } else if (stage === 'OVERDUE_0H') {
-        addUsers(districtOfficers);
-        if (creatorUser) addUsers([creatorUser]);
+        addUsers(responsible);
         addUsers(await this.findUsersByRoles([Role.BOSS]));
         type = 'SLA_OVERDUE';
         priority = 'CRITICAL';
@@ -1036,9 +1059,7 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
       const districtName = dc.district?.name || 'Noma‘lum tuman';
       const dateStr = newDeadline.toLocaleDateString('uz-UZ');
       const bosses = await this.findUsersByRoles([Role.BOSS]);
-      const officers = dc.district_id
-        ? await this.findUsersByRoles([Role.DISTRICT_OFFICER], dc.district_id)
-        : [];
+      const officers = (await this.findResponsible('DETECTED_CRIME', dc.id)).map((r) => r.user);
 
       const unique = new Map<string, User>();
       [...bosses, ...officers].forEach((u) => {
@@ -1154,8 +1175,14 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
   async getMyPreferences(authId: string) {
     const user = await this.userRepo.findOne({
       where: { auth_id: authId },
-      relations: { assigned_crime_methods: { crimes: true }, assigned_districts: true, auth: true },
+      relations: { assigned_districts: true, auth: true },
     });
+    const methodRows = user
+      ? await this.userRepo.manager.getRepository(UserResponsibility).find({
+          where: { user_id: user.id, entity_type: 'APPLICATION', criterion: 'CRIME_METHOD' },
+          relations: { crime_method: { crimes: true } },
+        })
+      : [];
     const bot = await this.telegramBot.getConfigView();
     // Huquq: tuman rollari faqat o'z tumanlari arizalari haqida xabar oladi (null — butun viloyat)
     const districtScope =
@@ -1171,13 +1198,17 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
       bot_name: bot.bot_name,
       prefs: this.mergePrefs(user?.notification_prefs),
       district_scope: districtScope,
-      assigned_crime_methods:
-        user?.assigned_crime_methods?.map((m) => ({
-          id: m.id,
-          name: m.name,
-          group_name: m.group_name,
-          crimes: m.crimes?.map((c) => ({ id: c.id, article: c.article })) || [],
-        })) || [],
+      // Eski mijozlar uchun; to'liq mas'uliyat — GET /responsibilities/me
+      assigned_crime_methods: methodRows.flatMap(({ crime_method: m }) =>
+        m
+          ? {
+              id: m.id,
+              name: m.name,
+              group_name: m.group_name,
+              crimes: m.crimes?.map((c) => ({ id: c.id, article: c.article })) || [],
+            }
+          : [],
+      ),
     };
   }
 
@@ -1209,26 +1240,6 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
         { is_read: true, read_at: new Date() },
       );
     }
-    return this.getMyPreferences(authId);
-  }
-
-  /**
-   * Hodim bildirishnoma yo'nalishlarini (jinoyat usullarini) o'zi belgilaydi.
-   * Faqat faol usullar; noma'lum ID lar e'tiborsiz qoldiriladi. Ko'rish huquqiga ta'sir qilmaydi.
-   */
-  async updateMyCrimeMethods(authId: string, ids: string[]) {
-    const user = await this.userRepo.findOne({
-      where: { auth_id: authId },
-      relations: { assigned_crime_methods: true },
-    });
-    if (!user) return { success: false };
-    const unique = [...new Set(ids)];
-    user.assigned_crime_methods = unique.length
-      ? await this.userRepo.manager
-          .getRepository(CrimeMethod)
-          .findBy({ id: In(unique), is_active: true })
-      : [];
-    await this.userRepo.save(user);
     return this.getMyPreferences(authId);
   }
 

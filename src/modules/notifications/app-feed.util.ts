@@ -1,16 +1,7 @@
 /**
- * Hodimning "Ariza xabarlari" qoidasi (notification_prefs.app_feed):
- * qaysi yangi arizalar haqida xabar kelishi va xabarda qaysi ma'lumotlar bo'lishi.
- *
- * Qamrov (scope):
- * - auto     — huquqiga ko'ra (standart): biriktirilgan jinoyat usullari, usuli yo'q tuman mas'uliga o'z tumani;
- * - all      — ruxsat etilgan hududlardagi barcha yangi arizalar;
- * - selected — faqat tanlangan jinoyat turlari / usullari bo'yicha.
- * Hududiy cheklov har doim saqlanadi: tuman rollari faqat o'z tumanlari arizalarini oladi.
+ * Yangi murojaat xabarida qaysi ma'lumotlar bo'lishi (notification_prefs.app_feed.fields).
+ * Qaysi murojaatlar haqida xabar kelishini hodimning mas'uliyatlari belgilaydi (responsibilities moduli).
  */
-
-export const APP_FEED_SCOPES = ['auto', 'all', 'selected'] as const;
-export type AppFeedScope = (typeof APP_FEED_SCOPES)[number];
 
 export const APP_FEED_FIELDS = [
   'number',
@@ -37,81 +28,33 @@ export const DEFAULT_APP_FEED_FIELDS: AppFeedField[] = [
 ];
 
 export interface AppFeedPrefs {
-  scope: AppFeedScope;
-  crime_ids: string[];
-  crime_method_ids: string[];
   fields: AppFeedField[];
 }
 
 export const DEFAULT_APP_FEED: AppFeedPrefs = {
-  scope: 'auto',
-  crime_ids: [],
-  crime_method_ids: [],
   fields: DEFAULT_APP_FEED_FIELDS,
 };
-
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const MAX_IDS = 300;
-
-function uuidList(v: unknown): string[] {
-  if (!Array.isArray(v)) return [];
-  return [...new Set(v.filter((x): x is string => typeof x === 'string' && UUID_RE.test(x)))].slice(
-    0,
-    MAX_IDS,
-  );
-}
 
 /** Bazadagi / so'rovdagi xom qiymatni xavfsiz qoidaga aylantirish */
 export function normalizeAppFeed(raw: unknown): AppFeedPrefs {
   if (!raw || typeof raw !== 'object') return { ...DEFAULT_APP_FEED };
   const r = raw as Record<string, unknown>;
-  const scope = APP_FEED_SCOPES.includes(r.scope as AppFeedScope)
-    ? (r.scope as AppFeedScope)
-    : 'auto';
   const fields = Array.isArray(r.fields)
     ? APP_FEED_FIELDS.filter((f) => (r.fields as unknown[]).includes(f))
     : DEFAULT_APP_FEED_FIELDS;
   return {
-    scope,
-    crime_ids: uuidList(r.crime_ids),
-    crime_method_ids: uuidList(r.crime_method_ids),
-    // Ariza raqami har doim bo'ladi — xabar nimaga tegishli ekani ko'rinsin
+    // Murojaat raqami har doim bo'ladi — xabar nimaga tegishli ekani ko'rinsin
     fields: fields.includes('number') ? fields : ['number', ...fields],
   };
-}
-
-/** Qoida shu arizaga mosmi (hududiy cheklov bilan) */
-export function matchesAppFeed(
-  feed: AppFeedPrefs,
-  app: { district_id: string | null; crime_id: string | null; crime_method_id: string | null },
-  allowedDistrictIds: string[] | null,
-  opts: { reassigned?: boolean } = {},
-): boolean {
-  if (feed.scope === 'auto') return false;
-  if (allowedDistrictIds !== null) {
-    if (!app.district_id || !allowedDistrictIds.includes(app.district_id)) return false;
-  }
-  if (opts.reassigned) {
-    // Usuli o'zgargan ariza: faqat shu usulni tanlaganlarga (boshqalar yaratilganda olgan)
-    return (
-      feed.scope === 'selected' &&
-      Boolean(app.crime_method_id && feed.crime_method_ids.includes(app.crime_method_id))
-    );
-  }
-  if (feed.scope === 'all') return true;
-  return (
-    Boolean(app.crime_id && feed.crime_ids.includes(app.crime_id)) ||
-    Boolean(app.crime_method_id && feed.crime_method_ids.includes(app.crime_method_id))
-  );
 }
 
 /** Xabar uchun arizaning tayyor qiymatlari (bo'sh — ko'rsatilmaydi) */
 export type AppSnapshot = Partial<Record<AppFeedField, string>>;
 
 const FIELD_META: Record<AppFeedField, { emoji: string; label: string }> = {
-  number: { emoji: '📄', label: 'Ariza №' },
+  number: { emoji: '📄', label: 'Murojaat №' },
   date: { emoji: '🗓', label: 'Sana' },
-  applicant: { emoji: '👤', label: 'Arizachi' },
+  applicant: { emoji: '👤', label: 'Murojaatchi' },
   phone: { emoji: '📞', label: 'Telefon' },
   district: { emoji: '📍', label: 'Hudud' },
   mahalla: { emoji: '🏘', label: 'Mahalla' },

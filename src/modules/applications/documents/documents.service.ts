@@ -19,6 +19,8 @@ import { parseUuidFilterList } from '../../../common/utils/report-filter.util';
 import { tashkentDayEnd, tashkentDayStart } from '../../../common/utils/tashkent-date.util';
 import { DetectedCrime } from '../../detected-crimes/entities/detected-crime.entity';
 import { MinioService } from '../../minio/minio.service';
+import { ResponsibilityMatchService } from '../../responsibilities/responsibility-match.service';
+import { isMineFlag } from '../../responsibilities/responsibility-match.util';
 import { User } from '../../users/user.entity';
 import { Application } from '../application.entity';
 import { Transfer } from '../transfers/transfer.entity';
@@ -132,6 +134,7 @@ export class DocumentsService {
     private readonly minioService: MinioService,
     private readonly configService: ConfigService,
     private readonly docxEngine: DocxEngineService,
+    private readonly responsibilityMatch?: ResponsibilityMatchService,
   ) {}
 
   private async resolveActorUser(user?: DocumentActor | null): Promise<User | null> {
@@ -1375,6 +1378,10 @@ export class DocumentsService {
         });
       }
 
+      if (isMineFlag(filters.mine)) {
+        await this.responsibilityMatch!.applyMineFilter(qb, 'APPLICATION', 'app', user?.sub);
+      }
+
       qb.orderBy('app.date', 'DESC').addOrderBy('app.created_at', 'DESC');
       qb.take(MAX_BULK_DOCX_RECORDS);
 
@@ -1560,6 +1567,10 @@ export class DocumentsService {
         qb.andWhere('dc.detected_at <= :dateTo', {
           dateTo: tashkentDayEnd(String(filters.date_to).trim().slice(0, 10)),
         });
+      }
+
+      if (isMineFlag(filters.mine)) {
+        await this.responsibilityMatch!.applyMineFilter(qb, 'DETECTED_CRIME', 'dc', user?.sub);
       }
 
       qb.orderBy('dc.detected_at', 'DESC').addOrderBy('dc.created_at', 'DESC');

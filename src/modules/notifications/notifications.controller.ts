@@ -18,6 +18,7 @@ import { Role } from '../../common/enums/role.enum';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../../common/guards/roles.guard';
 import type { JwtAccessPayload } from '../../common/types/jwt-payload.interface';
+import { ResponsibilitiesService } from '../responsibilities/responsibilities.service';
 import {
   ConfigureTelegramBotDto,
   ToggleTelegramBotDto,
@@ -36,6 +37,7 @@ export class NotificationsController {
     private readonly notificationsService: NotificationsService,
     private readonly telegramBotService: TelegramBotService,
     private readonly slaQueueService: SlaQueueService,
+    private readonly responsibilities: ResponsibilitiesService,
   ) {}
 
   @Get()
@@ -76,13 +78,19 @@ export class NotificationsController {
     return this.notificationsService.updateMyPreferences(user.sub, body);
   }
 
-  /** Hodim o'z jinoyat usullarini o'zi tanlaydi (admin biriktirgani — boshlang'ich qiymat) */
+  /** Eski mijozlar uchun: murojaatlar bo'yicha usullar. Yangi mijoz `PUT /responsibilities/me` ni ishlatadi */
   @Put('preferences/crime-methods')
-  updateMyCrimeMethods(
+  async updateMyCrimeMethods(
     @CurrentUser() user: JwtAccessPayload,
     @Body() body: UpdateMyCrimeMethodsDto,
   ) {
-    return this.notificationsService.updateMyCrimeMethods(user.sub, body.crime_method_ids);
+    await this.responsibilities.replaceApplicationMethods(
+      user.sub,
+      body.crime_method_ids,
+      user.sub,
+      'SELF',
+    );
+    return this.notificationsService.getMyPreferences(user.sub);
   }
 
   @Post('telegram/link-token')

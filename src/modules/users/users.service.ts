@@ -18,10 +18,12 @@ import {
 } from '../../common/utils/dual-script-search.util';
 import { escapeLikePattern, isPgUniqueViolation } from '../../common/utils/normalization.util';
 import { normalizePagination } from '../../common/utils/pagination.util';
-import { CrimeMethod } from '../applications/crimes/methods/crime-method.entity';
+import { assertRootSuperAdmin } from '../../common/utils/root-admin.util';
 import { District } from '../applications/districts/district.entity';
 import { Auth } from '../auth/auth.entity';
 import { AuthService } from '../auth/auth.service';
+import { ResponsibilitiesService } from '../responsibilities/responsibilities.service';
+import { UserResponsibility } from '../responsibilities/user-responsibility.entity';
 import type { CreateUserDto } from './dto/create-user.dto';
 import type { UpdateUserDto } from './dto/update-user.dto';
 import { User } from './user.entity';
@@ -49,32 +51,19 @@ export class UsersService {
     private readonly authRepository: Repository<Auth>,
     @InjectRepository(District)
     private readonly districtRepository: Repository<District>,
-    @InjectRepository(CrimeMethod)
-    private readonly crimeMethodRepository: Repository<CrimeMethod>,
     private readonly dataSource: DataSource,
     private readonly authService: AuthService,
+    private readonly responsibilities: ResponsibilitiesService,
   ) {}
 
   private async assertRootSuperAdmin(currentUser?: JwtAccessPayload): Promise<void> {
-    if (!currentUser?.sub) {
-      throw new ForbiddenException(
-        'Hodimlarni boshqarish faqat Asosiy (Root) Super Admin ga ruxsat etilgan',
-      );
-    }
-
-    const caller = await this.authRepository.findOne({
-      where: { id: currentUser.sub },
-      select: { id: true, role: true, is_root: true },
-    });
-
-    if (!caller || caller.role !== Role.SUPER_ADMIN || !caller.is_root) {
-      throw new ForbiddenException(
-        'Hodimlarni boshqarish faqat Asosiy (Root) Super Admin ga ruxsat etilgan',
-      );
-    }
+    await assertRootSuperAdmin(this.authRepository, currentUser);
   }
 
-  private mapAuthToUserView(auth: Auth): UserView {
+  private mapAuthToUserView(
+    auth: Auth,
+    methods: NonNullable<UserView['assigned_crime_methods']> = [],
+  ): UserView {
     return {
       id: auth.id,
       username: auth.username,
@@ -85,12 +74,7 @@ export class UsersService {
       phone_number: auth.user?.phone_number || null,
       assigned_districts:
         auth.user?.assigned_districts?.map((d) => ({ id: d.id, name: d.name })) || [],
-      assigned_crime_methods:
-        auth.user?.assigned_crime_methods?.map((m) => ({
-          id: m.id,
-          name: m.name,
-          group_name: m.group_name,
-        })) || [],
+      assigned_crime_methods: methods,
       created_at: auth.created_at,
       updated_at: auth.updated_at,
     };
@@ -99,18 +83,40 @@ export class UsersService {
   private async getUserViewById(id: string): Promise<UserView> {
     const auth = await this.authRepository.findOne({
       where: { id },
-      relations: { user: { assigned_districts: true, assigned_crime_methods: true } },
+      relations: { user: { assigned_districts: true } },
     });
     if (!auth) {
       throw new NotFoundException('Hodim topilmadi');
     }
-    return this.mapAuthToUserView(auth);
+    const methods = await this.loadApplicationMethods([auth]);
+    return this.mapAuthToUserView(auth, methods.get(auth.user?.id ?? ''));
+  }
+
+  /** Murojaatlar bo'yicha mas'ul bo'lgan jinoyat usullari (user_responsibilities — yagona manba) */
+  private async loadApplicationMethods(
+    auths: Auth[],
+  ): Promise<Map<string, NonNullable<UserView['assigned_crime_methods']>>> {
+    const out = new Map<string, NonNullable<UserView['assigned_crime_methods']>>();
+    const userIds = auths.flatMap((a) => a.user?.id ?? []);
+    if (userIds.length === 0) return out;
+    const rows = await this.dataSource.getRepository(UserResponsibility).find({
+      where: { user_id: In(userIds), entity_type: 'APPLICATION', criterion: 'CRIME_METHOD' },
+      relations: { crime_method: true },
+    });
+    for (const { user_id, crime_method: m } of rows) {
+      if (!m) continue;
+      out.set(user_id, [
+        ...(out.get(user_id) ?? []),
+        { id: m.id, name: m.name, group_name: m.group_name },
+      ]);
+    }
+    return out;
   }
 
   async findByAuthId(authId: string): Promise<User | null> {
     return this.userRepository.findOne({
       where: { auth_id: authId },
-      relations: { assigned_districts: true, assigned_crime_methods: true },
+      relations: { assigned_districts: true },
     });
   }
 
@@ -146,7 +152,6 @@ export class UsersService {
       .createQueryBuilder('auth')
       .leftJoinAndSelect('auth.user', 'user')
       .leftJoinAndSelect('user.assigned_districts', 'districts')
-      .leftJoinAndSelect('user.assigned_crime_methods', 'crimeMethods')
       .orderBy('auth.is_root', 'DESC')
       .addOrderBy('auth.created_at', 'DESC')
       .skip(skip)
@@ -193,7 +198,7 @@ export class UsersService {
     }
     if (filters?.crimeMethodId?.trim()) {
       query.andWhere(
-        'EXISTS (SELECT 1 FROM user_assigned_crime_methods uacm WHERE uacm.user_id = user.id AND uacm.crime_method_id = :uCrimeMethodId)',
+        'EXISTS (SELECT 1 FROM user_responsibilities ur WHERE ur.user_id = user.id AND ur.crime_method_id = :uCrimeMethodId)',
         {
           uCrimeMethodId: filters.crimeMethodId.trim(),
         },
@@ -216,7 +221,10 @@ export class UsersService {
 
     const [authList, total] = await query.getManyAndCount();
 
-    const items: UserView[] = authList.map((auth) => this.mapAuthToUserView(auth));
+    const methods = await this.loadApplicationMethods(authList);
+    const items: UserView[] = authList.map((auth) =>
+      this.mapAuthToUserView(auth, methods.get(auth.user?.id ?? '')),
+    );
 
     const totalPages = Math.ceil(total / safeLimit) || 1;
 
@@ -259,7 +267,6 @@ export class UsersService {
         const authRepo = manager.getRepository(Auth);
         const userRepo = manager.getRepository(User);
         const districtRepo = manager.getRepository(District);
-        const crimeMethodRepo = manager.getRepository(CrimeMethod);
 
         const auth = authRepo.create({
           username,
@@ -276,20 +283,12 @@ export class UsersService {
           });
         }
 
-        let assignedCrimeMethods: CrimeMethod[] = [];
-        if (dto.assigned_crime_method_ids && dto.assigned_crime_method_ids.length > 0) {
-          assignedCrimeMethods = await crimeMethodRepo.findBy({
-            id: In(dto.assigned_crime_method_ids),
-          });
-        }
-
         const user = userRepo.create({
           auth_id: savedAuth.id,
           first_name: dto.first_name || null,
           last_name: dto.last_name || null,
           phone_number: dto.phone_number || null,
           assigned_districts: assignedDistricts,
-          assigned_crime_methods: assignedCrimeMethods,
         });
         await userRepo.save(user);
 
@@ -302,6 +301,14 @@ export class UsersService {
       throw err;
     }
 
+    if (dto.assigned_crime_method_ids?.length) {
+      await this.responsibilities.replaceApplicationMethods(
+        savedAuthId,
+        dto.assigned_crime_method_ids,
+        currentUser!.sub,
+        'ADMIN',
+      );
+    }
     return this.getUserViewById(savedAuthId);
   }
 
@@ -310,7 +317,7 @@ export class UsersService {
 
     const auth = await this.authRepository.findOne({
       where: { id },
-      relations: { user: { assigned_districts: true, assigned_crime_methods: true } },
+      relations: { user: { assigned_districts: true } },
     });
     if (!auth) {
       throw new NotFoundException('Hodim topilmadi');
@@ -364,7 +371,6 @@ export class UsersService {
       txAuthRepo: Repository<Auth>,
       txUserRepo: Repository<User>,
       txDistrictRepo: Repository<District>,
-      txCrimeMethodRepo: Repository<CrimeMethod>,
     ) => {
       await txAuthRepo.save(auth);
 
@@ -389,16 +395,6 @@ export class UsersService {
         }
       }
 
-      if (dto.assigned_crime_method_ids !== undefined) {
-        if (dto.assigned_crime_method_ids.length > 0) {
-          user.assigned_crime_methods = await txCrimeMethodRepo.findBy({
-            id: In(dto.assigned_crime_method_ids),
-          });
-        } else {
-          user.assigned_crime_methods = [];
-        }
-      }
-
       await txUserRepo.save(user);
     };
 
@@ -409,22 +405,25 @@ export class UsersService {
             manager.getRepository(Auth),
             manager.getRepository(User),
             manager.getRepository(District),
-            manager.getRepository(CrimeMethod),
           );
         });
       } else {
-        await persistUpdate(
-          this.authRepository,
-          this.userRepository,
-          this.districtRepository,
-          this.crimeMethodRepository,
-        );
+        await persistUpdate(this.authRepository, this.userRepository, this.districtRepository);
       }
     } catch (err) {
       if (isPgUniqueViolation(err)) {
         throw new BadRequestException('Ushbu login band');
       }
       throw err;
+    }
+
+    if (dto.assigned_crime_method_ids !== undefined) {
+      await this.responsibilities.replaceApplicationMethods(
+        auth.id,
+        dto.assigned_crime_method_ids,
+        currentUser!.sub,
+        'ADMIN',
+      );
     }
 
     if (shouldRevokeSessions) {

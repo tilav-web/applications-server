@@ -187,6 +187,7 @@ export interface CriminalCaseBulkFilters {
   procedural_stage?: string;
   platform?: string;
   has_data_quality_warning?: string;
+  mine?: string;
   link_state?: 'all' | 'linked' | 'unlinked';
   is_solved?: string;
   date_from?: string;

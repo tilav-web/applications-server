@@ -1,6 +1,12 @@
 import * as crypto from 'node:crypto';
 
-import { BadRequestException, ForbiddenException, Injectable, Logger } from '@nestjs/common';
+import {
+  BadRequestException,
+  ForbiddenException,
+  Injectable,
+  Logger,
+  Optional,
+} from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import * as ExcelJS from 'exceljs';
 import { type EntityManager, In, Repository } from 'typeorm';
@@ -36,6 +42,7 @@ import {
 import { toTashkentYmd } from '../../../common/utils/tashkent-date.util';
 import type { ImportProgressCallback } from '../../import-jobs/import-job.types';
 import { IntelligenceSyncService } from '../../intelligence/intelligence-sync.service';
+import { NotificationsService } from '../../notifications/notifications.service';
 import { SlaQueueService } from '../../notifications/sla-queue.service';
 import { User } from '../../users/user.entity';
 import { Application, type SuspectTreeNode } from '../application.entity';
@@ -331,6 +338,8 @@ export class ApplicationsImportService {
     private readonly templateService: ApplicationsImportTemplateService,
     private readonly intelligenceSync: IntelligenceSyncService,
     private readonly slaQueueService: SlaQueueService,
+    @Optional()
+    private readonly notificationsService?: NotificationsService,
   ) {}
 
   private assertCanImport(currentUser?: JwtAccessPayload): void {
@@ -3434,6 +3443,8 @@ export class ApplicationsImportService {
       }
       void this.slaQueueService.scheduleForApplication(appId);
     }
+
+    void this.notificationsService?.onRecordsImported('APPLICATION', createdIds);
 
     // Agar bazaga yozilmay qolgan xatoli qatorlar bo'lsa -> qizil katakli qayta yuklanuvchi Excel yaratish
     let errorReportBase64: string | null = null;

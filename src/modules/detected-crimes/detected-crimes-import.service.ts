@@ -48,6 +48,7 @@ import { Card } from '../applications/transfers/cards/card.entity';
 import type { ImportProgressCallback } from '../import-jobs/import-job.types';
 import { IntelligenceSyncService } from '../intelligence/intelligence-sync.service';
 import { detectMobileOperator } from '../intelligence/utils/identifier-normalizer.util';
+import { NotificationsService } from '../notifications/notifications.service';
 import { SlaQueueService } from '../notifications/sla-queue.service';
 import { User } from '../users/user.entity';
 import { computeFabulaHash, generateDetectedCrimeCaseNumber } from './detected-crimes.service';
@@ -875,6 +876,8 @@ export class DetectedCrimesImportService {
     private readonly intelligenceSync?: IntelligenceSyncService,
     @Optional()
     private readonly slaQueueService?: SlaQueueService,
+    @Optional()
+    private readonly notificationsService?: NotificationsService,
   ) {}
 
   private extractCellString(val: ExcelJS.CellValue): string | null {
@@ -2683,6 +2686,7 @@ export class DetectedCrimesImportService {
       allSources.find((s) => s.code === 'CYBER_MONITORING') || allSources[0] || null;
 
     let createdCount = 0;
+    const createdIds: string[] = [];
     let updatedJiCount = 0;
     let updatedMetaCount = 0;
     let unchangedCount = 0;
@@ -2914,6 +2918,7 @@ export class DetectedCrimesImportService {
           }
 
           createdCount++;
+          createdIds.push(saved.id);
         } else if (existing && (action === 'UPDATE_JI' || action === 'UPDATE_META')) {
           delete (existing as unknown as Record<string, unknown>).crime;
           delete (existing as unknown as Record<string, unknown>).district;
@@ -3070,6 +3075,8 @@ export class DetectedCrimesImportService {
         });
       }
     }
+
+    void this.notificationsService?.onRecordsImported('DETECTED_CRIME', createdIds);
 
     return {
       totalRows: matchedPairs.length,

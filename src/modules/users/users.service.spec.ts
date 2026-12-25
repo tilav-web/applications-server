@@ -3,10 +3,10 @@ import type { DataSource, Repository } from 'typeorm';
 
 import { Role } from '../../common/enums/role.enum';
 import type { JwtAccessPayload } from '../../common/types/jwt-payload.interface';
-import type { CrimeMethod } from '../applications/crimes/methods/crime-method.entity';
 import type { District } from '../applications/districts/district.entity';
 import type { Auth } from '../auth/auth.entity';
 import type { AuthService } from '../auth/auth.service';
+import type { ResponsibilitiesService } from '../responsibilities/responsibilities.service';
 import type { User } from './user.entity';
 import { UsersService } from './users.service';
 
@@ -45,8 +45,8 @@ describe('UsersService', () => {
     createQueryBuilder: jest.Mock;
   };
   let districtRepo: { findBy: jest.Mock };
-  let crimeMethodRepo: { findBy: jest.Mock };
-  let dataSource: { transaction: jest.Mock };
+  let responsibilities: { replaceApplicationMethods: jest.Mock };
+  let dataSource: { transaction: jest.Mock; getRepository: jest.Mock };
   let authService: { revokeUserTokens: jest.Mock; invalidateProfileCache: jest.Mock };
 
   beforeEach(() => {
@@ -65,11 +65,10 @@ describe('UsersService', () => {
     districtRepo = {
       findBy: jest.fn().mockResolvedValue([]),
     };
-    crimeMethodRepo = {
-      findBy: jest.fn().mockResolvedValue([]),
-    };
+    responsibilities = { replaceApplicationMethods: jest.fn().mockResolvedValue(undefined) };
     dataSource = {
       transaction: jest.fn(),
+      getRepository: jest.fn(() => ({ find: jest.fn().mockResolvedValue([]) })),
     };
     authService = {
       revokeUserTokens: jest.fn().mockResolvedValue(undefined),
@@ -80,9 +79,9 @@ describe('UsersService', () => {
       userRepo as unknown as Repository<User>,
       authRepo as unknown as Repository<Auth>,
       districtRepo as unknown as Repository<District>,
-      crimeMethodRepo as unknown as Repository<CrimeMethod>,
       dataSource as unknown as DataSource,
       authService as unknown as AuthService,
+      responsibilities as unknown as ResponsibilitiesService,
     );
   });
 

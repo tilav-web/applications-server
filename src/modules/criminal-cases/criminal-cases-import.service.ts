@@ -26,6 +26,7 @@ import {
   parseInvestigatorRawLabel,
 } from '../detected-crimes/investigators.service';
 import type { ImportProgressCallback } from '../import-jobs/import-job.types';
+import { NotificationsService } from '../notifications/notifications.service';
 import { User } from '../users/user.entity';
 import {
   analyzeCriminalCaseFabula,
@@ -229,6 +230,8 @@ export class CriminalCasesImportService {
     @Optional()
     @InjectRepository(DetectedCrime)
     private readonly detectedCrimeRepo?: Repository<DetectedCrime>,
+    @Optional()
+    private readonly notificationsService?: NotificationsService,
   ) {}
 
   async previewArticles(buffer: Buffer): Promise<CriminalCaseImportPreviewResult> {
@@ -396,6 +399,7 @@ export class CriminalCasesImportService {
       (opts?.detectedArticles || []).map((a) => normalizeArticleFilterKey(a)),
     );
 
+    const createdCaseIds: string[] = [];
     const result: CriminalCaseImportResult = {
       detectedHeaderRow: headerRowNumber,
       totalRows: 0,
@@ -963,6 +967,7 @@ export class CriminalCasesImportService {
           });
           const savedEntity = await this.criminalCaseRepo.save(entity);
           result.createdCount++;
+          createdCaseIds.push(savedEntity.id);
           if (insights.cards.length > 0 || insights.phoneNumbers.length > 0) {
             pendingEntitySync.push({
               criminalCaseId: savedEntity.id,
@@ -1012,6 +1017,12 @@ export class CriminalCasesImportService {
       await this.enrichmentService.syncCardsAndPhonesForCases(pendingEntitySync);
       await this.enrichmentService.refreshDataQualityWarnings();
     }
+
+    void this.notificationsService?.onRecordsImported('CRIMINAL_CASE', createdCaseIds);
+    void this.notificationsService?.onRecordsImported(
+      'DETECTED_CRIME',
+      result.createdDetectedIds ?? [],
+    );
 
     return result;
   }

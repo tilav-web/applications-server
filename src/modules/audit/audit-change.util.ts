@@ -23,6 +23,7 @@ export const AUDITED_TABLES: Record<string, AuditedTableMeta> = {
   transfers: { entity_type: 'transfer', summary_keys: ['transaction_id'] },
   application_damages: { entity_type: 'application_damage', summary_keys: [] },
   users: { entity_type: 'user', summary_keys: ['last_name', 'first_name'] },
+  user_responsibilities: { entity_type: 'user_responsibility', summary_keys: [] },
   auth: { entity_type: 'auth', summary_keys: ['username'] },
   // Master / ma'lumotnoma jadvallari
   application_statuses: { entity_type: 'application_status', summary_keys: ['name'] },

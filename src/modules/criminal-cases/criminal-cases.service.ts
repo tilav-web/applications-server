@@ -37,8 +37,8 @@ import { cyrillicToLatinNormalized } from '../../common/utils/uzbek-latin.util';
 import { Application, type SuspectTreeNode } from '../applications/application.entity';
 import { ApplicationStatusHistory } from '../applications/application-status-history.entity';
 import { ApplicationsResolverService } from '../applications/applications-resolver.service';
-import { Crime } from '../applications/crimes/crime.entity';
 import { Citizen } from '../applications/citizens/citizen.entity';
+import { Crime } from '../applications/crimes/crime.entity';
 import { District } from '../applications/districts/district.entity';
 import { Neighborhood } from '../applications/neighborhoods/neighborhood.entity';
 import {
@@ -47,6 +47,9 @@ import {
 } from '../applications/statuses/application-status.entity';
 import { InvestigatingOrgan } from '../detected-crimes/entities/investigating-organ.entity';
 import { Investigator } from '../detected-crimes/entities/investigator.entity';
+import { NotificationsService } from '../notifications/notifications.service';
+import { ResponsibilityMatchService } from '../responsibilities/responsibility-match.service';
+import { isMineFlag } from '../responsibilities/responsibility-match.util';
 import { User } from '../users/user.entity';
 import {
   buildCriminalCaseSearchLatin,
@@ -76,6 +79,7 @@ export interface CriminalCaseListQuery {
   procedural_stage?: string;
   platform?: string;
   has_data_quality_warning?: string;
+  mine?: string;
   link_state?: 'all' | 'linked' | 'unlinked';
   is_solved?: string;
   date_from?: string;
@@ -253,6 +257,10 @@ export class CriminalCasesService {
     private readonly resolverService?: ApplicationsResolverService,
     @Optional()
     private readonly enrichmentService?: CriminalCasesEnrichmentService,
+    @Optional()
+    private readonly responsibilityMatch?: ResponsibilityMatchService,
+    @Optional()
+    private readonly notificationsService?: NotificationsService,
   ) {}
 
   private readonly logger = new Logger(CriminalCasesService.name);
@@ -618,9 +626,20 @@ export class CriminalCasesService {
     }
   }
 
+  /** "Menga tegishli" — ro'yxat va "hammasini tanlash" amallarida bir xil ishlaydi */
+  private async applyMineFilter(
+    qb: SelectQueryBuilder<CriminalCase>,
+    mine: string | undefined,
+    currentUser?: JwtAccessPayload,
+  ): Promise<void> {
+    if (!isMineFlag(mine)) return;
+    await this.responsibilityMatch!.applyMineFilter(qb, 'CRIMINAL_CASE', 'cc', currentUser?.sub);
+  }
+
   private async resolveBulkTargetIds(
     input: string[] | BulkCriminalCaseIdsDto,
     allowedDistrictIds: string[] | null,
+    currentUser?: JwtAccessPayload,
   ): Promise<string[]> {
     const payload: BulkCriminalCaseIdsDto = Array.isArray(input)
       ? { mode: 'ids', ids: input }
@@ -640,6 +659,7 @@ export class CriminalCasesService {
         .where('cc.is_deleted = false');
 
       this.applyListFilters(qb, payload.filters || {}, allowedDistrictIds);
+      await this.applyMineFilter(qb, payload.filters?.mine, currentUser);
 
       const excluded = Array.from(new Set((payload.excluded_ids || []).filter(Boolean)));
       if (excluded.length > 0) {
@@ -709,6 +729,7 @@ export class CriminalCasesService {
       .where('cc.is_deleted = false');
 
     this.applyListFilters(qb, query, allowedDistrictIds);
+    await this.applyMineFilter(qb, query.mine, currentUser);
 
     const sortOrder: 'ASC' | 'DESC' =
       query.sort_order?.trim().toUpperCase() === 'ASC' ? 'ASC' : 'DESC';
@@ -1010,6 +1031,7 @@ export class CriminalCasesService {
       return savedCase;
     });
     await this.syncFabulaEntities(saved.id, fabula);
+    void this.notificationsService?.onRecordCreated('CRIMINAL_CASE', saved.id, currentUser?.sub);
     return this.findOne(saved.id, currentUser);
   }
 
@@ -1021,6 +1043,8 @@ export class CriminalCasesService {
     this.assertCanWrite(currentUser);
 
     const existing = await this.findOne(id, currentUser);
+    const responsibleBefore =
+      (await this.notificationsService?.responsibleBefore('CRIMINAL_CASE', id)) ?? null;
     const actor = currentUser
       ? await this.userRepo.findOne({ where: { auth_id: currentUser.sub } })
       : null;
@@ -1194,6 +1218,12 @@ export class CriminalCasesService {
     if (dto.fabula !== undefined) {
       await this.syncFabulaEntities(id, existing.fabula);
     }
+    void this.notificationsService?.onRecordUpdated(
+      'CRIMINAL_CASE',
+      id,
+      responsibleBefore,
+      currentUser?.sub,
+    );
 
     return this.findOne(id, currentUser);
   }
@@ -1263,7 +1293,7 @@ export class CriminalCasesService {
       ? await this.userRepo.findOne({ where: { auth_id: currentUser.sub } })
       : null;
 
-    const targetIds = await this.resolveBulkTargetIds(input, allowedDistrictIds);
+    const targetIds = await this.resolveBulkTargetIds(input, allowedDistrictIds, currentUser);
     if (targetIds.length === 0) {
       return { success: true, affected: 0 };
     }
@@ -1316,7 +1346,7 @@ export class CriminalCasesService {
       ? await this.userRepo.findOne({ where: { auth_id: currentUser.sub } })
       : null;
 
-    const targetIds = await this.resolveBulkTargetIds(input, allowedDistrictIds);
+    const targetIds = await this.resolveBulkTargetIds(input, allowedDistrictIds, currentUser);
     if (targetIds.length === 0) {
       return { success: true, affected: 0 };
     }

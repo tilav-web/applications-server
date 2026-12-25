@@ -360,6 +360,45 @@ describe('DocumentsService', () => {
   });
 
   describe('Bulk .docx Generation (bulkGenerateApplicationsDocx & bulkGenerateDetectedCrimesDocx)', () => {
+    it('limits a filter-mode report to the caller’s own records when mine=1', async () => {
+      const qb: Record<string, jest.Mock> = {};
+      for (const m of ['leftJoin', 'select', 'where', 'andWhere', 'orderBy', 'addOrderBy', 'take'])
+        qb[m] = jest.fn(() => qb);
+      qb.getMany = jest.fn().mockResolvedValue([]);
+      const match = { applyMineFilter: jest.fn().mockResolvedValue(undefined) };
+      Object.assign(service, { responsibilityMatch: match });
+      Object.assign(applicationsRepo, { createQueryBuilder: () => qb });
+      Object.assign(detectedCrimeRepo, { createQueryBuilder: () => qb });
+      jest
+        .spyOn(templateRepo as unknown as Repository<DocumentTemplate>, 'findOne')
+        .mockImplementation(() =>
+          Promise.resolve({
+            id: 't',
+            is_active: true,
+            template_scope: scope,
+          } as unknown as DocumentTemplate),
+        );
+      const actor = { sub: 'auth-1', role: Role.SUPER_ADMIN } as never;
+      const dto = { templateId: 't', script: 'lotin' as const, selectionMode: 'filter' as const };
+
+      let scope = TemplateScope.APPLICATION_BULK;
+      await expect(
+        service.bulkGenerateApplicationsDocx({ ...dto, filters: { mine: '1' } }, actor),
+      ).rejects.toThrow('topilmadi');
+      expect(match.applyMineFilter).toHaveBeenLastCalledWith(qb, 'APPLICATION', 'app', 'auth-1');
+
+      scope = TemplateScope.DETECTED_CRIME_BULK;
+      await expect(
+        service.bulkGenerateDetectedCrimesDocx({ ...dto, filters: { mine: '1' } }, actor),
+      ).rejects.toThrow('topilmadi');
+      expect(match.applyMineFilter).toHaveBeenLastCalledWith(qb, 'DETECTED_CRIME', 'dc', 'auth-1');
+
+      await expect(
+        service.bulkGenerateDetectedCrimesDocx({ ...dto, filters: {} }, actor),
+      ).rejects.toThrow('topilmadi');
+      expect(match.applyMineFilter).toHaveBeenCalledTimes(2);
+    });
+
     it('generates combined .docx for 40 selected applications in ids mode and preserves selection order', async () => {
       templateRepo.findOne.mockResolvedValue({
         id: 'tpl-app-bulk',

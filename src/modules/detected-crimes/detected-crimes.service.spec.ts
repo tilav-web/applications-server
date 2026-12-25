@@ -123,7 +123,10 @@ describe('DetectedCrimesService', () => {
     scheduleForDetectedCrime: jest.Mock;
     cancelForDetectedCrime: jest.Mock;
   };
-  let notificationsService: { onDetectedCrimeDeadlineExtended: jest.Mock };
+  let notificationsService: Record<
+    'onDetectedCrimeDeadlineExtended' | 'responsibleBefore' | 'onRecordCreated' | 'onRecordUpdated',
+    jest.Mock
+  >;
   let intelligenceSyncService: { syncDetectedCrimeById: jest.Mock };
 
   beforeEach(() => {
@@ -151,6 +154,9 @@ describe('DetectedCrimesService', () => {
     };
     notificationsService = {
       onDetectedCrimeDeadlineExtended: jest.fn().mockResolvedValue(undefined),
+      responsibleBefore: jest.fn().mockResolvedValue([]),
+      onRecordCreated: jest.fn().mockResolvedValue(undefined),
+      onRecordUpdated: jest.fn().mockResolvedValue(undefined),
     };
     intelligenceSyncService = {
       syncDetectedCrimeById: jest.fn().mockResolvedValue(undefined),

@@ -36,6 +36,8 @@ import { recordSoftDeleteBatch } from '../audit/audit-change.helper';
 import { IntelligenceSyncService } from '../intelligence/intelligence-sync.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { SlaQueueService } from '../notifications/sla-queue.service';
+import { ResponsibilityMatchService } from '../responsibilities/responsibility-match.service';
+import { isMineFlag } from '../responsibilities/responsibility-match.util';
 import { User } from '../users/user.entity';
 import { Application } from './application.entity';
 import { ApplicationStatusHistory } from './application-status-history.entity';
@@ -108,6 +110,8 @@ export class ApplicationsService {
     private readonly injectedChainService?: ApplicationsChainService,
     @Optional()
     private readonly injectedBulkService?: ApplicationsBulkService,
+    @Optional()
+    private readonly responsibilityMatch?: ResponsibilityMatchService,
   ) {}
 
   private get chainService(): ApplicationsChainService {
@@ -534,6 +538,7 @@ export class ApplicationsService {
       row_color?: string;
       has_criminal_case?: string;
       informed?: string;
+      mine?: string;
       sort_by?: string;
       sort_order?: string;
     },
@@ -565,6 +570,7 @@ export class ApplicationsService {
       row_color,
       has_criminal_case,
       informed,
+      mine,
       sort_by,
       sort_order,
     } = params;
@@ -901,6 +907,10 @@ export class ApplicationsService {
       }
     }
 
+    if (isMineFlag(mine)) {
+      await this.responsibilityMatch!.applyMineFilter(qb, 'APPLICATION', 'app', currentUser?.sub);
+    }
+
     const normalizedSortOrder: 'ASC' | 'DESC' =
       sort_order?.trim().toUpperCase() === 'ASC' ? 'ASC' : 'DESC';
     const normalizedSortBy = sort_by?.trim().toLowerCase() || '';
@@ -957,6 +967,7 @@ export class ApplicationsService {
           row_color?: string;
           has_criminal_case?: string;
           informed?: string;
+          mine?: string;
           sort_by?: string;
           sort_order?: string;
         } = 1,
@@ -993,6 +1004,7 @@ export class ApplicationsService {
     let row_color: string | undefined;
     let has_criminal_case: string | undefined;
     let informed: string | undefined;
+    let mine: string | undefined;
     let sort_by: string | undefined;
     let sort_order: string | undefined;
 
@@ -1025,6 +1037,7 @@ export class ApplicationsService {
       row_color = pageOrParams.row_color;
       has_criminal_case = pageOrParams.has_criminal_case;
       informed = pageOrParams.informed;
+      mine = pageOrParams.mine;
       sort_by = pageOrParams.sort_by;
       sort_order = pageOrParams.sort_order;
     } else {
@@ -1064,6 +1077,7 @@ export class ApplicationsService {
         row_color,
         has_criminal_case,
         informed,
+        mine,
         sort_by,
         sort_order,
       },
@@ -1286,6 +1300,7 @@ export class ApplicationsService {
       missing_external_system_id?: string;
       row_color?: string;
       has_criminal_case?: string;
+      mine?: string;
       sort_by?: string;
       sort_order?: string;
     },
@@ -1844,7 +1859,7 @@ export class ApplicationsService {
     const oldStatusId = application.status_id;
     const oldStatusName = application.application_status?.name || application.status || null;
     const oldDeadlineAt = application.deadline_at;
-    const oldCrimeMethodId = application.crime_method_id || null;
+    const responsibleBefore = await this.notificationsService.responsibleBefore('APPLICATION', id);
 
     const {
       custom_fields,
@@ -1865,8 +1880,8 @@ export class ApplicationsService {
       ...applicationData
     } = dto;
 
-    const { statusChanged, deadlineChanged, crimeMethodChanged } =
-      await this.applicationRepo.manager.transaction(async (manager) => {
+    const { statusChanged, deadlineChanged } = await this.applicationRepo.manager.transaction(
+      async (manager) => {
         const txAppRepo = manager.getRepository(Application);
         const txStatusRepo = manager.getRepository(ApplicationStatusEntity);
         const txHistoryRepo = manager.getRepository(ApplicationStatusHistory);
@@ -2175,22 +2190,20 @@ export class ApplicationsService {
           );
         }
 
-        const nextCrimeMethodId = application.crime_method_id || null;
-        const isCrimeMethodChanged = Boolean(
-          nextCrimeMethodId && nextCrimeMethodId !== oldCrimeMethodId,
-        );
-
         return {
           statusChanged: isStatusChanged,
           deadlineChanged: isDeadlineChanged,
-          crimeMethodChanged: isCrimeMethodChanged,
         };
-      });
+      },
+    );
 
     await this.intelligenceSync.syncApplicationById(id);
-    if (crimeMethodChanged) {
-      void this.notificationsService.onApplicationCrimeMethodChanged(id, currentUser?.sub);
-    }
+    void this.notificationsService.onRecordUpdated(
+      'APPLICATION',
+      id,
+      responsibleBefore,
+      currentUser?.sub,
+    );
     if (statusChanged || deadlineChanged) {
       if (oldDeadlineAt) {
         void this.slaQueueService.scheduleForApplication(

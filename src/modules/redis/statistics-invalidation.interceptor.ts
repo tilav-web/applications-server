@@ -18,6 +18,7 @@ const EXCLUDED_PREFIXES = [
   '/health',
   '/agent',
   '/users',
+  '/responsibilities',
 ];
 
 const EXCLUDED_SEGMENTS = [

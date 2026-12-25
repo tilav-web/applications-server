@@ -5,7 +5,6 @@ import {
   NotFoundException,
   Optional,
 } from '@nestjs/common';
-import { recordSoftDeleteBatch } from '../audit/audit-change.helper';
 import { InjectRepository } from '@nestjs/typeorm';
 import { isUUID } from 'class-validator';
 import { ILike, In, Repository, type SelectQueryBuilder } from 'typeorm';
@@ -18,6 +17,7 @@ import {
   isDistrictScopedRole,
 } from '../../common/utils/district-scope.util';
 import { escapeLikePattern } from '../../common/utils/normalization.util';
+import { recordSoftDeleteBatch } from '../audit/audit-change.helper';
 import { IntelligenceSyncService } from '../intelligence/intelligence-sync.service';
 import { SlaQueueService } from '../notifications/sla-queue.service';
 import { User } from '../users/user.entity';
@@ -225,6 +225,7 @@ export class ApplicationsBulkService {
           has_criminal_case:
             typeof filters.has_criminal_case === 'string' ? filters.has_criminal_case : undefined,
           informed: typeof filters.informed === 'string' ? filters.informed : undefined,
+          mine: typeof filters.mine === 'string' ? filters.mine : undefined,
         },
         currentUser,
       );

@@ -9,17 +9,13 @@ import {
 } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import ExcelJS from 'exceljs';
-import type { Stream } from 'stream';
 import type { Response } from 'express';
 import { DataSource, type EntityManager, Repository } from 'typeorm';
 
 import { Role } from '../../common/enums/role.enum';
 import type { JwtAccessPayload } from '../../common/types/jwt-payload.interface';
 import { getAllowedDistrictIds } from '../../common/utils/district-scope.util';
-import {
-  sanitizeExcelRow,
-  styleExcelHeaderRow,
-} from '../../common/utils/excel-style.util';
+import { sanitizeExcelRow, styleExcelHeaderRow } from '../../common/utils/excel-style.util';
 import { escapeLikePattern } from '../../common/utils/normalization.util';
 import { normalizePagination } from '../../common/utils/pagination.util';
 import { toTashkentYmd } from '../../common/utils/tashkent-date.util';
@@ -67,6 +63,7 @@ export const ENTITY_TYPE_LABELS_UZ: Record<string, string> = {
   transfer: 'O‘tkazma',
   application_damage: 'Zarar',
   user: 'Hodim',
+  user_responsibility: 'Hodim mas’uliyati',
   auth: 'Hisob (login/rol)',
   application_status: 'Ariza statusi',
   awareness_status: 'Xabardorlik statusi',
@@ -175,7 +172,9 @@ export class AuditChangeService {
 
   private async paged(q: EntityChangeQuery, defaultLimit: number) {
     const { page, limit } = normalizePagination(q.page, q.limit, defaultLimit, 100);
-    const qb = this.buildQuery(q).skip((page - 1) * limit).take(limit);
+    const qb = this.buildQuery(q)
+      .skip((page - 1) * limit)
+      .take(limit);
     const [items, total] = await qb.getManyAndCount();
     const totalPages = Math.ceil(total / limit) || 1;
     return {
@@ -253,13 +252,13 @@ export class AuditChangeService {
 
     try {
       // Maydon qatorlari soni: har bir yozuv uchun kamida 1 qator
-      const countRow = (await this.buildQuery(q)
+      const countRow = await this.buildQuery(q)
         .orderBy()
         .select(
           "COALESCE(SUM(GREATEST((SELECT COUNT(*) FROM jsonb_object_keys(COALESCE(c.changes, '{}'::jsonb))), 1)), 0)",
           'total',
         )
-        .getRawOne()) as { total?: string | number } | undefined;
+        .getRawOne<{ total?: string | number }>();
       const totalRows = Number(countRow?.total ?? 0);
       const truncated = totalRows > CHANGES_EXPORT_MAX_ROWS;
       const expected = Math.min(totalRows, CHANGES_EXPORT_MAX_ROWS);
@@ -280,7 +279,7 @@ export class AuditChangeService {
       );
 
       const workbook = new ExcelJS.stream.xlsx.WorkbookWriter({
-        stream: res as unknown as Stream,
+        stream: res,
         useStyles: true,
         useSharedStrings: false,
       });
@@ -376,10 +375,10 @@ export class AuditChangeService {
     if (allowedDistrictIds === null) return; // cheklanmagan rollar yozuvni ko'ra oladi
 
     const cols = scope.districtCols.map((c) => `"${c}"`).join(', ');
-    const rows = (await this.dataSource.query(
+    const rows = await this.dataSource.query<Array<Record<string, string | null>>>(
       `SELECT ${cols} FROM "${scope.table}" WHERE id = $1 LIMIT 1`,
       [entityId],
-    )) as Array<Record<string, string | null>>;
+    );
     if (!rows || rows.length === 0) {
       throw new NotFoundException('Yozuv topilmadi');
     }
@@ -390,10 +389,10 @@ export class AuditChangeService {
     });
 
     if (!hasAccess && entityType === 'citizen' && allowedDistrictIds.length > 0) {
-      const apps = (await this.dataSource.query(
+      const apps = await this.dataSource.query<unknown[]>(
         `SELECT 1 FROM "applications" WHERE citizen_id = $1 AND is_deleted = false AND district_id = ANY($2::uuid[]) LIMIT 1`,
         [entityId, allowedDistrictIds],
-      )) as unknown[];
+      );
       hasAccess = Array.isArray(apps) && apps.length > 0;
     }
 

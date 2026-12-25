@@ -1,6 +1,5 @@
 import * as crypto from 'node:crypto';
 
-import { recordEntityChange, recordSoftDeleteBatch } from '../audit/audit-change.helper';
 import {
   BadRequestException,
   ConflictException,
@@ -49,10 +48,13 @@ import {
   ApplicationStatus,
   ApplicationStatusCategory,
 } from '../applications/statuses/application-status.entity';
+import { recordEntityChange, recordSoftDeleteBatch } from '../audit/audit-change.helper';
 import { IntelligenceSyncService } from '../intelligence/intelligence-sync.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { SlaQueueService } from '../notifications/sla-queue.service';
 import { StatisticsCacheService } from '../redis/statistics-cache.service';
+import { ResponsibilityMatchService } from '../responsibilities/responsibility-match.service';
+import { isMineFlag } from '../responsibilities/responsibility-match.util';
 import { User } from '../users/user.entity';
 import {
   DetectedCrime,
@@ -128,6 +130,7 @@ export interface DetectedCrimeStatsFilters {
   crime_gravity?: string;
   date_from?: string;
   date_to?: string;
+  mine?: string;
 }
 
 export function formatCrimeQualificationLabel(dc: {
@@ -250,6 +253,8 @@ export class DetectedCrimesService {
     private readonly statsCache?: StatisticsCacheService,
     @Optional()
     private readonly resolverService?: ApplicationsResolverService,
+    @Optional()
+    private readonly responsibilityMatch?: ResponsibilityMatchService,
   ) {}
 
   private async getUserWithDistricts(currentUser?: JwtAccessPayload): Promise<User | null> {
@@ -288,6 +293,16 @@ export class DetectedCrimesService {
       throw new BadRequestException("Zarar summasi manfiy yoki noto'g'ri bo'lishi mumkin emas");
     }
     return num;
+  }
+
+  /** "Menga tegishli" — ro'yxat, statistika, eksport va ommaviy amallarda bir xil ishlaydi */
+  private async applyMineFilter(
+    qb: ReturnType<Repository<DetectedCrime>['createQueryBuilder']>,
+    mine: string | undefined,
+    currentUser?: JwtAccessPayload,
+  ): Promise<void> {
+    if (!isMineFlag(mine)) return;
+    await this.responsibilityMatch!.applyMineFilter(qb, 'DETECTED_CRIME', 'dc', currentUser?.sub);
   }
 
   private applyDetectedCrimeFilters(
@@ -673,6 +688,7 @@ export class DetectedCrimesService {
 
     await this.intelligenceSync?.syncDetectedCrimeById(savedId);
     void this.slaQueueService.scheduleForDetectedCrime(savedId);
+    void this.notificationsService.onRecordCreated('DETECTED_CRIME', savedId, currentUser?.sub);
     return this.findOne(savedId, currentUser);
   }
 
@@ -755,6 +771,7 @@ export class DetectedCrimesService {
       crime_gravity?: string;
       date_from?: string;
       date_to?: string;
+      mine?: string;
       sort_by?: string;
       sort_order?: string;
     },
@@ -780,6 +797,7 @@ export class DetectedCrimesService {
 
     const allowedDistrictIds = await getAllowedDistrictIds(this.userRepo, currentUser);
     this.applyDetectedCrimeFilters(qb, params, allowedDistrictIds);
+    await this.applyMineFilter(qb, params.mine, currentUser);
 
     const sortDir: 'ASC' | 'DESC' =
       params.sort_order?.trim().toUpperCase() === 'ASC' ? 'ASC' : 'DESC';
@@ -880,6 +898,11 @@ export class DetectedCrimesService {
     if (currentUser?.role === Role.BOSS) {
       throw new ForbiddenException("Rahbar (Boss) hisobi faqat ko'rish rejimida ishlaydi");
     }
+
+    const responsibleBefore = await this.notificationsService.responsibleBefore(
+      'DETECTED_CRIME',
+      id,
+    );
 
     if (isDistrictScopedRole(currentUser?.role) && dto.district_id !== undefined) {
       const allowed = await getAllowedDistrictIds(this.userRepo, currentUser);
@@ -1083,6 +1106,12 @@ export class DetectedCrimesService {
     }
 
     await this.intelligenceSync?.syncDetectedCrimeById(id);
+    void this.notificationsService.onRecordUpdated(
+      'DETECTED_CRIME',
+      id,
+      responsibleBefore,
+      currentUser?.sub,
+    );
     if (item.closed_at) {
       void this.slaQueueService.cancelForDetectedCrime(
         id,
@@ -1227,6 +1256,7 @@ export class DetectedCrimesService {
         .where('dc.is_deleted = false');
 
       this.applyDetectedCrimeFilters(qb, payload.filters || {}, allowedDistrictIds);
+      await this.applyMineFilter(qb, payload.filters?.mine, currentUser);
 
       const excluded = Array.from(new Set((payload.excluded_ids || []).filter(Boolean)));
       if (excluded.length > 0) {
@@ -1404,6 +1434,7 @@ export class DetectedCrimesService {
       { ...filters, crime_status_id: filters.crime_status_id || filters.status_id },
       allowedDistrictIds,
     );
+    await this.applyMineFilter(qb, filters.mine, currentUser);
 
     const raw = await qb
       .select('COUNT(dc.id)::int', 'total')
@@ -1848,6 +1879,7 @@ export class DetectedCrimesService {
 
     const allowedDistrictIds = await getAllowedDistrictIds(this.userRepo, currentUser);
     this.applyDetectedCrimeFilters(qb, params, allowedDistrictIds);
+    await this.applyMineFilter(qb, params.mine, currentUser);
 
     const sortDir: 'ASC' | 'DESC' =
       params.sort_order?.trim().toUpperCase() === 'ASC' ? 'ASC' : 'DESC';
