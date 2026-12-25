@@ -1,16 +1,22 @@
+import { createHash } from 'node:crypto';
+
 import { BadRequestException, Injectable, NotFoundException, OnModuleInit } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 
 import { assertNoDependencies } from '../../../common/database/dependency-guard.util';
+import { CustomIcon } from './custom-icon.entity';
 import { Occupation } from './occupation.entity';
 import { OccupationCategory } from './occupation-category.entity';
 import { DEFAULT_CATEGORY_ICONS, DEFAULT_OCCUPATION_ICONS } from './occupation-icons.data';
+import { assertSafeSvg } from './svg-icon.util';
 
-/** Ikonka nomi: faqat PascalCase lotin harf/raqam (lucide nomi), aks holda null */
+const CUSTOM_ICON_RE = /^svg:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+
+/** Ikonka: PascalCase lucide nomi yoki yuklangan SVG havolasi (`svg:<uuid>`), aks holda null */
 export function cleanIcon(icon: string | null | undefined): string | null {
   const v = icon?.trim();
-  return v && /^[A-Z][A-Za-z0-9]{0,63}$/.test(v) ? v : null;
+  return v && (/^[A-Z][A-Za-z0-9]{0,63}$/.test(v) || CUSTOM_ICON_RE.test(v)) ? v : null;
 }
 
 @Injectable()
@@ -20,6 +26,8 @@ export class OccupationsService implements OnModuleInit {
     private readonly categoryRepo: Repository<OccupationCategory>,
     @InjectRepository(Occupation)
     private readonly occupationRepo: Repository<Occupation>,
+    @InjectRepository(CustomIcon)
+    private readonly customIconRepo: Repository<CustomIcon>,
   ) {}
 
   async onModuleInit(): Promise<void> {
@@ -247,6 +255,52 @@ export class OccupationsService implements OnModuleInit {
     ]);
     await this.occupationRepo.remove(occ);
     return { success: true, message: "Kasb o'chirildi" };
+  }
+
+  // ==========================================================================
+  // CUSTOM ICONS (yuklangan SVG)
+  // ==========================================================================
+  async findAllCustomIcons(): Promise<Pick<CustomIcon, 'id' | 'name' | 'svg'>[]> {
+    return this.customIconRepo.find({
+      select: { id: true, name: true, svg: true },
+      order: { created_at: 'DESC' },
+    });
+  }
+
+  async createCustomIcon(data: {
+    svg: string;
+    name?: string;
+  }): Promise<Pick<CustomIcon, 'id' | 'name' | 'svg'>> {
+    const svg = assertSafeSvg(data.svg);
+    const sha256 = createHash('sha256').update(svg).digest('hex');
+    const name = data.name?.trim().slice(0, 100) || 'SVG ikonka';
+    // Bir xil SVG qayta yuklansa — mavjud yozuv qaytadi
+    await this.customIconRepo
+      .createQueryBuilder()
+      .insert()
+      .values({ name, svg, sha256 })
+      .orIgnore()
+      .execute();
+    return this.customIconRepo.findOneOrFail({
+      select: { id: true, name: true, svg: true },
+      where: { sha256 },
+    });
+  }
+
+  async removeCustomIcon(id: string): Promise<{ success: boolean; message: string }> {
+    const icon = await this.customIconRepo.findOne({ where: { id } });
+    if (!icon) throw new NotFoundException('Ikonka topilmadi');
+    await assertNoDependencies(
+      this.customIconRepo.manager,
+      `«${icon.name}» ikonkasi`,
+      `svg:${id}`,
+      [
+        { table: 'occupations', column: 'icon', label: 'kasb turi' },
+        { table: 'occupation_categories', column: 'icon', label: 'kasb toifasi' },
+      ],
+    );
+    await this.customIconRepo.remove(icon);
+    return { success: true, message: "Ikonka o'chirildi" };
   }
 
   // ==========================================================================

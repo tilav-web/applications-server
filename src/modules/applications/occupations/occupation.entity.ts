@@ -20,7 +20,7 @@ export class Occupation extends BaseEntity {
   @Column({ name: 'code', type: 'varchar', length: 50, nullable: true })
   code: string | null;
 
-  /** Tanlangan ikonka nomi (lucide, masalan "Landmark"); null — standart */
+  /** Tanlangan ikonka nomi (lucide, masalan "Landmark") yoki yuklangan SVG (`svg:<id>`); null — standart */
   @Column({ name: 'icon', type: 'varchar', length: 64, nullable: true })
   icon: string | null;
 

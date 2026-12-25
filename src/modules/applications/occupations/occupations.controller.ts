@@ -1,9 +1,21 @@
-import { Body, Controller, Delete, Get, Param, Post, Put, Query, UseGuards } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  Param,
+  ParseUUIDPipe,
+  Post,
+  Put,
+  Query,
+  UseGuards,
+} from '@nestjs/common';
 
 import { Roles } from '../../../common/decorators/roles.decorator';
 import { Role } from '../../../common/enums/role.enum';
 import { JwtAuthGuard } from '../../../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../../../common/guards/roles.guard';
+import { CreateCustomIconDto } from './dto/create-custom-icon.dto';
 import { OccupationsService } from './occupations.service';
 
 @UseGuards(JwtAuthGuard, RolesGuard)
@@ -104,6 +116,24 @@ export class OccupationsController {
   @Roles(Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF)
   async deleteOccupation(@Param('id') id: string) {
     return this.occupationsService.removeOccupation(id);
+  }
+
+  // Yuklangan SVG ikonkalar
+  @Get('custom-icons')
+  async getCustomIcons() {
+    return this.occupationsService.findAllCustomIcons();
+  }
+
+  @Post('custom-icons')
+  @Roles(Role.SUPER_ADMIN, Role.ADMIN, Role.INSPECTOR, Role.STAFF)
+  async createCustomIcon(@Body() body: CreateCustomIconDto) {
+    return this.occupationsService.createCustomIcon(body);
+  }
+
+  @Delete('custom-icons/:id')
+  @Roles(Role.SUPER_ADMIN, Role.ADMIN, Role.STAFF)
+  async deleteCustomIcon(@Param('id', ParseUUIDPipe) id: string) {
+    return this.occupationsService.removeCustomIcon(id);
   }
 
   @Post('occupations/seed')
