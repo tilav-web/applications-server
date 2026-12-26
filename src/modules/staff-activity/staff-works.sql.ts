@@ -59,6 +59,9 @@ END`;
 /** Dosye manzilidagi tur: /intelligence/dossier/citizen/<id> */
 const DOSSIER_TYPE = `(regexp_match(a.path, '/dossier/([a-z_]+)/'))[1]`;
 
+/** Aniqlangan jinoyat alohida kiritilmaydi — ishning belgisi, "Kiritgan" soniga ikki marta kirmasin */
+const CREATED_RECORDS = Object.entries(PRIMARY_RECORDS).filter(([t]) => t !== 'detected_crime');
+
 const createdPart = ([type, table]: [string, string]) => `
   SELECT t.user_id, t.created_at AS at, 'created' AS kind, '${type}' AS entity_type,
          t.id::text AS entity_id, NULL::text AS request_id, NULL::uuid AS audit_id
@@ -139,7 +142,7 @@ changed AS (
   WHERE NOT r.creates AND q.kind IS NULL AND COALESCE(q.path, '') !~ '${PERSONAL_PATH}'
 ),
 works AS (
-  ${Object.entries(PRIMARY_RECORDS).map(createdPart).join('\n  UNION ALL')}
+  ${CREATED_RECORDS.map(createdPart).join('\n  UNION ALL')}
   UNION ALL
   SELECT user_id, at, CASE WHEN is_new THEN 'other' ELSE 'changed' END, entity_type, entity_id,
          request_id, NULL

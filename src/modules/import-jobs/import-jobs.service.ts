@@ -25,7 +25,6 @@ import { ApplicationsImportService } from '../applications/import/applications-i
 import { AuditService } from '../audit/audit.service';
 import { runAsJob } from '../audit/audit-context';
 import { CriminalCasesImportService } from '../criminal-cases/criminal-cases-import.service';
-import { DetectedCrimesImportService } from '../detected-crimes/detected-crimes-import.service';
 import { MinioService } from '../minio/minio.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { RecordChangeNotifier } from '../notifications/record-change-notifier.service';
@@ -48,7 +47,7 @@ interface ExcelImportQueuePayload {
   minioKey?: string;
   fileName: string;
   skipErrors: boolean;
-  /** Faqat CRIMINAL_CASES: «Aniqlangan jinoyatlar»ga yoziladigan moddalar */
+  /** Faqat CRIMINAL_CASES: ishlari «Aniqlangan jinoyatlar»ga ham o'tadigan moddalar */
   detectedArticles?: string[];
   currentUser?: JwtAccessPayload;
 }
@@ -61,10 +60,6 @@ const ENTITY_META: Record<ImportJobEntityType, { label: string; linkUrl: string 
   APPLICATIONS: {
     label: 'Arizalar & Murojaatlar',
     linkUrl: '/applications',
-  },
-  DETECTED_CRIMES: {
-    label: 'Aniqlangan Jinoyatlar',
-    linkUrl: '/detected-crimes',
   },
 };
 
@@ -100,7 +95,6 @@ export class ImportJobsService implements OnModuleInit, OnModuleDestroy {
     private readonly notificationsService: NotificationsService,
     private readonly criminalCasesImportService: CriminalCasesImportService,
     private readonly applicationsImportService: ApplicationsImportService,
-    private readonly detectedCrimesImportService: DetectedCrimesImportService,
     @InjectRepository(User)
     private readonly userRepo: Repository<User>,
     @Optional()
@@ -117,13 +111,9 @@ export class ImportJobsService implements OnModuleInit, OnModuleDestroy {
 
   private getStatsDomainsForEntity(entityType: ImportJobEntityType): StatsDomain[] {
     if (entityType === 'CRIMINAL_CASES') {
-      // Import tanlangan moddalarni «Aniqlangan jinoyatlar»ga ham yo'naltirishi mumkin
       return ['criminal_cases', 'applications', 'detected_crimes'];
     }
-    if (entityType === 'APPLICATIONS') {
-      return ['applications'];
-    }
-    return ['detected_crimes'];
+    return ['applications'];
   }
 
   private async invalidateStatsSafely(entityType: ImportJobEntityType): Promise<void> {
@@ -492,8 +482,8 @@ export class ImportJobsService implements OnModuleInit, OnModuleDestroy {
         duration_ms: state.elapsedMs,
         counts: {
           total: state.totalRows,
-          created: state.createdCount + (state.details?.detectedCrimes?.created ?? 0),
-          updated: state.updatedCount + (state.details?.detectedCrimes?.updated ?? 0),
+          created: state.createdCount,
+          updated: state.updatedCount,
           skipped: state.skippedCount,
           failed: state.errorCount,
         },
@@ -552,10 +542,6 @@ export class ImportJobsService implements OnModuleInit, OnModuleDestroy {
       void this.saveState(state, force);
     };
 
-    // Jinoyat ishlari importi aniqlangan jinoyatlar qatorlarini yaratgan/yangilagan bo'lsa (createdCount
-    // ga kirmaydi) kesh baribir yangilanishi kerak.
-    let detectedRowsTouched = false;
-
     try {
       state.status = 'PARSING';
       state.phaseLabel = 'Excel fayli o‘qilmoqda va tahlil qilinmoqda...';
@@ -586,15 +572,9 @@ export class ImportJobsService implements OnModuleInit, OnModuleDestroy {
         state.skippedCount = res.skippedCount;
         state.errorCount = res.errorCount;
         state.caseNumberChangedCount = res.caseNumberChangedCount;
-        detectedRowsTouched =
-          (res.detectedCreatedCount ?? 0) > 0 || (res.detectedUpdatedCount ?? 0) > 0;
         state.details = {
           detectedHeaderRow: res.detectedHeaderRow,
-          detectedCrimes: {
-            created: res.detectedCreatedCount ?? 0,
-            updated: res.detectedUpdatedCount ?? 0,
-          },
-          crossTableConflicts: res.crossTableConflictCount ?? 0,
+          detectedLinked: res.detectedLinkedCount ?? 0,
           changedCases: res.changedCases.slice(0, 100),
           errors: res.errors.slice(0, 100).map((e) => ({
             rowNumber: e.rowNumber,
@@ -602,7 +582,7 @@ export class ImportJobsService implements OnModuleInit, OnModuleDestroy {
             message: e.message,
           })),
         };
-      } else if (entityType === 'APPLICATIONS') {
+      } else {
         const res = await this.applicationsImportService.commit(
           buffer,
           { skipErrors },
@@ -624,39 +604,11 @@ export class ImportJobsService implements OnModuleInit, OnModuleDestroy {
           errorReportBase64: res.errorReportBase64 || null,
           errorReportFileName: res.errorReportFileName || null,
         };
-      } else {
-        const res = await this.detectedCrimesImportService.commit(buffer, currentUser, (progress) =>
-          updateProgress(progress),
-        );
-        state.totalRows = res.totalRows;
-        state.processedRows = res.totalRows;
-        state.createdCount = res.createdCount;
-        state.updatedCount = res.updatedJiCount + res.updatedMetaCount;
-        state.caseNumberChangedCount = res.updatedJiCount;
-        state.skippedCount = res.unchangedCount;
-        state.errorCount = res.failedCount;
-        state.details = {
-          changedCases: res.jiUpdates.slice(0, 100).map((u) => ({
-            id: u.id,
-            old_case_number: u.old_ji_number,
-            new_case_number: u.new_ji_number,
-          })),
-          errors: res.errors.slice(0, 100).map((e) => ({
-            rowNumber: e.rowNumber,
-            ref: e.jiNumber,
-            message: e.messages.join('; '),
-          })),
-        };
       }
 
       // Kesh COMPLETED holati ko'rinishidan OLDIN yangilanadi: mijoz job tugaganini ko'rib statistikani
       // so'raganda eski keshni olmasligi uchun.
-      if (
-        state.createdCount > 0 ||
-        state.updatedCount > 0 ||
-        state.caseNumberChangedCount > 0 ||
-        detectedRowsTouched
-      ) {
+      if (state.createdCount > 0 || state.updatedCount > 0 || state.caseNumberChangedCount > 0) {
         await this.invalidateStatsSafely(entityType);
       }
 
@@ -687,15 +639,12 @@ export class ImportJobsService implements OnModuleInit, OnModuleDestroy {
       });
 
       // Qisman commit qilingan qatorlar bo'lishi mumkin (qatorlar alohida saqlanadi): kesh FAILED
-      // saqlanishidan oldin yangilanadi. Aniqlangan jinoyatlar importida natija qaytmagani uchun
-      // xatoda doim yangilanadi.
+      // saqlanishidan oldin yangilanadi.
       if (
         state.createdCount > 0 ||
         state.updatedCount > 0 ||
         state.caseNumberChangedCount > 0 ||
-        detectedRowsTouched ||
-        entityType === 'CRIMINAL_CASES' ||
-        entityType === 'DETECTED_CRIMES'
+        entityType === 'CRIMINAL_CASES'
       ) {
         await this.invalidateStatsSafely(entityType);
       }
@@ -747,11 +696,8 @@ export class ImportJobsService implements OnModuleInit, OnModuleDestroy {
       const summaryParts: string[] = [`Jami ${state.totalRows} qator`];
       if (state.createdCount > 0) summaryParts.push(`${state.createdCount} ta yangi`);
       if (state.updatedCount > 0) summaryParts.push(`${state.updatedCount} ta yangilandi`);
-      const detected = state.details?.detectedCrimes;
-      if (detected && detected.created + detected.updated > 0)
-        summaryParts.push(
-          `«Aniqlangan jinoyatlar»ga ${detected.created} ta yangi, ${detected.updated} ta yangilandi`,
-        );
+      const detected = state.details?.detectedLinked ?? 0;
+      if (detected > 0) summaryParts.push(`${detected} ta ish «Aniqlangan jinoyatlar»ga o‘tdi`);
       if (state.caseNumberChangedCount > 0)
         summaryParts.push(`${state.caseNumberChangedCount} ta ЖИ raqami o‘zgardi`);
       if (state.skippedCount > 0) summaryParts.push(`${state.skippedCount} ta o‘tkazildi`);

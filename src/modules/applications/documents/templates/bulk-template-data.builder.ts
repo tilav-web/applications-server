@@ -353,7 +353,7 @@ export function buildDetectedCrimesBulkTemplateContext(
 
   let totalDamageNum = 0;
   let solvedCount = 0;
-  let unsolvedCount = 0;
+  const unsolvedCount = 0;
 
   let theftCount = 0;
   const theftDistricts = new Map<string, number>();
@@ -402,8 +402,8 @@ export function buildDetectedCrimesBulkTemplateContext(
     const dmg = Number(dc.estimated_damage || 0);
     totalDamageNum += dmg;
 
-    if (dc.is_solved === true) solvedCount++;
-    else unsolvedCount++;
+    // Aniqlangan jinoyat — fosh etilgan ish; o'zgaruvchilar eski shablonlar uchun qoladi
+    solvedCount++;
 
     const rawDist =
       dc.district?.name ||

@@ -335,15 +335,16 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
         ? await manager
             .getRepository(CriminalCase)
             .findOne({ where: { id, is_deleted: false }, relations })
-        : await manager
-            .getRepository(DetectedCrime)
-            .findOne({ where: { id, is_deleted: false }, relations });
+        : await manager.getRepository(DetectedCrime).findOne({
+            where: { id, is_deleted: false },
+            relations: { criminal_case: relations },
+          });
     if (!record) return null;
     const amount = Number(
-      ('damage_amount' in record ? record.damage_amount : record.estimated_damage) || 0,
+      (record instanceof DetectedCrime ? record.estimated_damage : record.damage_amount) || 0,
     );
     const lines = [
-      'title' in record && record.title ? `Sarlavha: ${record.title}` : '',
+      record instanceof DetectedCrime ? record.title : '',
       record.crime?.article ? `Modda: ${record.crime.article}` : '',
       record.crime_method?.name ? `Usul: ${record.crime_method.name}` : '',
       record.district?.name ? `Hudud: ${record.district.name}` : '',
@@ -588,8 +589,8 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
              AND (d.currency IS NULL OR UPPER(d.currency) = 'UZS')) AS loss,
          (SELECT COUNT(*)::int FROM criminal_cases c WHERE c.is_deleted = false AND c.created_at >= $1
            AND ($2::uuid[] IS NULL OR c.district_id = ANY($2::uuid[]) OR c.cyber_district_id = ANY($2::uuid[]))) AS cases,
-         (SELECT COUNT(*)::int FROM detected_crimes d WHERE d.is_deleted = false AND d.created_at >= $1
-           AND ($2::uuid[] IS NULL OR d.district_id = ANY($2::uuid[]))) AS detected,
+         (SELECT COUNT(*)::int FROM detected_crime_details d WHERE d.is_deleted = false AND d.created_at >= $1
+           AND ($2::uuid[] IS NULL OR d.district_id = ANY($2::uuid[]) OR d.cyber_district_id = ANY($2::uuid[]))) AS detected,
          (SELECT COUNT(*)::int FROM applications a LEFT JOIN application_statuses s ON s.id = a.status_id
            WHERE ${OVERDUE_APP_SQL}
              AND ($2::uuid[] IS NULL OR a.district_id = ANY($2::uuid[]))) AS overdue,
@@ -622,13 +623,28 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
         `SELECT id FROM detected_crimes WHERE is_deleted = false AND closed_at IS NULL AND deadline_at < NOW()`,
       ),
     ]);
+    const caseOf = new Map(
+      detected.length === 0
+        ? []
+        : (
+            await manager.query<Array<{ id: string; case_id: string }>>(
+              `SELECT id, criminal_case_id AS case_id FROM detected_crimes WHERE id = ANY($1::uuid[])`,
+              [detected],
+            )
+          ).map((r) => [r.id, r.case_id] as const),
+    );
+    const counted = new Set<string>();
     const out = new Map<string, { fresh: number; overdue: number }>();
     const add = async (
       kind: ResponsibilityEntityType,
       ids: string[],
       field: 'fresh' | 'overdue',
     ) => {
-      for (const { user_id } of await this.responsibilityMatch.findMatches(kind, ids)) {
+      for (const { user_id, record_id } of await this.responsibilityMatch.findMatches(kind, ids)) {
+        // Ish va uning «Aniqlangan» yozuvi — bitta voqea, bir marta sanaladi
+        const event = `${field}|${user_id}|${caseOf.get(record_id) ?? record_id}`;
+        if (counted.has(event)) continue;
+        counted.add(event);
         const row = out.get(user_id) ?? { fresh: 0, overdue: 0 };
         row[field]++;
         out.set(user_id, row);
@@ -893,26 +909,26 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
         type = 'SLA_WARNING';
         priority = 'WARNING';
         title = `Muddat yaqinlashmoqda: Aniqlangan jinoyat ${code}`;
-        message = `Sarlavha: ${dc.title}\nHudud: ${districtName}\nHolat: ${statusName}\nProtsessual muddat: ${deadlineStr}`;
+        message = `${dc.title}\nHudud: ${districtName}\nHolat: ${statusName}\nProtsessual muddat: ${deadlineStr}`;
       } else if (stage === 'URGENT_24H') {
         addUsers(responsible);
         type = 'SLA_WARNING';
         priority = 'WARNING';
         title = `Shoshilinch! 24 soat qoldi: Aniqlangan jinoyat ${code}`;
-        message = `Sarlavha: ${dc.title}\nHudud: ${districtName}\nMuddat tugash vaqti: ${deadlineStr}`;
+        message = `${dc.title}\nHudud: ${districtName}\nMuddat tugash vaqti: ${deadlineStr}`;
       } else if (stage === 'OVERDUE_0H') {
         addUsers(responsible);
         addUsers(await this.findUsersByRoles([Role.BOSS]));
         type = 'SLA_OVERDUE';
         priority = 'CRITICAL';
         title = `Muddat tugadi (Kechikish): Aniqlangan jinoyat ${code}`;
-        message = `Sarlavha: ${dc.title}\nHudud: ${districtName}\nBelgilangan muddat (${deadlineStr}) yakunlandi! Rahbar nazoratiga o‘tkazildi.`;
+        message = `${dc.title}\nHudud: ${districtName}\nBelgilangan muddat (${deadlineStr}) yakunlandi! Rahbar nazoratiga o‘tkazildi.`;
       } else {
         addUsers(await this.findUsersByRoles([Role.BOSS, Role.SUPER_ADMIN]));
         type = 'SLA_OVERDUE';
         priority = 'CRITICAL';
         title = `ESKALATSIYA (Muddati o‘tgan): Aniqlangan jinoyat ${code}`;
-        message = `Sarlavha: ${dc.title}\nHudud: ${districtName}\nMuddat: ${deadlineStr} dan beri yopilmagan!`;
+        message = `${dc.title}\nHudud: ${districtName}\nMuddat: ${deadlineStr} dan beri yopilmagan!`;
       }
 
       for (const u of recipientMap.values()) {

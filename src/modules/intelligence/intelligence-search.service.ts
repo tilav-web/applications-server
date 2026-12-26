@@ -950,7 +950,7 @@ export class IntelligenceSearchService extends IntelligenceBaseService {
         suspect_tree: unknown;
       }> = await this.detectedCrimeRepo.manager.query(
         `SELECT dc.id, dc.channel_or_source_url, dc.suspect_tree
-         FROM detected_crimes dc
+         FROM detected_crime_details dc
          WHERE dc.is_deleted = false
            AND (
              (dc.channel_or_source_url IS NOT NULL AND LOWER(dc.channel_or_source_url) LIKE ANY($1::text[]))
@@ -982,14 +982,20 @@ export class IntelligenceSearchService extends IntelligenceBaseService {
     const permCtx = await this.getUserPermissionsContext(currentUser);
     const crimes = await this.detectedCrimeRepo.find({
       where: { id: In(dcIds), is_deleted: false },
-      relations: { district: true, crime: true, crime_status: true, application_status: true },
+      relations: {
+        criminal_case: { district: true, crime: true },
+        crime_status: true,
+        application_status: true,
+      },
       order: { detected_at: 'DESC' },
     });
 
     return crimes.map((dc) => {
       const restricted =
         permCtx.isDistrictOfficer &&
-        (!dc.district_id || !permCtx.assignedDistrictIds.includes(dc.district_id));
+        ![dc.district_id, dc.cyber_district_id].some(
+          (d) => !!d && permCtx.assignedDistrictIds.includes(d),
+        );
       return {
         id: dc.id,
         case_number: restricted ? 'Boshqa tuman ishi' : dc.case_number || dc.kusp_number || null,

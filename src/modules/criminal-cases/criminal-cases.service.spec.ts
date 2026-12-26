@@ -45,6 +45,24 @@ describe('CriminalCasesService', () => {
         };
         return qb;
       }),
+      manager: {} as Record<string, unknown>,
+    };
+    const txManager = {
+      query: jest.fn(() => Promise.resolve([])),
+      createQueryBuilder: () => criminalCaseRepo.createQueryBuilder(),
+      getRepository: (entity: { name: string }) =>
+        entity.name === 'Application'
+          ? applicationRepo
+          : entity.name === 'ApplicationStatusHistory'
+            ? statusHistoryRepo
+            : Object.assign(criminalCaseRepo, {
+                manager: { ...criminalCaseRepo.manager, ...txManager },
+              }),
+    };
+    criminalCaseRepo.manager = {
+      // Kartochkada ko'rinadigan «Aniqlangan» bog'lanishi
+      getRepository: () => ({ findOne: () => Promise.resolve(null) }),
+      transaction: (fn: (m: unknown) => Promise<unknown>) => fn(txManager),
     };
 
     const applicationRepo = {
@@ -339,6 +357,7 @@ describe('CriminalCasesService', () => {
         createQueryBuilder: jest.fn(),
       };
       criminalCaseRepo.manager = {
+        getRepository: () => ({ findOne: () => Promise.resolve(null) }),
         transaction: (fn: (m: unknown) => Promise<unknown>) => fn(manager),
       };
       return { updates };

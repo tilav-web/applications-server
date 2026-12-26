@@ -103,16 +103,18 @@ const FULL_APPLICATION_RELATIONS: FindOptionsRelations<Application> = {
 };
 
 const FULL_DETECTED_CRIME_RELATIONS: FindOptionsRelations<DetectedCrime> = {
-  crime: true,
-  crime_method: true,
-  district: true,
-  cyber_district: true,
-  neighborhood: true,
+  criminal_case: {
+    crime: true,
+    crime_method: true,
+    district: true,
+    cyber_district: true,
+    neighborhood: true,
+    investigating_organ: true,
+    investigator: true,
+  },
   detection_source: true,
   crime_status: true,
   application_status: true,
-  investigating_organ: true,
-  investigator: true,
   suspects: { citizen: { district: true, neighborhood: true } },
   evidences: { seized_from_citizen: true },
 };
@@ -217,14 +219,16 @@ export class DocumentsService {
   }
 
   private async assertActorDistrictAccess(
-    targetDistrictId: string | null | undefined,
+    target: string | null | undefined | Array<string | null>,
     user?: DocumentActor | null,
   ): Promise<void> {
     if (!user?.sub || !isDistrictScopedRole(user.role)) return;
     const allowed = await getAllowedDistrictIds(this.usersRepository, user as JwtAccessPayload);
+    // Jinoyat ishida ikki tuman bo'lishi mumkin: biri biriktirilgan bo'lsa yetarli
+    const ids = Array.isArray(target) ? target : [target];
     assertDistrictAccess(
       allowed,
-      targetDistrictId,
+      ids.find((d) => !!d && allowed?.includes(d)) ?? ids[0],
       "Siz faqat o'zingizga biriktirilgan tuman(lar) hujjatlariga kira olasiz",
     );
   }
@@ -456,11 +460,12 @@ export class DocumentsService {
   ): Promise<ApplicationDocument> {
     const crime = await this.detectedCrimeRepo.findOne({
       where: { id: detectedCrimeId, is_deleted: false },
+      relations: { criminal_case: true },
     });
     if (!crime) {
       throw new NotFoundException(`Aniqlangan jinoyat (ID: ${detectedCrimeId}) topilmadi`);
     }
-    await this.assertActorDistrictAccess(crime.district_id, user);
+    await this.assertActorDistrictAccess([crime.district_id, crime.cyber_district_id], user);
     const createdById = await this.resolveActorUserId(user);
 
     const code = crime.case_number || 'AJ-YANGI';
@@ -516,11 +521,12 @@ export class DocumentsService {
   ): Promise<ApplicationDocument> {
     const crime = await this.detectedCrimeRepo.findOne({
       where: { id: detectedCrimeId, is_deleted: false },
+      relations: { criminal_case: true },
     });
     if (!crime) {
       throw new NotFoundException(`Aniqlangan jinoyat (ID: ${detectedCrimeId}) topilmadi`);
     }
-    await this.assertActorDistrictAccess(crime.district_id, user);
+    await this.assertActorDistrictAccess([crime.district_id, crime.cyber_district_id], user);
     const createdById = await this.resolveActorUserId(user);
     if (!file) {
       throw new BadRequestException('Fayl yuborilmadi');
@@ -574,12 +580,12 @@ export class DocumentsService {
     if (isDistrictScopedRole(user?.role)) {
       const crime = await this.detectedCrimeRepo.findOne({
         where: { id: detectedCrimeId, is_deleted: false },
-        select: { id: true, district_id: true },
+        relations: { criminal_case: true },
       });
       if (!crime) {
         throw new NotFoundException(`Aniqlangan jinoyat (ID: ${detectedCrimeId}) topilmadi`);
       }
-      await this.assertActorDistrictAccess(crime.district_id, user);
+      await this.assertActorDistrictAccess([crime.district_id, crime.cyber_district_id], user);
     }
 
     return this.documentsRepository.find({
@@ -1134,7 +1140,7 @@ export class DocumentsService {
       throw new NotFoundException(`Aniqlangan jinoyat (ID: ${detectedCrimeId}) topilmadi`);
     }
 
-    await this.assertActorDistrictAccess(crime.district_id, user);
+    await this.assertActorDistrictAccess([crime.district_id, crime.cyber_district_id], user);
 
     if (templateId === 'blank') {
       return {
@@ -1224,7 +1230,7 @@ export class DocumentsService {
       throw new NotFoundException(`Aniqlangan jinoyat (ID: ${detectedCrimeId}) topilmadi`);
     }
 
-    await this.assertActorDistrictAccess(crime.district_id, user);
+    await this.assertActorDistrictAccess([crime.district_id, crime.cyber_district_id], user);
 
     const officerUser = await this.resolveActorUser(user);
     const mergedCustomData: Record<string, string> = {};
@@ -1570,6 +1576,7 @@ export class DocumentsService {
       const filters = dto.filters || {};
       const qb = this.detectedCrimeRepo
         .createQueryBuilder('dc')
+        .innerJoin('dc.criminal_case', 'cc')
         .select(['dc.id', 'dc.detected_at', 'dc.created_at'])
         .where('dc.is_deleted = false');
 
@@ -1577,11 +1584,14 @@ export class DocumentsService {
         if (allowedDistrictIds.length === 0) {
           throw new BadRequestException('Sizga biriktirilgan tuman topilmadi');
         }
-        qb.andWhere('dc.district_id IN (:...allowedDistrictIds)', { allowedDistrictIds });
+        qb.andWhere(
+          '(cc.district_id IN (:...allowedDistrictIds) OR cc.cyber_district_id IN (:...allowedDistrictIds))',
+          { allowedDistrictIds },
+        );
       }
 
       if (typeof filters.district_id === 'string' && filters.district_id.trim()) {
-        qb.andWhere('dc.district_id = :district_id', { district_id: filters.district_id.trim() });
+        qb.andWhere('cc.district_id = :district_id', { district_id: filters.district_id.trim() });
       }
       if (typeof filters.detection_source_id === 'string' && filters.detection_source_id.trim()) {
         qb.andWhere('dc.detection_source_id = :sourceId', {
@@ -1599,17 +1609,12 @@ export class DocumentsService {
         });
       }
       if (typeof filters.investigator_id === 'string' && filters.investigator_id.trim()) {
-        qb.andWhere('dc.investigator_id = :invId', { invId: filters.investigator_id.trim() });
-      }
-      if (filters.is_solved === 'true' || filters.is_solved === true) {
-        qb.andWhere('dc.is_solved = true');
-      } else if (filters.is_solved === 'false' || filters.is_solved === false) {
-        qb.andWhere('dc.is_solved = false');
+        qb.andWhere('cc.investigator_id = :invId', { invId: filters.investigator_id.trim() });
       }
       if (typeof filters.search === 'string' && filters.search.trim()) {
         const s = `%${escapeLikePattern(filters.search.toLowerCase().trim())}%`;
         qb.andWhere(
-          "(LOWER(dc.title) LIKE :s OR LOWER(COALESCE(dc.description, '')) LIKE :s OR LOWER(COALESCE(dc.case_number, '')) LIKE :s OR LOWER(COALESCE(dc.kusp_number, '')) LIKE :s)",
+          "(LOWER(COALESCE(cc.fabula, '')) LIKE :s OR LOWER(cc.case_number) LIKE :s OR LOWER(COALESCE(dc.case_number, '')) LIKE :s OR LOWER(COALESCE(dc.kusp_number, '')) LIKE :s)",
           { s },
         );
       }
@@ -1660,7 +1665,8 @@ export class DocumentsService {
       for (const c of loadedCrimes) {
         assertDistrictAccess(
           allowedDistrictIds,
-          c.district_id,
+          [c.cyber_district_id, c.district_id].find((d) => !!d && allowedDistrictIds.includes(d)) ??
+            c.district_id,
           "Siz faqat o'zingizga biriktirilgan tuman(lar) jinoyatlaridan yig'ma hisobot yarata olasiz",
         );
       }

@@ -64,7 +64,6 @@ describe('ImportJobsService', () => {
       notificationsService as never,
       criminalCasesImportService as never,
       {} as never,
-      {} as never,
       userRepo as never,
     );
 
@@ -119,7 +118,6 @@ describe('ImportJobsService', () => {
       notificationsService as never,
       { importExcel: jest.fn().mockRejectedValue(new Error('Buzilgan Excel sarlavhasi')) } as never,
       {} as never,
-      {} as never,
       { findOne: jest.fn(() => Promise.resolve({ id: 'u-1', auth_id: 'auth-1' })) } as never,
     );
 
@@ -164,7 +162,6 @@ describe('ImportJobsService', () => {
       { notifyUser } as never,
       {} as never,
       {} as never,
-      {} as never,
       { findOne: jest.fn(() => Promise.resolve({ id: 'u-1' })) } as never,
     );
     const internals = service as unknown as {
@@ -193,7 +190,6 @@ describe('ImportJobsService', () => {
       { get: jest.fn(() => '') } as never,
       { get: jest.fn(), set: jest.fn() } as never,
       { notifyUser: jest.fn() } as never,
-      {} as never,
       {} as never,
       {} as never,
       { findOne: jest.fn() } as never,
@@ -231,7 +227,6 @@ describe('ImportJobsService', () => {
       { get: jest.fn(() => '') } as never,
       redisService as never,
       { notifyUser: jest.fn() } as never,
-      {} as never,
       {} as never,
       {} as never,
       { findOne: jest.fn(() => Promise.resolve({ id: 'u-1', auth_id: 'auth-1' })) } as never,
@@ -288,7 +283,7 @@ describe('ImportJobsService', () => {
     expect(adminView.jobId).toBe('job-multi');
   });
 
-  it('invalidates detected_crimes too when a criminal-cases import only created/updated detected rows', async () => {
+  it('invalidates detected_crimes too after a criminal-cases import', async () => {
     const redisStore = new Map<string, string>();
     const redisService = {
       get: jest.fn((k: string) => Promise.resolve(redisStore.get(k) ?? null)),
@@ -319,9 +314,8 @@ describe('ImportJobsService', () => {
             detectedHeaderRow: 5,
             totalRows: 1,
             createdCount: 0,
-            updatedCount: 0,
-            detectedCreatedCount: 1,
-            detectedUpdatedCount: 0,
+            updatedCount: 1,
+            detectedLinkedCount: 1,
             caseNumberChangedCount: 0,
             skippedCount: 0,
             errorCount: 0,
@@ -330,7 +324,6 @@ describe('ImportJobsService', () => {
           }),
         ),
       } as never,
-      {} as never,
       {} as never,
       { findOne: jest.fn(() => Promise.resolve({ id: 'u-1', auth_id: 'auth-1' })) } as never,
       undefined,
@@ -352,8 +345,8 @@ describe('ImportJobsService', () => {
     );
   });
 
-  describe('stats invalidation ordering for detected-crimes imports', () => {
-    function build(detectedCommit: () => Promise<unknown>) {
+  describe('stats invalidation ordering', () => {
+    function build(importExcel: () => Promise<unknown>) {
       const events: string[] = [];
       const redisService = {
         get: jest.fn(() => Promise.resolve(null)),
@@ -383,9 +376,8 @@ describe('ImportJobsService', () => {
         { get: jest.fn(() => '') } as never,
         redisService as never,
         notificationsService as never,
+        { importExcel: jest.fn(importExcel) } as never,
         {} as never,
-        {} as never,
-        { commit: jest.fn(detectedCommit) } as never,
         { findOne: jest.fn(() => Promise.resolve({ id: 'u-1', auth_id: 'auth-1' })) } as never,
         undefined,
         statsCache as never,
@@ -395,43 +387,45 @@ describe('ImportJobsService', () => {
 
     const commitOk = () =>
       Promise.resolve({
+        detectedHeaderRow: 1,
         totalRows: 1,
         createdCount: 1,
-        updatedJiCount: 0,
-        updatedMetaCount: 0,
-        unchangedCount: 0,
-        failedCount: 0,
-        jiUpdates: [],
+        updatedCount: 0,
+        detectedLinkedCount: 0,
+        caseNumberChangedCount: 0,
+        skippedCount: 0,
+        errorCount: 0,
+        changedCases: [],
         errors: [],
       });
 
     it('invalidates stats BEFORE the job is saved as COMPLETED', async () => {
       const { service, events, statsCache, notifiedPromise } = build(commitOk);
       await service.enqueueImport({
-        entityType: 'DETECTED_CRIMES',
+        entityType: 'CRIMINAL_CASES',
         buffer: Buffer.from([0x50, 0x4b, 0x03, 0x04]),
-        fileName: 'dc.xlsx',
+        fileName: 'cc.xlsx',
         currentUser: { sub: 'auth-1', role: Role.ADMIN } as never,
       });
       await notifiedPromise;
       await (service as unknown as { fallbackChain: Promise<void> }).fallbackChain;
 
       expect(statsCache.invalidate).toHaveBeenCalledWith(
-        ['detected_crimes'],
+        expect.arrayContaining(['criminal_cases', 'detected_crimes']),
         expect.objectContaining({ reason: 'excel_import' }),
       );
       expect(events.indexOf('invalidate')).toBeGreaterThanOrEqual(0);
       expect(events.indexOf('invalidate')).toBeLessThan(events.indexOf('save:COMPLETED'));
     });
 
-    it('invalidates stats BEFORE saving FAILED when a detected-crimes import fails after partial commit', async () => {
+    it('invalidates stats BEFORE saving FAILED when an import fails after partial commit', async () => {
       const { service, events, statsCache, notifiedPromise } = build(() =>
         Promise.reject(new Error('connection lost mid-import')),
       );
       await service.enqueueImport({
-        entityType: 'DETECTED_CRIMES',
+        entityType: 'CRIMINAL_CASES',
         buffer: Buffer.from([0x50, 0x4b, 0x03, 0x04]),
-        fileName: 'dc.xlsx',
+        fileName: 'cc.xlsx',
         currentUser: { sub: 'auth-1', role: Role.ADMIN } as never,
       });
       await notifiedPromise;
@@ -486,7 +480,6 @@ describe('ImportJobsService', () => {
       redisService as never,
       notificationsService as never,
       criminalCasesImportService as never,
-      {} as never,
       {} as never,
       { findOne: jest.fn(() => Promise.resolve({ id: 'u-1', auth_id: 'auth-1' })) } as never,
       undefined,

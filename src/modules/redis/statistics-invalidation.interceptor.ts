@@ -83,7 +83,7 @@ export function resolveStatsDomainsForMutation(method: string, rawPath: string):
     return ['applications', 'detected_crimes'];
   }
   if (path === '/criminal-cases' || path.startsWith('/criminal-cases/')) {
-    return ['criminal_cases', 'applications'];
+    return ['criminal_cases', 'applications', 'detected_crimes'];
   }
   if (path === '/detected-crimes' || path.startsWith('/detected-crimes/')) {
     return ['detected_crimes'];

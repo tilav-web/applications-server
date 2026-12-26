@@ -22,6 +22,7 @@ const SECRET = 'uvd_onlyoffice_dev_secret_key_2026';
 function createMockBulkQb(matchedItems: Array<{ id: string }> = []) {
   const qb = {
     leftJoin: jest.fn(),
+    innerJoin: jest.fn(),
     select: jest.fn(),
     where: jest.fn(),
     andWhere: jest.fn(),
@@ -31,6 +32,7 @@ function createMockBulkQb(matchedItems: Array<{ id: string }> = []) {
     getMany: jest.fn().mockResolvedValue(matchedItems),
   };
   qb.leftJoin.mockReturnValue(qb);
+  qb.innerJoin.mockReturnValue(qb);
   qb.select.mockReturnValue(qb);
   qb.where.mockReturnValue(qb);
   qb.andWhere.mockReturnValue(qb);
@@ -362,7 +364,16 @@ describe('DocumentsService', () => {
   describe('Bulk .docx Generation (bulkGenerateApplicationsDocx & bulkGenerateDetectedCrimesDocx)', () => {
     it('limits a filter-mode report to the caller’s own records when mine=1', async () => {
       const qb: Record<string, jest.Mock> = {};
-      for (const m of ['leftJoin', 'select', 'where', 'andWhere', 'orderBy', 'addOrderBy', 'take'])
+      for (const m of [
+        'leftJoin',
+        'innerJoin',
+        'select',
+        'where',
+        'andWhere',
+        'orderBy',
+        'addOrderBy',
+        'take',
+      ])
         qb[m] = jest.fn(() => qb);
       qb.getMany = jest.fn().mockResolvedValue([]);
       const match = { applyMineFilter: jest.fn().mockResolvedValue(undefined) };
@@ -537,16 +548,15 @@ describe('DocumentsService', () => {
           templateId: 'tpl-dc-bulk',
           script: 'krill',
           selectionMode: 'filter',
-          filters: { district_id: 'dist-1', is_solved: 'true' },
+          filters: { district_id: 'dist-1' },
           reportDate: '2026-12-02',
         },
         { sub: 'admin-1', role: Role.ADMIN },
       );
 
-      expect(qb.andWhere).toHaveBeenCalledWith('dc.district_id = :district_id', {
+      expect(qb.andWhere).toHaveBeenCalledWith('cc.district_id = :district_id', {
         district_id: 'dist-1',
       });
-      expect(qb.andWhere).toHaveBeenCalledWith('dc.is_solved = true');
       expect(res.count).toBe(2);
       expect(res.fileName).toContain('02.12.2026');
     });

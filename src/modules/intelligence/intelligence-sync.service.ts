@@ -986,6 +986,7 @@ export class IntelligenceSyncService {
     const dc = await this.detectedCrimeRepo.findOne({
       where: { id: crimeId },
       relations: {
+        criminal_case: true,
         suspects: { citizen: true },
         evidences: true,
       },

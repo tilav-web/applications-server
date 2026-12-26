@@ -859,15 +859,17 @@ export class TemplatesManagementService implements OnApplicationBootstrap {
         crimeEntity = await this.detectedCrimeRepo.findOne({
           where: { id: detectedCrimeId, is_deleted: false },
           relations: {
-            crime: true,
-            crime_method: true,
-            district: true,
-            cyber_district: true,
-            neighborhood: true,
+            criminal_case: {
+              crime: true,
+              crime_method: true,
+              district: true,
+              cyber_district: true,
+              neighborhood: true,
+              investigating_organ: true,
+              investigator: true,
+            },
             detection_source: true,
             crime_status: true,
-            investigating_organ: true,
-            investigator: true,
             suspects: { citizen: { district: true, neighborhood: true } },
             evidences: { seized_from_citizen: true },
           },
@@ -880,7 +882,9 @@ export class TemplatesManagementService implements OnApplicationBootstrap {
           );
           assertDistrictAccess(
             allowedDistrictIds,
-            crimeEntity.district_id,
+            [crimeEntity.cyber_district_id, crimeEntity.district_id].find(
+              (d) => !!d && allowedDistrictIds?.includes(d),
+            ) ?? crimeEntity.district_id,
             "Siz faqat o'zingizga biriktirilgan tuman jinoyatidan shablon sinay olasiz",
           );
         }

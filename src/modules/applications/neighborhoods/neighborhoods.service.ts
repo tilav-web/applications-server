@@ -490,9 +490,9 @@ export class NeighborhoodsService implements OnApplicationBootstrap {
         { table: 'citizens', column: 'neighborhood_id', label: 'fuqaro' },
         { table: 'workplaces', column: 'neighborhood_id', label: 'ish joyi / tashkilot' },
         {
-          table: 'detected_crimes',
+          table: 'criminal_cases',
           column: 'neighborhood_id',
-          label: 'aniqlangan jinoyat',
+          label: 'jinoyat ishi',
           extraWhere: 'is_deleted = false',
         },
       ],

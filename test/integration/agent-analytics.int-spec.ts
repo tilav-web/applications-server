@@ -345,12 +345,7 @@ describe('Real PostgreSQL Agent Deep Analytics (Fraudsters, Clusters, Hidden Lin
     // Silo 3: Detected Crime linked to citizenSuspectOwner
     const dc1 = await dcRepo.save(
       dcRepo.create({
-        title: 'Uyushgan APK guruhi aniqlandi',
-        district_id: districtA.id,
-        crime_id: crime168.id,
-        crime_method_id: methodApk.id,
-        estimated_damage: 30_000_000,
-        is_solved: true,
+        criminal_case_id: cc1.id,
         detected_at: recentDate,
       }),
     );

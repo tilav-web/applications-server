@@ -274,33 +274,42 @@ describe('Real PostgreSQL Map Stats, Reports, Search & MinIO SQL Fallback', () =
     ]);
 
     // Detected crimes
-    await dcRepo.save([
-      dcRepo.create({
-        title: 'Aniqlangan firibgarlik',
+    const solvedCases = await ccRepo.save([
+      ccRepo.create({
         case_number: 'DC-INT-001',
-        detected_at: now,
+        is_solved: true,
+        // Ish sanasi hisobot davridan tashqarida: jinoyat ishlari sonlariga aralashmaydi
+        initiated_at: new Date('2020-01-15T00:00:00Z'),
         district_id: districtA.id,
         neighborhood_id: neighborhoodA.id,
         crime_id: crimeFraud.id,
-        estimated_damage: 1_200_000,
+        damage_amount: '1200000',
+        damage_currency: 'UZS',
       }),
-      dcRepo.create({
-        title: "Aniqlangan o'g'rilik",
+      ccRepo.create({
         case_number: 'DC-INT-002',
-        detected_at: now,
+        is_solved: true,
+        initiated_at: new Date('2020-01-15T00:00:00Z'),
         district_id: districtA.id,
         crime_id: crimeTheft.id,
-        estimated_damage: 800_000,
+        damage_amount: '800000',
+        damage_currency: 'UZS',
       }),
-      dcRepo.create({
-        title: 'Aniqlangan boshqa kiberjinoyat',
+      ccRepo.create({
         case_number: 'DC-INT-003',
-        detected_at: now,
+        is_solved: true,
+        initiated_at: new Date('2020-01-15T00:00:00Z'),
         district_id: districtB.id,
         crime_id: crimeOther.id,
-        estimated_damage: 450_000,
+        damage_amount: '450000',
+        damage_currency: 'UZS',
       }),
     ]);
+    await dcRepo.save(
+      solvedCases.map((c) =>
+        dcRepo.create({ criminal_case_id: c.id, case_number: c.case_number, detected_at: now }),
+      ),
+    );
 
     // Seed District Officer bound ONLY to districtA for RBAC/IDOR checks
     const officerAuthRecord = await authRepo.save(

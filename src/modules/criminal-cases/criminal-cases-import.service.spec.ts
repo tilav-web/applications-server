@@ -302,51 +302,23 @@ describe('CriminalCasesImportService & Utils', () => {
       ),
     };
 
-    const storedDetected: Array<{
-      id: string;
-      external_stat_id: string | null;
-      case_number: string | null;
-      decision_number?: string | null;
-      previous_decision_numbers?: Array<{ number: string }>;
-      district_id?: string | null;
-      description?: string | null;
-      crime_gravity?: string | null;
-      sector?: number | null;
-      is_deleted: boolean;
-    }> = [];
-    let ajSeq = 0;
-    const detectedCrimeRepo = {
+    // Bog'lanish SQL'i haqiqiy bazada case-import-routing.int-spec.ts da tekshiriladi
+    const linkSyncs: Array<{ caseId: string; source: string }> = [];
+    Object.assign(criminalCaseRepo, {
       manager: {
-        getRepository: () => ({ findOne: () => Promise.resolve({ id: 'status-1' }) }),
+        query: jest.fn(() => Promise.resolve([])),
         transaction: (run: (m: unknown) => Promise<unknown>) =>
           run({
-            query: (sql: string) =>
-              Promise.resolve(sql.includes('MAX(') ? [{ max_seq: ajSeq++ }] : []),
-            save: (e: (typeof storedDetected)[number]) => detectedCrimeRepo.save(e),
+            getRepository: () => criminalCaseRepo,
+            query: (sql: string, params: unknown[]) => {
+              if (sql.includes('SET is_deleted = true')) {
+                linkSyncs.push({ caseId: (params[0] as string[])[0], source: String(params[2]) });
+              }
+              return Promise.resolve([]);
+            },
           }),
       },
-      findOne: jest.fn(({ where }: { where: Record<string, unknown> }) => {
-        const ext = where.external_stat_id;
-        if (typeof ext === 'string') {
-          return Promise.resolve(
-            storedDetected.find((d) => d.external_stat_id === ext && !d.is_deleted) || null,
-          );
-        }
-        return Promise.resolve(null);
-      }),
-      find: jest.fn(() => Promise.resolve([])),
-      create: jest.fn((data: Record<string, unknown>) => ({
-        id: `dc-${seq++}`,
-        is_deleted: false,
-        ...data,
-      })),
-      save: jest.fn((entity: (typeof storedDetected)[number]) => {
-        const idx = storedDetected.findIndex((d) => d.id === entity.id);
-        if (idx >= 0) storedDetected[idx] = { ...entity };
-        else storedDetected.push({ ...entity });
-        return Promise.resolve(entity);
-      }),
-    };
+    });
 
     const service = new CriminalCasesImportService(
       criminalCaseRepo as never,
@@ -357,14 +329,12 @@ describe('CriminalCasesImportService & Utils', () => {
       userRepo as never,
       organsService as never,
       investigatorsService as never,
-      undefined,
-      detectedCrimeRepo as never,
     );
 
     return {
       service,
       storedCases,
-      storedDetected,
+      linkSyncs,
       storedDistricts,
       storedCrimes,
       syncedUpdates,
@@ -461,26 +431,7 @@ describe('CriminalCasesImportService & Utils', () => {
     expect(storedCases.map((c) => c.external_stat_id)).toEqual(['5877663', '5877664']);
   });
 
-  describe('article routing to detected crimes (no cross-table duplicates)', () => {
-    const ARTICLE_KEY = '168-modda';
-
-    it('routes selected article rows to detected crimes and counts them in progress', async () => {
-      const { service, storedCases, storedDetected } = createHarness();
-      const progress: number[] = [];
-      const res = await service.importExcel(
-        await makeWorkbookBuffer('ID1', 'Янги', 111),
-        { sub: 'auth-1' } as never,
-        (p) => progress.push(p.processedRows),
-        { detectedArticles: [ARTICLE_KEY] },
-      );
-      expect(res.detectedCreatedCount).toBe(1);
-      expect(res.createdDetectedIds).toHaveLength(1);
-      expect(storedDetected).toHaveLength(1);
-      expect(storedCases).toHaveLength(0);
-      // `continue` bilan o'tilgan qator ham progressda hisoblanadi
-      expect(progress).toContain(1);
-    });
-
+  describe('chosen articles become «Aniqlangan»', () => {
     const makeEpisodes = async (jiNumber: string, article = '278/8-модда') => {
       const wb = new ExcelJS.Workbook();
       const ws = wb.addWorksheet('Sheet');
@@ -491,50 +442,32 @@ describe('CriminalCasesImportService & Utils', () => {
       ws.addRow(['Жами', null, null, null, null, null, null]);
       return Buffer.from(await wb.xlsx.writeBuffer());
     };
+    const user = { sub: 'auth-1' } as never;
 
-    it('keeps every episode of one J.I. number: it goes to decision_number, the inner code stays unique', async () => {
-      const { service, storedCases, storedDetected } = createHarness();
-      const preview = await service.previewArticles(await makeEpisodes('J-55'));
-      const key = preview.articles.find((a) => a.label.startsWith('278/8'))!.key;
-      expect(preview.totalRows).toBe(3);
+    it.each(['278/8-модда', ''])(
+      'writes every row as a criminal case and marks the chosen group (%s)',
+      async (article) => {
+        const { service, storedCases, linkSyncs } = createHarness();
+        const file = await makeEpisodes('J-55', article);
+        const preview = await service.previewArticles(file);
+        const group = preview.articles.find((a) => a.count === 2)!;
+        expect(preview.totalRows).toBe(3);
 
-      const res = await service.importExcel(
-        await makeEpisodes('J-55'),
-        { sub: 'auth-1' } as never,
-        undefined,
-        { detectedArticles: [key] },
-      );
-      expect(res.errors).toEqual([]);
-      expect(res.detectedCreatedCount).toBe(2);
-      expect(storedCases).toHaveLength(1);
-      expect(storedDetected.map((d) => d.decision_number)).toEqual(['J-55', 'J-55']);
-      expect(new Set(storedDetected.map((d) => d.case_number)).size).toBe(2);
-      expect(storedDetected[0].case_number).toMatch(/^AJ-\d{4}-0001$/);
-      expect(storedDetected[0].sector).toBe(2);
-    });
+        const res = await service.importExcel(file, user, undefined, {
+          detectedArticles: [group.key],
+        });
+        expect(res.errors).toEqual([]);
+        expect(res.createdCount).toBe(3);
+        expect(storedCases.map((c) => c.is_solved)).toEqual([true, true, false]);
+        expect(linkSyncs.map((l) => l.source)).toEqual(['ARTICLE', 'ARTICLE']);
+      },
+    );
 
-    it('updates routed rows on re-import and keeps the old J.I. number in history', async () => {
-      const { service, storedDetected } = createHarness();
-      const opts = { detectedArticles: ['278/8-modda'] };
-      const user = { sub: 'auth-1' } as never;
-      await service.importExcel(await makeEpisodes('ID-1'), user, undefined, opts);
-      const res = await service.importExcel(await makeEpisodes('J-55'), user, undefined, opts);
-      expect(res.detectedCreatedCount).toBe(0);
-      expect(res.detectedUpdatedCount).toBe(2);
-      expect(storedDetected).toHaveLength(2);
-      expect(storedDetected[0].decision_number).toBe('J-55');
-      expect(storedDetected[0].previous_decision_numbers?.[0].number).toBe('ID-1');
-    });
-
-    it('routes rows without an article when that group is chosen', async () => {
-      const { service, storedDetected } = createHarness();
-      const file = await makeEpisodes('J-55', '');
-      const preview = await service.previewArticles(file);
-      const group = preview.articles.find((a) => a.count === 2)!;
-      await service.importExcel(file, { sub: 'auth-1' } as never, undefined, {
-        detectedArticles: [group.key],
-      });
-      expect(storedDetected).toHaveLength(2);
+    it('marks nothing when no article is chosen', async () => {
+      const { service, storedCases, linkSyncs } = createHarness();
+      await service.importExcel(await makeEpisodes('J-55'), user);
+      expect(storedCases).toHaveLength(3);
+      expect(linkSyncs).toEqual([]);
     });
 
     it('parses the chosen articles from the upload form', () => {
@@ -542,46 +475,8 @@ describe('CriminalCasesImportService & Utils', () => {
       expect(parseDetectedArticles('168-modda, 169-modda')).toEqual(['168-modda', '169-modda']);
       expect(parseDetectedArticles(' ')).toBeUndefined();
     });
-
-    it('skips routing when the same stat ID already exists as a criminal case', async () => {
-      const { service, storedCases, storedDetected } = createHarness();
-      await service.importExcel(await makeWorkbookBuffer('ID1', 'Янги', 222), {
-        sub: 'auth-1',
-      } as never);
-      expect(storedCases).toHaveLength(1);
-
-      const res = await service.importExcel(
-        await makeWorkbookBuffer('ID1', 'Янги', 222),
-        { sub: 'auth-1' } as never,
-        undefined,
-        { detectedArticles: [ARTICLE_KEY] },
-      );
-      expect(storedDetected).toHaveLength(0);
-      expect(storedCases).toHaveLength(1);
-      expect(res.crossTableConflictCount).toBe(1);
-      expect(res.skippedCount).toBe(1);
-      expect(res.errors[0].message).toContain('Jinoyat ishlari');
-    });
-
-    it('does not create a criminal case for a stat ID already routed to detected crimes', async () => {
-      const { service, storedCases, storedDetected } = createHarness();
-      await service.importExcel(
-        await makeWorkbookBuffer('ID1', 'Янги', 333),
-        { sub: 'auth-1' } as never,
-        undefined,
-        { detectedArticles: [ARTICLE_KEY] },
-      );
-      expect(storedDetected).toHaveLength(1);
-
-      const res = await service.importExcel(await makeWorkbookBuffer('ID1', 'Янги', 333), {
-        sub: 'auth-1',
-      } as never);
-      expect(storedCases).toHaveLength(0);
-      expect(res.createdCount).toBe(0);
-      expect(res.crossTableConflictCount).toBe(1);
-      expect(res.errors[0].message).toContain('Aniqlangan jinoyatlar');
-    });
   });
+
   describe('re-issued stat ID fingerprint guard and manual value preservation', () => {
     const makeSimpleBuffer = async (
       rows: Array<Array<string | number | null>>,

@@ -202,9 +202,9 @@ export class InvestigatingOrgansService {
     const item = await this.findOne(id);
     await assertNoDependencies(this.repo.manager, `«${item.name}» tergov organi`, item.id, [
       {
-        table: 'detected_crimes',
+        table: 'criminal_cases',
         column: 'investigating_organ_id',
-        label: 'aniqlangan jinoyat',
+        label: 'jinoyat ishi',
         extraWhere: 'is_deleted = false',
       },
       {

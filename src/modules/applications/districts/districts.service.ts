@@ -244,9 +244,15 @@ export class DistrictsService implements OnApplicationBootstrap {
         { table: 'neighborhoods', column: 'district_id', label: 'mahalla' },
         { table: 'workplaces', column: 'district_id', label: 'ish joyi / tashkilot' },
         {
-          table: 'detected_crimes',
+          table: 'criminal_cases',
           column: 'district_id',
-          label: 'aniqlangan jinoyat',
+          label: 'jinoyat ishi',
+          extraWhere: 'is_deleted = false',
+        },
+        {
+          table: 'criminal_cases',
+          column: 'cyber_district_id',
+          label: 'jinoyat ishi (kiber hudud)',
           extraWhere: 'is_deleted = false',
         },
         { table: 'user_assigned_districts', column: 'district_id', label: 'biriktirilgan xodim' },

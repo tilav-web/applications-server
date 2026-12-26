@@ -319,13 +319,7 @@ export function buildDetectedCrimeTemplateContext(
       officer_notes: adapt(crimeEntity.officer_notes || ''),
       note_column: noteColumnText,
       status: statusName,
-      is_solved: adapt(
-        crimeEntity.is_solved === true
-          ? 'Fosh etilgan'
-          : crimeEntity.is_solved === false
-            ? 'Fosh etilmagan'
-            : 'Aniqlanmoqda',
-      ),
+      is_solved: adapt('Fosh etilgan'),
       investigation_result: adapt(crimeEntity.investigation_result || ''),
       card_approval_status: adapt(crimeEntity.card_approval_status || ''),
       sector: crimeEntity.sector ? String(crimeEntity.sector) : '',

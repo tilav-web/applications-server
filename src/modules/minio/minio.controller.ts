@@ -306,9 +306,9 @@ export class MinioController {
             AND (CAST(a.suspect_tree AS text) ILIKE $2 OR CAST(a.suspect_tree AS text) ILIKE $3)
         )
         OR EXISTS (
-          SELECT 1 FROM detected_crimes dc
+          SELECT 1 FROM criminal_cases dc
           WHERE dc.is_deleted = false
-            AND dc.district_id = ANY($1::uuid[])
+            AND (dc.district_id = ANY($1::uuid[]) OR dc.cyber_district_id = ANY($1::uuid[]))
             AND (CAST(dc.suspect_tree AS text) ILIKE $2 OR CAST(dc.suspect_tree AS text) ILIKE $3)
         )
       ) AS allowed`,

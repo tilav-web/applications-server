@@ -530,7 +530,7 @@ export class SlaQueueService implements OnModuleInit, OnModuleDestroy {
       const dc = await this.detectedCrimeRepo.findOne({
         where: { id: applicationId },
         relations: {
-          district: true,
+          criminal_case: { district: true },
           application_status: true,
           created_by: true,
           detected_by: true,

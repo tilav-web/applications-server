@@ -29,15 +29,10 @@ exports[`Change notifications on real PostgreSQL every field offered in the sett
 exports[`Change notifications on real PostgreSQL every field offered in the settings has a readable name: DETECTED_CRIME 1`] = `
 [
   "case_number",
-  "external_stat_id",
-  "account_type",
   "report_number",
   "report_date",
   "kusp_number",
   "detected_at",
-  "committed_at",
-  "committed_time_note",
-  "registered_at",
   "detection_source_id",
 ]
 `;

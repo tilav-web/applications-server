@@ -4,10 +4,15 @@ import { ConflictException, Injectable, Logger, Optional } from '@nestjs/common'
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, In, Repository } from 'typeorm';
 
-import { getAuditContext, runInheritingContext } from '../audit/audit-context';
-import { AuditService } from '../audit/audit.service';
 import { CrimeMethod } from '../applications/crimes/methods/crime-method.entity';
 import { Card } from '../applications/transfers/cards/card.entity';
+import { AuditService } from '../audit/audit.service';
+import { getAuditContext, runInheritingContext } from '../audit/audit-context';
+import {
+  loadDetectedLinks,
+  resolveSolved,
+  syncDetectedLinks,
+} from '../detected-crimes/detected-link.util';
 import { Investigator } from '../detected-crimes/entities/investigator.entity';
 import { parseInvestigatorRawLabel } from '../detected-crimes/investigators.service';
 import { PhoneEntity } from '../intelligence/entities/phone.entity';
@@ -21,6 +26,7 @@ import {
   deriveProceduralStageAndSolved,
   detectCardTypeFromNumber,
   type ExtractedCardMention,
+  reconcileProceduralStageWithSolved,
 } from './criminal-cases.utils';
 import { findVictimCitizenId } from './criminal-cases-victim.util';
 import { CriminalCase } from './entities/criminal-case.entity';
@@ -276,10 +282,6 @@ export class CriminalCasesEnrichmentService {
           `UPDATE "criminal_cases" SET "investigator_id" = NULL WHERE "investigator_id" = $1`,
           [inv.id],
         );
-        await this.dataSource.query(
-          `UPDATE "detected_crimes" SET "investigator_id" = NULL WHERE "investigator_id" = $1`,
-          [inv.id],
-        );
         await this.investigatorRepo.delete(inv.id);
         removedBogusCount++;
         continue;
@@ -292,10 +294,6 @@ export class CriminalCasesEnrichmentService {
         // Dublikat tergovchini kanonik yozuvga birlashtiramiz
         await this.dataSource.query(
           `UPDATE "criminal_cases" SET "investigator_id" = $1 WHERE "investigator_id" = $2`,
-          [existingCanon.id, inv.id],
-        );
-        await this.dataSource.query(
-          `UPDATE "detected_crimes" SET "investigator_id" = $1 WHERE "investigator_id" = $2`,
           [existingCanon.id, inv.id],
         );
         if (!existingCanon.position && (inv.position || parsed.position)) {
@@ -412,7 +410,13 @@ export class CriminalCasesEnrichmentService {
       source: 'JOB',
       status,
       user: ctx ? { sub: ctx.user_id, username: ctx.username, role: ctx.role } : null,
-      counts: result ? { analyzed: result.totalAnalyzed, cards: result.linkedCardsCount, phones: result.linkedPhonesCount } : {},
+      counts: result
+        ? {
+            analyzed: result.totalAnalyzed,
+            cards: result.linkedCardsCount,
+            phones: result.linkedPhonesCount,
+          }
+        : {},
       error,
       duration_ms: Date.now() - startedAt,
     });
@@ -439,6 +443,8 @@ export class CriminalCasesEnrichmentService {
       let withVictimCount = 0;
       let linkedCardsCount = 0;
       let linkedPhonesCount = 0;
+
+      const detectedLinks = await loadDetectedLinks(this.dataSource.manager);
 
       for (let offset = 0; offset < totalRowRes; offset += BATCH) {
         const batch = await this.criminalCaseRepo.find({
@@ -477,7 +483,14 @@ export class CriminalCasesEnrichmentService {
           );
 
           cc.procedural_stage = proceduralStage;
-          cc.is_solved = isSolved;
+          // Hodim yoki modda bo'yicha qo'yilgan belgini qayta tahlil o'zgartirmaydi
+          const link = detectedLinks.get(cc.id);
+          if (link?.source === 'STAFF' && !link.active) {
+            cc.procedural_stage = reconcileProceduralStageWithSolved(proceduralStage, false);
+            cc.is_solved = false;
+          } else {
+            cc.is_solved = resolveSolved(isSolved, link).isSolved;
+          }
           cc.extracted_card_numbers = insights.cardNumbers;
           cc.extracted_phone_numbers = insights.phoneNumbers;
           cc.damage_amount =
@@ -557,6 +570,11 @@ export class CriminalCasesEnrichmentService {
             fabula_search_latin: c.fabula_search_latin,
           })),
           { chunk: 100 },
+        );
+        await syncDetectedLinks(
+          this.dataSource.manager,
+          toSave.map((c) => c.id),
+          'REPORT',
         );
 
         const synced = await this.syncCardsAndPhonesForCases(syncEntries);

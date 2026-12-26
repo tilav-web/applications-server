@@ -29,6 +29,7 @@ import { Card } from '../modules/applications/transfers/cards/card.entity';
 import { PaymentProvider } from '../modules/applications/transfers/payment_providers/payment_provider.entity';
 import { Transfer } from '../modules/applications/transfers/transfer.entity';
 import { Workplace } from '../modules/applications/workplaces/workplace.entity';
+import { CriminalCase } from '../modules/criminal-cases/entities/criminal-case.entity';
 import {
   DetectedCrime,
   type DetectedCrimeMeasure,
@@ -459,6 +460,7 @@ async function cleanMockData(
 
   const appIds = await getRegisteredIds(ds, 'applications');
   const detectedCrimeIds = await getRegisteredIds(ds, 'detected_crimes');
+  const mockCaseIds = await getRegisteredIds(ds, 'criminal_cases');
   const workplaceIds = await getRegisteredIds(ds, 'workplaces');
   const bankIds = await getRegisteredIds(ds, 'banks');
   const providerIds = await getRegisteredIds(ds, 'payment_providers');
@@ -508,6 +510,7 @@ async function cleanMockData(
       await manager.query(`DELETE FROM detected_crimes WHERE id = ANY($1::uuid[])`, [
         detectedCrimeIds,
       ]);
+      await manager.query(`DELETE FROM criminal_cases WHERE id = ANY($1::uuid[])`, [mockCaseIds]);
     }
 
     // 1. Intelligence links
@@ -1379,6 +1382,7 @@ async function seedMockData(
 
   const workplaceRepo = ds.getRepository(Workplace);
   const detectedCrimeRepo = ds.getRepository(DetectedCrime);
+  const caseRepo = ds.getRepository(CriminalCase);
   const dcSuspectRepo = ds.getRepository(DetectedCrimeSuspect);
   const dcEvidenceRepo = ds.getRepository(DetectedCrimeEvidence);
   const dcStatusRepo = ds.getRepository(DetectedCrimeStatus);
@@ -1386,6 +1390,7 @@ async function seedMockData(
 
   const createdWorkplaceIds: string[] = [];
   const createdDetectedCrimeIds: string[] = [];
+  const createdCaseIds: string[] = [];
 
   // 20 ta realistik Qashqadaryo ish joylari
   const mockWorkplaceDefs = [
@@ -1636,28 +1641,21 @@ async function seedMockData(
       notes: m.type === 'CARD_BLOCKED' ? 'Markaziy bank / bank orqali bloklash so‘rovi' : null,
     }));
 
-    const savedDc = await detectedCrimeRepo.save(
-      detectedCrimeRepo.create({
-        case_number: caseNumber,
-        title: `${tpl.title} (${dist.name})`,
-        description: tpl.desc,
-        report_number: `R-${120 + i}/2026`,
-        report_date: detectedAt,
-        kusp_number: `KUSP-${8800 + i}`,
-        detected_at: detectedAt,
-        qualification_type: tpl.qual,
-        crime_id: tpl.qual === DetectedCrimeQualification.CRIMINAL ? crime?.id || null : null,
-        crime_method_id:
-          tpl.qual === DetectedCrimeQualification.CRIMINAL ? dcMethod?.id || null : null,
-        mjtk_article: tpl.mjtk || null,
-        detection_source_id: src?.id || null,
+    // Umumiy ma'lumotlar jinoyat ishida, aniqlangan jinoyat unga bog'lanadi
+    const savedCase = await caseRepo.save(
+      caseRepo.create({
+        case_number: caseNumber.replace('-AJ-', '-JI-'),
+        fabula: `${tpl.title} (${dist.name}). ${tpl.desc}`,
+        initiated_at: detectedAt,
+        is_solved: true,
+        solved_raw: 'Ҳа',
+        crime_id: crime?.id || null,
+        crime_method_id: dcMethod?.id || null,
         district_id: dist.id,
         neighborhood_id: dcMahalla?.id || null,
-        platform: tpl.platform,
-        channel_or_source_url: `${tpl.channel}_${i + 1}`,
-        estimated_damage: tpl.damage > 0 ? tpl.damage + randInt(0, 8) * 1_000_000 : null,
-        crime_status_id: status?.id || null,
-        measures: dcMeasures,
+        platform: 'TELEGRAM',
+        damage_amount: tpl.damage > 0 ? String(tpl.damage + randInt(0, 8) * 1_000_000) : null,
+        damage_currency: 'UZS',
         suspect_tree: [
           {
             id: `dc-clue-${i}-1`,
@@ -1675,6 +1673,24 @@ async function seedMockData(
           },
         ] as unknown as SuspectTreeNode[],
         officer_notes: 'Kiberxavfsizlik bo‘limi nazoratida',
+      }),
+    );
+    createdCaseIds.push(savedCase.id);
+    const savedDc = await detectedCrimeRepo.save(
+      detectedCrimeRepo.create({
+        case_number: caseNumber,
+        criminal_case_id: savedCase.id,
+        link_source: 'STAFF',
+        report_number: `R-${120 + i}/2026`,
+        report_date: detectedAt,
+        kusp_number: `KUSP-${8800 + i}`,
+        detected_at: detectedAt,
+        qualification_type: tpl.qual,
+        mjtk_article: tpl.mjtk || null,
+        detection_source_id: src?.id || null,
+        channel_or_source_url: `${tpl.channel}_${i + 1}`,
+        crime_status_id: status?.id || null,
+        measures: dcMeasures,
         is_deleted: false,
       }),
     );
@@ -1753,6 +1769,7 @@ async function seedMockData(
   await registerMockIds(ds, 'payment_providers', createdProviderIds);
   await registerMockIds(ds, 'workplaces', createdWorkplaceIds);
   await registerMockIds(ds, 'detected_crimes', createdDetectedCrimeIds);
+  await registerMockIds(ds, 'criminal_cases', createdCaseIds);
   await registerMockIds(ds, 'citizens', createdCitizenIds);
   await registerMockIds(ds, 'cards', createdCardIds);
   await registerMockIds(ds, 'transfers', createdTransferIds);

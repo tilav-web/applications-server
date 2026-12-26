@@ -18,7 +18,7 @@ export const AUDITED_TABLES: Record<string, AuditedTableMeta> = {
   applications: { entity_type: 'application', summary_keys: ['application_number'] },
   citizens: { entity_type: 'citizen', summary_keys: ['full_name'] },
   criminal_cases: { entity_type: 'criminal_case', summary_keys: ['case_number'] },
-  detected_crimes: { entity_type: 'detected_crime', summary_keys: ['case_number', 'title'] },
+  detected_crimes: { entity_type: 'detected_crime', summary_keys: ['case_number'] },
   cards: { entity_type: 'card', summary_keys: ['masked_number', 'card_number'] },
   transfers: { entity_type: 'transfer', summary_keys: ['transaction_id'] },
   application_damages: { entity_type: 'application_damage', summary_keys: [] },

@@ -9,7 +9,8 @@ import type { ResponsibilityEntityType } from './responsibility.types';
 export const RECORD_TABLES: Record<ResponsibilityEntityType, string> = {
   APPLICATION: 'applications',
   CRIMINAL_CASE: 'criminal_cases',
-  DETECTED_CRIME: 'detected_crimes',
+  // Modda, hudud va zarar ishdan olinadi: ko'rinish ikkala jadvalni birlashtiradi
+  DETECTED_CRIME: 'detected_crime_details',
 };
 
 /** Yozuvning zarar summasi (so'm) */
@@ -26,34 +27,23 @@ export function amountSql(kind: ResponsibilityEntityType, a: string): string {
  * Murojaat va undan qo'zg'atilgan jinoyat ishi bitta voqea — o'zaro takroriy hisoblanmaydi.
  */
 export function repeatSql(kind: ResponsibilityEntityType, a: string): string {
-  // Jinoyat ishi / aniqlangan jinoyat: ro'yxatdagi har qator uchun emas, bir marta hisoblanadigan IN
-  const ownId = {
-    APPLICATION: `${a}.id`,
-    CRIMINAL_CASE: 't.criminal_case_id',
-    DETECTED_CRIME: 't.detected_crime_id',
-  }[kind];
-  const otherApp =
-    kind === 'APPLICATION'
-      ? `AND oa.id <> ${ownId}`
-      : kind === 'CRIMINAL_CASE'
-        ? `AND oa.criminal_case_id IS DISTINCT FROM ${ownId}`
-        : '';
-  const otherCase =
-    kind === 'APPLICATION'
-      ? `AND oc.id IS DISTINCT FROM ${a}.criminal_case_id`
-      : kind === 'CRIMINAL_CASE'
-        ? `AND oc.id <> ${ownId}`
-        : '';
-  const otherDetected = kind === 'DETECTED_CRIME' ? `AND od.id <> ${ownId}` : '';
+  // Jinoyat ishi (aniqlangani ham shu ish): har qator uchun emas, bir marta hisoblanadigan IN
+  const isApp = kind === 'APPLICATION';
+  const otherApp = isApp
+    ? `AND oa.id <> ${a}.id`
+    : 'AND oa.criminal_case_id IS DISTINCT FROM t.criminal_case_id';
+  const otherCase = isApp
+    ? `AND oc.id IS DISTINCT FROM ${a}.criminal_case_id`
+    : 'AND oc.id <> t.criminal_case_id';
   const from = `FROM transfers t
     JOIN transfers t2 ON t2.receiver_card_id = t.receiver_card_id AND t2.id <> t.id`;
   const elsewhere = `(
       EXISTS (SELECT 1 FROM applications oa WHERE oa.is_deleted = false AND (oa.id = t2.application_id OR oa.transfer_id = t2.id) ${otherApp})
       OR EXISTS (SELECT 1 FROM criminal_cases oc WHERE oc.is_deleted = false AND oc.id = t2.criminal_case_id ${otherCase})
-      OR EXISTS (SELECT 1 FROM detected_crimes od WHERE od.is_deleted = false AND od.id = t2.detected_crime_id ${otherDetected})
     )`;
-  if (kind !== 'APPLICATION') {
-    return `(${a}.id IN (SELECT ${ownId} ${from} WHERE ${ownId} IS NOT NULL AND ${elsewhere}))`;
+  if (!isApp) {
+    const caseId = kind === 'CRIMINAL_CASE' ? `${a}.id` : `${a}.criminal_case_id`;
+    return `(${caseId} IN (SELECT t.criminal_case_id ${from} WHERE t.criminal_case_id IS NOT NULL AND ${elsewhere}))`;
   }
   return `(COALESCE(${a}.repeat_type::text, 'PRIMARY') <> 'PRIMARY' OR EXISTS (
     SELECT 1 ${from} WHERE (t.id = ${a}.transfer_id OR t.application_id = ${a}.id) AND ${elsewhere}
@@ -62,9 +52,9 @@ export function repeatSql(kind: ResponsibilityEntityType, a: string): string {
 
 /** Yozuv tegishli bo'lgan tumanlar (jinoyat ishida kiber hudud ham hisoblanadi) */
 export function districtColumns(kind: ResponsibilityEntityType, a: string): string[] {
-  return kind === 'CRIMINAL_CASE'
-    ? [`${a}.district_id`, `${a}.cyber_district_id`]
-    : [`${a}.district_id`];
+  return kind === 'APPLICATION'
+    ? [`${a}.district_id`]
+    : [`${a}.district_id`, `${a}.cyber_district_id`];
 }
 
 /** So'rov parametri: `mine=1` */

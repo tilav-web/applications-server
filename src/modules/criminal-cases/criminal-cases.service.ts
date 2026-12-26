@@ -47,6 +47,8 @@ import {
 } from '../applications/statuses/application-status.entity';
 import { captureDirectWrite } from '../audit/audit-change.capture';
 import { recordSoftDeleteBatch } from '../audit/audit-change.helper';
+import { syncDetectedLinks } from '../detected-crimes/detected-link.util';
+import { DetectedCrime } from '../detected-crimes/entities/detected-crime.entity';
 import { InvestigatingOrgan } from '../detected-crimes/entities/investigating-organ.entity';
 import { Investigator } from '../detected-crimes/entities/investigator.entity';
 import { NotificationsService } from '../notifications/notifications.service';
@@ -872,6 +874,10 @@ export class CriminalCasesService {
       } as Citizen;
     }
 
+    cc.detected_crime = await this.criminalCaseRepo.manager.getRepository(DetectedCrime).findOne({
+      where: { criminal_case_id: cc.id, is_deleted: false },
+      select: { id: true, case_number: true, detected_at: true, link_source: true },
+    });
     cc.applications = applications;
     cc.linked_applications_count = applications.length;
     return cc;
@@ -1035,6 +1041,9 @@ export class CriminalCasesService {
       const savedCase = await manager.getRepository(CriminalCase).save(entity);
       await this.syncEvidenceInTransaction(manager, savedCase.id, dto);
       await this.recomputeDamageInTransaction(manager, savedCase.id, fabula);
+      if (savedCase.is_solved) {
+        await syncDetectedLinks(manager, [savedCase.id], 'STAFF', actor?.id);
+      }
       return savedCase;
     });
     await this.syncFabulaEntities(saved.id, fabula);
@@ -1139,6 +1148,8 @@ export class CriminalCasesService {
     }
     if (dto.stat_flags !== undefined) existing.stat_flags = dto.stat_flags || {};
     if (dto.refusal_organ !== undefined) existing.refusal_organ = dto.refusal_organ?.trim() || null;
+    const solvedChanged =
+      dto.is_solved !== undefined && Boolean(dto.is_solved) !== existing.is_solved;
     if (dto.is_solved !== undefined) {
       existing.is_solved = Boolean(dto.is_solved);
       existing.solved_raw = dto.solved_raw?.trim() || (existing.is_solved ? 'Ҳа' : 'Йўқ');
@@ -1201,9 +1212,14 @@ export class CriminalCasesService {
     delete rawExisting.applications;
     delete rawExisting.transfers;
     delete rawExisting.damages;
+    delete rawExisting.detected_crime;
 
+    let detectedIds: string[] = [];
     await this.criminalCaseRepo.manager.transaction(async (manager) => {
       await manager.getRepository(CriminalCase).save(existing);
+      if (solvedChanged) {
+        detectedIds = (await syncDetectedLinks(manager, [id], 'STAFF', actor?.id)).linkedIds;
+      }
       await this.syncEvidenceInTransaction(manager, id, dto);
       if (dto.transfers !== undefined || dto.damages !== undefined || dto.fabula !== undefined) {
         await this.recomputeDamageInTransaction(manager, id, existing.fabula);
@@ -1226,8 +1242,19 @@ export class CriminalCasesService {
     if (dto.fabula !== undefined) {
       await this.syncFabulaEntities(id, existing.fabula);
     }
+    this.notifyDetected(detectedIds, currentUser);
 
     return this.findOne(id, currentUser);
+  }
+
+  /** Ish «Aniqlangan»ga o'tdi. Ommaviy amalda bitta umumiy o'zgarish xabari o'zi boradi. */
+  private notifyDetected(detectedIds: readonly string[], currentUser?: JwtAccessPayload): void {
+    if (detectedIds.length !== 1) return;
+    void this.notificationsService?.onRecordCreated(
+      'DETECTED_CRIME',
+      detectedIds[0],
+      currentUser?.sub,
+    );
   }
 
   private async syncEvidenceInTransaction(
@@ -1271,6 +1298,7 @@ export class CriminalCasesService {
       await recordSoftDeleteBatch(ccRepo.manager, 'criminal_case', [
         { id: cc.id, summary: cc.case_number },
       ]);
+      await syncDetectedLinks(ccRepo.manager, [cc.id], 'STAFF', actor?.id);
     });
 
     return { success: true };
@@ -1339,6 +1367,7 @@ export class CriminalCasesService {
           'criminal_case',
           chunkCases.map((c) => ({ id: c.id, summary: c.case_number })),
         );
+        await syncDetectedLinks(ccRepo.manager, chunk, 'STAFF', actor?.id);
       }
     });
 
@@ -1362,25 +1391,29 @@ export class CriminalCasesService {
     }
 
     const CHUNK = 1000;
+    const detectedIds: string[] = [];
     for (let i = 0; i < targetIds.length; i += CHUNK) {
       const chunk = targetIds.slice(i, i + CHUNK);
-      const update = this.criminalCaseRepo
-        .createQueryBuilder()
-        .update(CriminalCase)
-        .set({
-          is_solved: Boolean(isSolved),
-          solved_raw: isSolved ? 'Ҳа' : 'Йўқ',
-          procedural_stage: () =>
-            isSolved
-              ? 'procedural_stage'
-              : `CASE WHEN procedural_stage IN ('SENT_TO_COURT', 'TERMINATED', 'WANTED') THEN 'IN_INVESTIGATION' ELSE procedural_stage END`,
-          updated_by_id: actor?.id || null,
-        })
-        .where('id IN (:...chunk)', { chunk });
-      await captureDirectWrite(this.criminalCaseRepo.manager, CriminalCase, { id: In(chunk) }, () =>
-        update.execute(),
-      );
+      await this.criminalCaseRepo.manager.transaction(async (manager) => {
+        const update = manager
+          .createQueryBuilder()
+          .update(CriminalCase)
+          .set({
+            is_solved: Boolean(isSolved),
+            solved_raw: isSolved ? 'Ҳа' : 'Йўқ',
+            procedural_stage: () =>
+              isSolved
+                ? 'procedural_stage'
+                : `CASE WHEN procedural_stage IN ('SENT_TO_COURT', 'TERMINATED', 'WANTED') THEN 'IN_INVESTIGATION' ELSE procedural_stage END`,
+            updated_by_id: actor?.id || null,
+          })
+          .where('id IN (:...chunk)', { chunk });
+        await captureDirectWrite(manager, CriminalCase, { id: In(chunk) }, () => update.execute());
+        const { linkedIds } = await syncDetectedLinks(manager, chunk, 'STAFF', actor?.id);
+        detectedIds.push(...linkedIds);
+      });
     }
+    this.notifyDetected(detectedIds, currentUser);
 
     return { success: true, affected: targetIds.length };
   }

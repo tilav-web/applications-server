@@ -864,31 +864,35 @@ export class AgentResourcesService {
     const qb = this.dataSource
       .getRepository(DetectedCrime)
       .createQueryBuilder('dc')
-      .leftJoinAndSelect('dc.district', 'district')
-      .leftJoinAndSelect('dc.crime', 'crime')
+      .innerJoinAndSelect('dc.criminal_case', 'cc')
+      .leftJoinAndSelect('cc.district', 'district')
+      .leftJoinAndSelect('cc.crime', 'crime')
       .leftJoinAndSelect('dc.crime_status', 'dc_status')
       .leftJoinAndSelect('dc.application_status', 'app_status')
-      .leftJoinAndSelect('dc.investigator', 'investigator')
-      .leftJoinAndSelect('dc.investigating_organ', 'organ')
+      .leftJoinAndSelect('cc.investigator', 'investigator')
+      .leftJoinAndSelect('cc.investigating_organ', 'organ')
       .where('dc.is_deleted = false');
 
     if (allowedDistricts !== null) {
-      qb.andWhere('dc.district_id IN (:...allowedDistricts)', { allowedDistricts });
+      qb.andWhere(
+        '(cc.district_id IN (:...allowedDistricts) OR cc.cyber_district_id IN (:...allowedDistricts))',
+        { allowedDistricts },
+      );
     }
     if (dto.district_id) {
-      qb.andWhere('dc.district_id = :dId', { dId: dto.district_id });
+      qb.andWhere('cc.district_id = :dId', { dId: dto.district_id });
     }
     if (dto.crime_id) {
-      qb.andWhere('dc.crime_id = :cId', { cId: dto.crime_id });
+      qb.andWhere('cc.crime_id = :cId', { cId: dto.crime_id });
     }
     if (dto.status_id) {
       qb.andWhere('dc.status_id = :sId', { sId: dto.status_id });
     }
     if (dto.investigator_id) {
-      qb.andWhere('dc.investigator_id = :invId', { invId: dto.investigator_id });
+      qb.andWhere('cc.investigator_id = :invId', { invId: dto.investigator_id });
     }
     if (dto.organ_id) {
-      qb.andWhere('dc.investigating_organ_id = :orgId', { orgId: dto.organ_id });
+      qb.andWhere('cc.investigating_organ_id = :orgId', { orgId: dto.organ_id });
     }
     const dFrom = parseIsoDateBoundary(dto.date_from, false);
     if (dFrom) {
@@ -902,7 +906,7 @@ export class AgentResourcesService {
       const raw = escapeLikePattern(dto.search.trim());
       const norm = escapeLikePattern(normalizeForDualScriptSearch(dto.search.trim()));
       qb.andWhere(
-        `(uz_search_norm(dc.title) ILIKE :s OR uz_search_norm(dc.description) ILIKE :s OR dc.case_number ILIKE :rawPat OR dc.kusp_number ILIKE :rawPat)`,
+        `(uz_search_norm(cc.fabula) ILIKE :s OR cc.case_number ILIKE :rawPat OR dc.case_number ILIKE :rawPat OR dc.kusp_number ILIKE :rawPat)`,
         { s: `%${norm}%`, rawPat: `%${raw}%` },
       );
     }
@@ -940,19 +944,23 @@ export class AgentResourcesService {
     const dc = await this.dataSource.getRepository(DetectedCrime).findOne({
       where: { id, is_deleted: false },
       relations: {
-        district: true,
-        crime: true,
-        crime_method: true,
+        criminal_case: {
+          district: true,
+          crime: true,
+          crime_method: true,
+          investigator: true,
+          investigating_organ: true,
+        },
         crime_status: true,
         application_status: true,
-        investigator: true,
-        investigating_organ: true,
       },
     });
     if (!dc) {
       throw new NotFoundException(`Aniqlangan jinoyat topilmadi: ${id}`);
     }
-    assertDistrictAccess(allowedDistricts, dc.district_id);
+    if (!dc.cyber_district_id || !allowedDistricts?.includes(dc.cyber_district_id)) {
+      assertDistrictAccess(allowedDistricts, dc.district_id);
+    }
 
     return {
       id: dc.id,

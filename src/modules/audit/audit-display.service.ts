@@ -76,7 +76,7 @@ const NAME_SQL: Record<string, string> = {
   citizens: 't.full_name',
   crimes: `COALESCE(NULLIF(t.article, ''), t.title)`,
   criminal_cases: 't.case_number',
-  detected_crimes: `COALESCE(NULLIF(t.case_number, ''), t.title)`,
+  detected_crimes: 't.case_number',
   digital_identifiers: 't.raw_value',
   flow_import_batches: 't.file_name',
   investigators: 't.full_name',
@@ -93,7 +93,8 @@ const SCOPE_SQL: Record<string, string> = {
     SELECT 1 FROM applications a
     WHERE a.citizen_id = t.id AND a.is_deleted = false AND a.district_id = ANY($2::uuid[])))`,
   criminal_cases: '(t.district_id = ANY($2::uuid[]) OR t.cyber_district_id = ANY($2::uuid[]))',
-  detected_crimes: '(t.district_id = ANY($2::uuid[]) OR t.cyber_district_id = ANY($2::uuid[]))',
+  detected_crimes: `EXISTS (SELECT 1 FROM criminal_cases cc WHERE cc.id = t.criminal_case_id
+    AND (cc.district_id = ANY($2::uuid[]) OR cc.cyber_district_id = ANY($2::uuid[])))`,
 };
 
 /** Tur -> jadval; dosyeda telefon va identifikator ham ochiladi */

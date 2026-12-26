@@ -58,6 +58,8 @@ interface GraphEdge {
   district_name: string | null;
   record_ref: string | null;
   record_kind: 'application' | 'criminal_case' | 'detected_crime' | 'transfer' | 'ownership';
+  /** Aniqlangan jinoyat zarari — ishining zarari: bir marta qo'shiladi */
+  damage_key?: string;
 }
 
 interface NodeMeta {
@@ -70,6 +72,7 @@ interface NodeMeta {
 
 interface NodeAppearance {
   record_kind: 'application' | 'criminal_case' | 'detected_crime';
+  damage_key?: string;
   record_ref: string;
   district_id: string | null;
   district_name: string | null;
@@ -489,7 +492,7 @@ export class AgentAnalyticsService {
            cz.full_name AS citizen_name,
            dcs.role_in_crime
          FROM detected_crime_suspects dcs
-         INNER JOIN detected_crimes dc ON dc.id = dcs.detected_crime_id
+         INNER JOIN detected_crime_details dc ON dc.id = dcs.detected_crime_id
          INNER JOIN citizens cz ON cz.id = dcs.citizen_id
          LEFT JOIN districts d ON d.id = dc.district_id
          LEFT JOIN crime_methods cm ON cm.id = dc.crime_method_id
@@ -973,6 +976,7 @@ export class AgentAnalyticsService {
       this.dataSource.query<
         Array<{
           detected_crime_id: string;
+          criminal_case_id: string;
           district_id: string | null;
           district_name: string | null;
           estimated_damage: string | null;
@@ -980,11 +984,11 @@ export class AgentAnalyticsService {
           citizen_name: string | null;
         }>
       >(
-        `SELECT dcs.detected_crime_id, dc.district_id, d.name AS district_name,
-                COALESCE(dc.estimated_damage, 0) AS estimated_damage,
+        `SELECT dcs.detected_crime_id, dc.criminal_case_id, dc.district_id,
+                d.name AS district_name, COALESCE(dc.estimated_damage, 0) AS estimated_damage,
                 dcs.citizen_id, cz.full_name AS citizen_name
          FROM detected_crime_suspects dcs
-         INNER JOIN detected_crimes dc ON dc.id = dcs.detected_crime_id
+         INNER JOIN detected_crime_details dc ON dc.id = dcs.detected_crime_id
          INNER JOIN citizens cz ON cz.id = dcs.citizen_id
          LEFT JOIN districts d ON d.id = dc.district_id
          WHERE dc.is_deleted = false ${dcDateFilter}
@@ -1172,7 +1176,13 @@ export class AgentAnalyticsService {
     // 6) Detected crime co-occurring suspects
     const byDc = new Map<
       string,
-      { keys: string[]; district_id: string | null; district_name: string | null; damage: number }
+      {
+        keys: string[];
+        case_id: string;
+        district_id: string | null;
+        district_name: string | null;
+        damage: number;
+      }
     >();
     for (const r of dcLinks) {
       const key = registerNode('citizen', r.citizen_id, r.citizen_name);
@@ -1180,6 +1190,7 @@ export class AgentAnalyticsService {
       if (!bucket) {
         bucket = {
           keys: [],
+          case_id: r.criminal_case_id,
           district_id: r.district_id,
           district_name: maskDistrictName(r.district_id, r.district_name, allowedSet),
           damage: Number(r.estimated_damage ?? 0) || 0,
@@ -1193,6 +1204,7 @@ export class AgentAnalyticsService {
         recordAppearance(k, {
           record_kind: 'detected_crime',
           record_ref: dcId,
+          damage_key: `criminal_case:${bucket.case_id}`,
           district_id: bucket.district_id,
           district_name: bucket.district_name,
           weight_uzs: bucket.damage,
@@ -1209,6 +1221,7 @@ export class AgentAnalyticsService {
             district_name: bucket.district_name,
             record_ref: dcId,
             record_kind: 'detected_crime',
+            damage_key: `criminal_case:${bucket.case_id}`,
           });
         }
       }
@@ -1321,7 +1334,7 @@ export class AgentAnalyticsService {
             if (e.record_kind === 'application') appIds.add(e.record_ref);
             else if (e.record_kind === 'criminal_case') ccIds.add(e.record_ref);
             else if (e.record_kind === 'detected_crime') dcIds.add(e.record_ref);
-            const dmgKey = `${e.record_kind}:${e.record_ref}`;
+            const dmgKey = e.damage_key ?? `${e.record_kind}:${e.record_ref}`;
             if (!seenDamageRefs.has(dmgKey)) {
               seenDamageRefs.add(dmgKey);
               totalDamageUzs += e.weight_uzs;
@@ -1338,7 +1351,7 @@ export class AgentAnalyticsService {
             if (app.record_kind === 'application') appIds.add(app.record_ref);
             else if (app.record_kind === 'criminal_case') ccIds.add(app.record_ref);
             else if (app.record_kind === 'detected_crime') dcIds.add(app.record_ref);
-            const dmgKey = `${app.record_kind}:${app.record_ref}`;
+            const dmgKey = app.damage_key ?? `${app.record_kind}:${app.record_ref}`;
             if (!seenDamageRefs.has(dmgKey)) {
               seenDamageRefs.add(dmgKey);
               totalDamageUzs += app.weight_uzs;
@@ -2638,7 +2651,7 @@ export class AgentAnalyticsService {
                 COUNT(*) AS total,
                 COUNT(*) FILTER (WHERE dc.is_solved = true) AS solved,
                 COALESCE(SUM(dc.estimated_damage), 0) AS damage
-         FROM detected_crimes dc
+         FROM detected_crime_details dc
          WHERE dc.is_deleted = false AND dc.district_id IS NOT NULL
            ${dateWhere('COALESCE(dc.detected_at, dc.created_at)')}
            ${distIdx ? `AND dc.district_id = ANY(${distIdx}::uuid[])` : ''}
@@ -2873,7 +2886,7 @@ export class AgentAnalyticsService {
                 TRIM(COALESCE(u.first_name, '') || ' ' || COALESCE(u.last_name, '')) AS label,
                 COUNT(dc.id) AS total,
                 COALESCE(SUM(dc.estimated_damage), 0) AS damage
-         FROM detected_crimes dc
+         FROM detected_crime_details dc
          INNER JOIN users u ON u.id = dc.detected_by_id
          WHERE dc.is_deleted = false
            ${dateWhere('COALESCE(dc.detected_at, dc.created_at)')}
@@ -2888,7 +2901,7 @@ export class AgentAnalyticsService {
       route = '/detected-crimes';
       rows = await this.dataSource.query<BreakdownRow[]>(
         `SELECT inv.id, inv.full_name AS label, inv.rank AS sublabel, COUNT(dc.id) AS total, COALESCE(SUM(dc.estimated_damage), 0) AS damage
-         FROM detected_crimes dc
+         FROM detected_crime_details dc
          INNER JOIN investigators inv ON inv.id = dc.investigator_id
          WHERE dc.is_deleted = false
            ${dateWhere('COALESCE(dc.detected_at, dc.created_at)')}

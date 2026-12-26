@@ -12,6 +12,7 @@ function createMockQb(rows: unknown[] = [], total = rows.length) {
   const qb = {
     leftJoin: jest.fn().mockReturnThis(),
     leftJoinAndSelect: jest.fn().mockReturnThis(),
+    innerJoinAndSelect: jest.fn().mockReturnThis(),
     where: jest.fn().mockReturnThis(),
     andWhere: jest.fn().mockReturnThis(),
     orderBy: jest.fn((sort: string) => {

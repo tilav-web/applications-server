@@ -1,8 +1,5 @@
-import * as crypto from 'node:crypto';
-
 import {
   BadRequestException,
-  ConflictException,
   ForbiddenException,
   Injectable,
   NotFoundException,
@@ -11,7 +8,7 @@ import {
 import { InjectRepository } from '@nestjs/typeorm';
 import * as ExcelJS from 'exceljs';
 import type { Response } from 'express';
-import { type EntityManager, In, Repository } from 'typeorm';
+import { type EntityManager, Repository } from 'typeorm';
 
 import { CrimeGravity } from '../../common/enums/crime-gravity.enum';
 import { Role } from '../../common/enums/role.enum';
@@ -23,7 +20,6 @@ import {
   type CrimeCategoryBreakdown,
 } from '../../common/utils/crime-category.util';
 import {
-  assertDistrictAccess,
   getAllowedDistrictIds,
   isDistrictScopedRole,
 } from '../../common/utils/district-scope.util';
@@ -32,24 +28,20 @@ import {
   sqlDualScriptLike,
 } from '../../common/utils/dual-script-search.util';
 import { sanitizeExcelRow } from '../../common/utils/excel-style.util';
-import {
-  escapeLikePattern,
-  isPgUniqueViolation,
-  normalizeApostrophes,
-} from '../../common/utils/normalization.util';
+import { escapeLikePattern, normalizeApostrophes } from '../../common/utils/normalization.util';
 import { parseUuidFilterList } from '../../common/utils/report-filter.util';
 import { resolveTashkentRange, toTashkentYmd } from '../../common/utils/tashkent-date.util';
 import { cyrillicToLatinNormalized } from '../../common/utils/uzbek-latin.util';
-import type { SuspectTreeNode } from '../applications/application.entity';
 import { ApplicationsResolverService } from '../applications/applications-resolver.service';
 import { Citizen } from '../applications/citizens/citizen.entity';
+import { ApplicationDamage } from '../applications/damages/application-damage.entity';
 import { District } from '../applications/districts/district.entity';
 import {
   ApplicationStatus,
   ApplicationStatusCategory,
 } from '../applications/statuses/application-status.entity';
+import { Transfer } from '../applications/transfers/transfer.entity';
 import { captureDirectWrite, trackChildItems } from '../audit/audit-change.capture';
-import { recordSoftDeleteBatch } from '../audit/audit-change.helper';
 import { IntelligenceSyncService } from '../intelligence/intelligence-sync.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { SlaQueueService } from '../notifications/sla-queue.service';
@@ -58,11 +50,15 @@ import { ResponsibilityMatchService } from '../responsibilities/responsibility-m
 import { isMineFlag } from '../responsibilities/responsibility-match.util';
 import { User } from '../users/user.entity';
 import {
+  type DetectedCrimeListItem,
+  type DetectedCrimeView,
+  toDetectedCrimeListItem,
+  toDetectedCrimeView,
+} from './detected-crime.view';
+import {
   DetectedCrime,
   type DetectedCrimeMeasure,
   DetectedCrimeQualification,
-  type DetectedCrimeStatFlags,
-  type PreviousDecisionNumberEntry,
 } from './entities/detected-crime.entity';
 import {
   DetectedCrimeEvidence,
@@ -75,45 +71,9 @@ import {
   type SuspectCrimeRole,
 } from './entities/detected-crime-suspect.entity';
 
-export function computeFabulaHash(raw?: string | null): string | null {
-  if (!raw || !raw.trim()) return null;
-  const normalized = normalizeApostrophes(cyrillicToLatinNormalized(raw))
-    .toLowerCase()
-    .replace(/[^a-z0-9']+/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-  if (!normalized) return null;
-  return crypto.createHash('sha256').update(normalized).digest('hex');
-}
-
-/** Toshkent yili bo'yicha ish raqami prefiksi (AJ-YYYY-). */
-export function caseNumberYear(now: Date = new Date()): number {
-  return Number(toTashkentYmd(now).slice(0, 4));
-}
-
-/**
- * Keyingi ichki ish raqamini (AJ-YYYY-NNNN) beradi. UI yaratish va import bir xil advisory lock
- * (`detected_crimes_case_number_YYYY`) dan foydalanadi; lock tranzaksiya oxirigacha ushlanadi,
- * shuning uchun chaqiruvchi raqamni shu tranzaksiyada saqlashi shart.
- */
-export async function generateDetectedCrimeCaseNumber(
-  manager: Pick<EntityManager, 'query'>,
-  now: Date = new Date(),
-): Promise<string> {
-  const year = caseNumberYear(now);
-  const lockKey = `detected_crimes_case_number_${year}`;
-  await manager.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [lockKey]);
-
-  const prefix = `AJ-${year}-`;
-  const rows: Array<{ max_seq: string | number | null }> = await manager.query(
-    `SELECT MAX(CAST(SUBSTRING(case_number FROM $1) AS BIGINT)) AS max_seq
-       FROM detected_crimes
-       WHERE is_deleted = false AND case_number LIKE $2 AND SUBSTRING(case_number FROM $1) ~ '^[0-9]{1,15}$'`,
-    [`^AJ-${year}-([0-9]+)$`, `${prefix}%`],
-  );
-  const nextSeq = Number(rows[0]?.max_seq || 0) + 1;
-  return `${prefix}${String(nextSeq).padStart(4, '0')}`;
-}
+/** Ish ochiq bo'lgan hodimga uning aniqlangan yozuvi ham ochiq (kiber hudud ham hisobda) */
+const CASE_SCOPE_SQL =
+  '(cc.district_id IN (:...assigned) OR cc.cyber_district_id IN (:...assigned))';
 
 /** Ro'yxat (findAll) filtr parametrlari bilan bir xil (sahifalash va saralashsiz). */
 export interface DetectedCrimeStatsFilters {
@@ -125,10 +85,8 @@ export interface DetectedCrimeStatsFilters {
   crime_status_id?: string;
   status_id?: string;
   qualification_type?: string;
-  is_solved?: string;
   investigator_id?: string;
   investigating_organ_id?: string;
-  crime_gravity?: string;
   date_from?: string;
   date_to?: string;
   mine?: string;
@@ -161,51 +119,18 @@ const GRAVITY_LABELS: Record<string, string> = {
   [CrimeGravity.JUDA_OGIR]: "O'ta og'ir",
 };
 
-export interface SaveDetectedCrimeInput {
-  case_number?: string | null;
-  external_stat_id?: string | null;
-  account_type?: string | null;
-  title: string;
-  description?: string | null;
+/** Faqat aniqlangan jinoyatning o'z maydonlari: modda, hudud, fabula, zarar jinoyat ishida o'zgaradi */
+export interface UpdateDetectedCrimeInput {
   report_number?: string | null;
   report_date?: string | null;
   kusp_number?: string | null;
   detected_at?: string | null;
-  committed_at?: string | null;
-  committed_time_note?: string | null;
-  registered_at?: string | null;
   qualification_type?: DetectedCrimeQualification;
-  crime_id?: string | null;
-  crime_part?: string | null;
-  crime_band?: string | null;
-  is_attempt_jk25?: boolean;
-  crime_gravity?: CrimeGravity | null;
-  crime_category_label?: string | null;
-  crime_method_id?: string | null;
   mjtk_article?: string | null;
   detection_source_id?: string | null;
-  district_id?: string | null;
-  neighborhood_id?: string | null;
-  sector?: number | null;
-  cyber_district_id?: string | null;
-  investigating_organ_id?: string | null;
-  investigator_id?: string | null;
-  card_approval_status?: string | null;
-  investigation_result?: string | null;
-  is_solved?: boolean | null;
-  stat_flags?: DetectedCrimeStatFlags | null;
-  platform?: string | null;
   channel_or_source_url?: string | null;
-  suspect_tree?: SuspectTreeNode[] | null;
-  transfers?: Record<string, unknown>[] | null;
-  damages?: Record<string, unknown>[] | null;
-  estimated_damage?: number | null;
-  officer_notes?: string | null;
   crime_status_id?: string | null;
-  status_id?: string | null;
   measures?: DetectedCrimeMeasure[] | null;
-  decision_number?: string | null;
-  decision_date?: string | null;
   decision_note?: string | null;
   detected_by_id?: string | null;
   suspects?: Array<{
@@ -287,15 +212,6 @@ export class DetectedCrimesService {
     return parsed;
   }
 
-  private parseOptionalDamage(value: number | null | undefined): number | null {
-    if (value === undefined || value === null) return null;
-    const num = Number(value);
-    if (!Number.isFinite(num) || num < 0) {
-      throw new BadRequestException("Zarar summasi manfiy yoki noto'g'ri bo'lishi mumkin emas");
-    }
-    return num;
-  }
-
   /** "Menga tegishli" — ro'yxat, statistika, eksport va ommaviy amallarda bir xil ishlaydi */
   private async applyMineFilter(
     qb: ReturnType<Repository<DetectedCrime>['createQueryBuilder']>,
@@ -317,10 +233,8 @@ export class DetectedCrimesService {
       crime_status_id?: string;
       status_id?: string;
       qualification_type?: string;
-      is_solved?: string;
       investigator_id?: string;
       investigating_organ_id?: string;
-      crime_gravity?: string;
       date_from?: string;
       date_to?: string;
     },
@@ -328,7 +242,7 @@ export class DetectedCrimesService {
   ): void {
     if (allowedDistrictIds !== null) {
       if (allowedDistrictIds.length > 0) {
-        qb.andWhere('dc.district_id IN (:...assigned)', { assigned: allowedDistrictIds });
+        qb.andWhere(CASE_SCOPE_SQL, { assigned: allowedDistrictIds });
       } else {
         qb.andWhere('1 = 0');
       }
@@ -342,22 +256,17 @@ export class DetectedCrimesService {
       qb.andWhere(
         `(
           dc.case_number ILIKE :q OR
-          ${sqlDualScriptLike('dc.case_number', 'normQ')} OR
-          dc.external_stat_id ILIKE :q OR
-          dc.decision_number ILIKE :q OR
-          ${sqlDualScriptLike('dc.decision_number', 'normQ')} OR
-          CAST(dc.previous_decision_numbers AS TEXT) ILIKE :q OR
-          dc.title ILIKE :q OR
-          dc.title ILIKE :rawQ OR
-          ${sqlDualScriptLike('dc.title', 'normQ')} OR
-          dc.description ILIKE :q OR
-          dc.description ILIKE :rawQ OR
-          ${sqlDualScriptLike('dc.description', 'normQ')} OR
           dc.report_number ILIKE :q OR
           dc.kusp_number ILIKE :q OR
-          dc.platform ILIKE :q OR
           dc.channel_or_source_url ILIKE :q OR
           dc.mjtk_article ILIKE :q OR
+          cc.external_stat_id ILIKE :q OR
+          cc.case_number ILIKE :q OR
+          CAST(cc.previous_case_numbers AS TEXT) ILIKE :q OR
+          cc.fabula ILIKE :rawQ OR
+          cc.fabula_search_latin ILIKE :q OR
+          ${sqlDualScriptLike('cc.fabula_search_latin', 'normQ')} OR
+          cc.platform ILIKE :q OR
           ${sqlDualScriptLike('investigator.full_name', 'normQ')} OR
           ${sqlDualScriptLike('organ.name', 'normQ')} OR
           ${sqlDualScriptLike('neighborhood.name', 'normQ')}
@@ -368,16 +277,16 @@ export class DetectedCrimesService {
 
     if (params.district_id) {
       const dIds = parseUuidFilterList(params.district_id);
-      if (dIds.length > 1) qb.andWhere('dc.district_id IN (:...dIds)', { dIds });
-      else qb.andWhere('dc.district_id = :dId', { dId: dIds[0] || params.district_id });
+      if (dIds.length > 1) qb.andWhere('cc.district_id IN (:...dIds)', { dIds });
+      else qb.andWhere('cc.district_id = :dId', { dId: dIds[0] || params.district_id });
     }
     if (params.neighborhood_id) {
-      qb.andWhere('dc.neighborhood_id = :nId', { nId: params.neighborhood_id });
+      qb.andWhere('cc.neighborhood_id = :nId', { nId: params.neighborhood_id });
     }
     if (params.crime_id) {
       const cIds = parseUuidFilterList(params.crime_id);
-      if (cIds.length > 1) qb.andWhere('dc.crime_id IN (:...cIds)', { cIds });
-      else qb.andWhere('dc.crime_id = :cId', { cId: cIds[0] || params.crime_id });
+      if (cIds.length > 1) qb.andWhere('cc.crime_id IN (:...cIds)', { cIds });
+      else qb.andWhere('cc.crime_id = :cId', { cId: cIds[0] || params.crime_id });
     }
     if (params.detection_source_id) {
       const srcIds = parseUuidFilterList(params.detection_source_id);
@@ -401,19 +310,11 @@ export class DetectedCrimesService {
       if (qts.length > 1) qb.andWhere('dc.qualification_type IN (:...qts)', { qts });
       else if (qts.length === 1) qb.andWhere('dc.qualification_type = :qt', { qt: qts[0] });
     }
-    if (params.is_solved === 'true') {
-      qb.andWhere('dc.is_solved = true');
-    } else if (params.is_solved === 'false') {
-      qb.andWhere('dc.is_solved = false');
-    }
     if (params.investigator_id) {
-      qb.andWhere('dc.investigator_id = :invId', { invId: params.investigator_id });
+      qb.andWhere('cc.investigator_id = :invId', { invId: params.investigator_id });
     }
     if (params.investigating_organ_id) {
-      qb.andWhere('dc.investigating_organ_id = :orgId', { orgId: params.investigating_organ_id });
-    }
-    if (params.crime_gravity) {
-      qb.andWhere('dc.crime_gravity = :cg', { cg: params.crime_gravity });
+      qb.andWhere('cc.investigating_organ_id = :orgId', { orgId: params.investigating_organ_id });
     }
     if (params.date_from) {
       const from = new Date(`${params.date_from}T00:00:00+05:00`);
@@ -427,31 +328,6 @@ export class DetectedCrimesService {
         qb.andWhere('dc.detected_at <= :dateTo', { dateTo: to });
       }
     }
-  }
-
-  /** Mahalla tanlangan tumanga tegishli ekanini tekshiradi (AGENTS.md: mahalla = district_id + name). */
-  private async assertNeighborhoodMatchesDistrict(
-    districtId: string | null,
-    neighborhoodId: string | null,
-  ): Promise<void> {
-    if (!neighborhoodId) return;
-    if (!districtId) {
-      throw new BadRequestException('Mahalla tanlash uchun avval tumanni tanlang');
-    }
-    const rows: Array<{ district_id: string | null }> = await this.repo.manager.query(
-      `SELECT district_id FROM neighborhoods WHERE id = $1`,
-      [neighborhoodId],
-    );
-    if (!rows?.length) {
-      throw new BadRequestException('Tanlangan mahalla topilmadi');
-    }
-    if (rows[0].district_id !== districtId) {
-      throw new BadRequestException("Tanlangan mahalla ko'rsatilgan tumanga tegishli emas");
-    }
-  }
-
-  private async generateCaseNumber(manager: EntityManager): Promise<string> {
-    return generateDetectedCrimeCaseNumber(manager);
   }
 
   /**
@@ -470,7 +346,8 @@ export class DetectedCrimesService {
     const qb = this.suspectRepo
       .createQueryBuilder('s')
       .innerJoinAndSelect('s.detected_crime', 'dc')
-      .leftJoinAndSelect('dc.crime', 'crime')
+      .innerJoinAndSelect('dc.criminal_case', 'cc')
+      .leftJoinAndSelect('cc.crime', 'crime')
       .where('s.citizen_id = :citizenId', { citizenId })
       .andWhere('dc.is_deleted = false');
 
@@ -479,7 +356,7 @@ export class DetectedCrimesService {
     }
 
     if (allowedDistrictIds !== null) {
-      qb.andWhere('dc.district_id IN (:...allowedDistrictIds)', { allowedDistrictIds });
+      qb.andWhere(CASE_SCOPE_SQL, { assigned: allowedDistrictIds });
     }
 
     const priors = await qb.orderBy('dc.detected_at', 'DESC').getMany();
@@ -507,8 +384,9 @@ export class DetectedCrimesService {
     const qb = this.suspectRepo
       .createQueryBuilder('s')
       .innerJoinAndSelect('s.detected_crime', 'dc')
-      .leftJoinAndSelect('dc.crime', 'crime')
-      .leftJoinAndSelect('dc.district', 'district')
+      .innerJoinAndSelect('dc.criminal_case', 'cc')
+      .leftJoinAndSelect('cc.crime', 'crime')
+      .leftJoinAndSelect('cc.district', 'district')
       .leftJoinAndSelect('dc.crime_status', 'cst')
       .leftJoinAndSelect('dc.application_status', 'st')
       .leftJoinAndSelect('dc.detection_source', 'src')
@@ -516,7 +394,7 @@ export class DetectedCrimesService {
       .andWhere('dc.is_deleted = false');
 
     if (allowedDistrictIds !== null) {
-      qb.andWhere('dc.district_id IN (:...allowedDistrictIds)', { allowedDistrictIds });
+      qb.andWhere(CASE_SCOPE_SQL, { assigned: allowedDistrictIds });
     }
 
     const rows = await qb.orderBy('dc.detected_at', 'DESC').getMany();
@@ -542,160 +420,9 @@ export class DetectedCrimesService {
     }));
   }
 
-  async create(
-    dto: SaveDetectedCrimeInput,
-    currentUser?: JwtAccessPayload,
-  ): Promise<DetectedCrime> {
-    if (currentUser?.role === Role.BOSS) {
-      throw new ForbiddenException("Rahbar (Boss) hisobi faqat ko'rish rejimida ishlaydi");
-    }
-
-    const title = (dto.title || '').trim();
-    if (!title) throw new BadRequestException('Aniqlangan jinoyat sarlavhasi kiritilishi shart');
-
-    const user = await this.getUserWithDistricts(currentUser);
-    if (isDistrictScopedRole(currentUser?.role)) {
-      const assigned = user?.assigned_districts?.map((d) => d.id) || [];
-      assertDistrictAccess(
-        assigned,
-        dto.district_id,
-        "Siz faqat o'zingizga biriktirilgan tuman(lar) bo'yicha ma'lumot kirita olasiz",
-      );
-    }
-
-    let crimeStatusId = dto.crime_status_id || null;
-    let crimeStatusObj: DetectedCrimeStatus | null = null;
-    if (crimeStatusId) {
-      crimeStatusObj = await this.crimeStatusRepo.findOne({ where: { id: crimeStatusId } });
-    } else {
-      crimeStatusObj = await this.crimeStatusRepo.findOne({
-        where: [{ is_default: true }, { code: 'FOSH_ETILDI' }],
-        order: { sort_order: 'ASC' },
-      });
-      crimeStatusId = crimeStatusObj?.id || null;
-    }
-
-    const detectedAt = dto.detected_at
-      ? (this.parseOptionalDate(dto.detected_at, 'Aniqlangan sana') as Date)
-      : new Date();
-    const committedAt = this.parseOptionalDate(dto.committed_at, 'Sodir etilgan sana');
-    const registeredAt = this.parseOptionalDate(dto.registered_at, "Ro'yxatga olingan sana");
-    const reportDate = this.parseOptionalDate(dto.report_date, 'Bildirgi sanasi');
-    const decisionDate = this.parseOptionalDate(dto.decision_date, 'Qaror sanasi');
-    const estimatedDamage = this.parseOptionalDamage(dto.estimated_damage);
-    const isFinal = Boolean(crimeStatusObj?.is_final);
-    const cleanDesc = dto.description?.trim() || null;
-
-    await this.assertNeighborhoodMatchesDistrict(
-      dto.district_id || null,
-      dto.neighborhood_id || null,
-    );
-
-    let savedId: string;
-    try {
-      savedId = await this.repo.manager.transaction(async (manager) => {
-        const txRepo = manager.getRepository(DetectedCrime);
-        const caseNumber = dto.case_number?.trim() || (await this.generateCaseNumber(manager));
-
-        const entity = txRepo.create({
-          case_number: caseNumber,
-          external_stat_id: dto.external_stat_id?.trim() || null,
-          account_type: dto.account_type?.trim() || null,
-          title,
-          description: cleanDesc,
-          fabula_hash: computeFabulaHash(cleanDesc),
-          report_number: dto.report_number?.trim() || null,
-          report_date: reportDate,
-          kusp_number: dto.kusp_number?.trim() || null,
-          detected_at: detectedAt,
-          committed_at: committedAt,
-          committed_time_note: dto.committed_time_note?.trim() || null,
-          registered_at: registeredAt,
-          qualification_type: dto.qualification_type || DetectedCrimeQualification.CRIMINAL,
-          crime_id: dto.crime_id || null,
-          crime_part: dto.crime_part?.trim() || null,
-          crime_band: dto.crime_band?.trim() || null,
-          is_attempt_jk25: Boolean(dto.is_attempt_jk25),
-          crime_gravity: dto.crime_gravity || null,
-          crime_category_label: dto.crime_category_label?.trim() || null,
-          crime_method_id: dto.crime_method_id || null,
-          mjtk_article: dto.mjtk_article?.trim() || null,
-          detection_source_id: dto.detection_source_id || null,
-          district_id: dto.district_id || null,
-          neighborhood_id: dto.neighborhood_id || null,
-          sector: dto.sector ?? null,
-          cyber_district_id: dto.cyber_district_id || null,
-          investigating_organ_id: dto.investigating_organ_id || null,
-          investigator_id: dto.investigator_id || null,
-          card_approval_status: dto.card_approval_status?.trim() || null,
-          investigation_result: dto.investigation_result?.trim() || null,
-          is_solved:
-            dto.is_solved !== undefined && dto.is_solved !== null
-              ? Boolean(dto.is_solved)
-              : Array.isArray(dto.suspects) && dto.suspects.length > 0
-                ? true
-                : null,
-          stat_flags: dto.stat_flags || {},
-          platform: dto.platform?.trim() || null,
-          channel_or_source_url: dto.channel_or_source_url?.trim() || null,
-          suspect_tree: dto.suspect_tree || [],
-          measures: Array.isArray(dto.measures) ? dto.measures : [],
-          estimated_damage: estimatedDamage,
-          officer_notes: dto.officer_notes?.trim() || null,
-          crime_status_id: crimeStatusId,
-          decision_number: dto.decision_number?.trim() || null,
-          previous_decision_numbers: [],
-          decision_date: decisionDate,
-          decision_note: dto.decision_note?.trim() || null,
-          deadline_at: null,
-          sla_days: null,
-          closed_at: isFinal ? new Date() : null,
-          detected_by_id: dto.detected_by_id || user?.id || null,
-          created_by_id: user?.id || null,
-          is_deleted: false,
-        });
-
-        const saved = await txRepo.save(entity);
-
-        if (Array.isArray(dto.suspects) && dto.suspects.length > 0) {
-          await this.syncSuspects(saved.id, dto.suspects, manager);
-        }
-
-        if (Array.isArray(dto.evidences) && dto.evidences.length > 0) {
-          await this.syncEvidences(saved.id, dto.evidences, manager);
-        }
-
-        if (this.resolverService && (dto.transfers !== undefined || dto.damages !== undefined)) {
-          await this.resolverService.syncEntityTransfersAndDamages(
-            manager,
-            { detectedCrimeId: saved.id },
-            {
-              transfers: Array.isArray(dto.transfers) ? dto.transfers : undefined,
-              damages: Array.isArray(dto.damages) ? dto.damages : undefined,
-            },
-          );
-        }
-
-        return saved.id;
-      });
-    } catch (err) {
-      if (isPgUniqueViolation(err)) {
-        throw new ConflictException(
-          'Ushbu ichki kod (case_number) yoki tashqi ID bilan aniqlangan jinoyat allaqachon mavjud',
-        );
-      }
-      throw err;
-    }
-
-    await this.intelligenceSync?.syncDetectedCrimeById(savedId);
-    void this.slaQueueService.scheduleForDetectedCrime(savedId);
-    void this.notificationsService.onRecordCreated('DETECTED_CRIME', savedId, currentUser?.sub);
-    return this.findOne(savedId, currentUser);
-  }
-
   private async syncSuspects(
     crimeId: string,
-    suspects: NonNullable<SaveDetectedCrimeInput['suspects']>,
+    suspects: NonNullable<UpdateDetectedCrimeInput['suspects']>,
     manager: EntityManager = this.suspectRepo.manager,
   ): Promise<void> {
     const txSuspectRepo = manager.getRepository(DetectedCrimeSuspect);
@@ -727,7 +454,7 @@ export class DetectedCrimesService {
 
   private async syncEvidences(
     crimeId: string,
-    evidences: NonNullable<SaveDetectedCrimeInput['evidences']>,
+    evidences: NonNullable<UpdateDetectedCrimeInput['evidences']>,
     manager: EntityManager = this.evidenceRepo.manager,
   ): Promise<void> {
     const txEvidenceRepo = manager.getRepository(DetectedCrimeEvidence);
@@ -766,10 +493,8 @@ export class DetectedCrimesService {
       crime_status_id?: string;
       status_id?: string;
       qualification_type?: string;
-      is_solved?: string;
       investigator_id?: string;
       investigating_organ_id?: string;
-      crime_gravity?: string;
       date_from?: string;
       date_to?: string;
       mine?: string;
@@ -777,21 +502,22 @@ export class DetectedCrimesService {
       sort_order?: string;
     },
     currentUser?: JwtAccessPayload,
-  ): Promise<PaginatedResult<DetectedCrime>> {
+  ): Promise<PaginatedResult<DetectedCrimeListItem>> {
     const page = Math.max(1, Number(params.page) || 1);
     const limit = Math.min(200, Math.max(1, Number(params.limit) || 15));
     const skip = (page - 1) * limit;
 
     const qb = this.repo
       .createQueryBuilder('dc')
-      .leftJoinAndSelect('dc.district', 'district')
-      .leftJoinAndSelect('dc.neighborhood', 'neighborhood')
-      .leftJoinAndSelect('dc.crime', 'crime')
+      .innerJoinAndSelect('dc.criminal_case', 'cc')
+      .leftJoinAndSelect('cc.district', 'district')
+      .leftJoinAndSelect('cc.neighborhood', 'neighborhood')
+      .leftJoinAndSelect('cc.crime', 'crime')
       .leftJoinAndSelect('dc.detection_source', 'source')
       .leftJoinAndSelect('dc.crime_status', 'cst')
       .leftJoinAndSelect('dc.application_status', 'st')
-      .leftJoinAndSelect('dc.investigating_organ', 'organ')
-      .leftJoinAndSelect('dc.investigator', 'investigator')
+      .leftJoinAndSelect('cc.investigating_organ', 'organ')
+      .leftJoinAndSelect('cc.investigator', 'investigator')
       .leftJoinAndSelect('dc.suspects', 'suspects')
       .leftJoinAndSelect('suspects.citizen', 'suspect_citizen')
       .where('dc.is_deleted = false');
@@ -816,17 +542,10 @@ export class DetectedCrimesService {
     }
 
     const [items, total] = await qb.getManyAndCount();
-    // AGENTS.md §2E.1: ro'yxat javobidan chuqur JSON va katta izoh maydonlarini chiqarib tashlash
-    for (const item of items) {
-      delete (item as Partial<DetectedCrime>).suspect_tree;
-      delete (item as Partial<DetectedCrime>).officer_notes;
-      delete (item as Partial<DetectedCrime>).measures;
-      delete (item as Partial<DetectedCrime>).stat_flags;
-    }
     const totalPages = Math.ceil(total / limit) || 1;
 
     return {
-      items,
+      items: items.map(toDetectedCrimeListItem),
       meta: {
         total,
         page,
@@ -838,301 +557,157 @@ export class DetectedCrimesService {
     };
   }
 
-  async findOne(id: string, currentUser?: JwtAccessPayload): Promise<DetectedCrime> {
+  async findOne(id: string, currentUser?: JwtAccessPayload): Promise<DetectedCrimeView> {
+    return toDetectedCrimeView(await this.loadOne(id, currentUser));
+  }
+
+  private async loadOne(id: string, currentUser?: JwtAccessPayload): Promise<DetectedCrime> {
+    const cardRelations = {
+      bank: true,
+      citizen: { district: true, neighborhood: true },
+      card_phones: { phone: { citizen: { district: true, neighborhood: true } } },
+    };
     const item = await this.repo.findOne({
       where: { id, is_deleted: false },
       relations: {
-        district: { region: true },
-        neighborhood: true,
-        cyber_district: true,
-        crime: true,
-        crime_method: true,
+        criminal_case: {
+          district: { region: true },
+          neighborhood: true,
+          cyber_district: true,
+          crime: true,
+          crime_method: true,
+          investigating_organ: true,
+          investigator: { investigating_organ: true },
+        },
         detection_source: true,
-        investigating_organ: true,
-        investigator: { investigating_organ: true },
         crime_status: true,
         application_status: true,
         detected_by: true,
         created_by: true,
         suspects: { citizen: { district: true, neighborhood: true, workplace: true } },
         evidences: { seized_from_citizen: true },
-        transfers: {
-          sender_card: {
-            bank: true,
-            citizen: { district: true, neighborhood: true },
-            card_phones: { phone: { citizen: { district: true, neighborhood: true } } },
-          },
-          receiver_card: {
-            bank: true,
-            citizen: { district: true, neighborhood: true },
-            card_phones: { phone: { citizen: { district: true, neighborhood: true } } },
-          },
-          payment_provider: true,
-          receiver_identifier: true,
-        },
-        damages: {
-          bank: true,
-          payment_provider: true,
-        },
       },
     });
     if (!item) throw new NotFoundException(`Aniqlangan jinoyat (ID: ${id}) topilmadi`);
 
-    if (isDistrictScopedRole(currentUser?.role)) {
-      const user = await this.getUserWithDistricts(currentUser);
-      const assigned = user?.assigned_districts?.map((d) => d.id) || [];
-      assertDistrictAccess(
-        assigned,
-        item.district_id,
+    const allowed = await getAllowedDistrictIds(this.userRepo, currentUser);
+    if (
+      allowed !== null &&
+      ![item.district_id, item.cyber_district_id].some((d) => !!d && allowed.includes(d))
+    ) {
+      throw new ForbiddenException(
         "Siz faqat o'zingizga biriktirilgan tuman(lar) ma'lumotlarini ko'ra olasiz",
       );
     }
+    const manager = this.repo.manager;
+    const where = { criminal_case_id: item.criminal_case_id };
+    [item.criminal_case.transfers, item.criminal_case.damages] = await Promise.all([
+      manager.getRepository(Transfer).find({
+        where,
+        relations: {
+          sender_card: cardRelations,
+          receiver_card: cardRelations,
+          payment_provider: true,
+          receiver_identifier: true,
+        },
+      }),
+      manager
+        .getRepository(ApplicationDamage)
+        .find({ where, relations: { bank: true, payment_provider: true } }),
+    ]);
     return item;
   }
 
+  /** Aniqlangan jinoyatning o'z maydonlari. Umumiy ma'lumotlar jinoyat ishi sahifasida tahrirlanadi. */
   async update(
     id: string,
-    dto: Partial<SaveDetectedCrimeInput>,
+    dto: UpdateDetectedCrimeInput,
     currentUser?: JwtAccessPayload,
-  ): Promise<DetectedCrime> {
-    const item = await this.findOne(id, currentUser);
+  ): Promise<DetectedCrimeView> {
     if (currentUser?.role === Role.BOSS) {
       throw new ForbiddenException("Rahbar (Boss) hisobi faqat ko'rish rejimida ishlaydi");
     }
-
-    if (isDistrictScopedRole(currentUser?.role) && dto.district_id !== undefined) {
-      const allowed = await getAllowedDistrictIds(this.userRepo, currentUser);
-      assertDistrictAccess(
-        allowed,
-        dto.district_id,
-        "Siz jinoyat yozuvini boshqa tumanga o'tkaza olmaysiz",
-      );
-    }
-
+    const loaded = await this.loadOne(id, currentUser);
     const { suspects, evidences, ...fields } = dto;
 
-    // Stale relationlarni tozalash
-    delete (item as unknown as Record<string, unknown>).district;
-    delete (item as unknown as Record<string, unknown>).neighborhood;
-    delete (item as unknown as Record<string, unknown>).cyber_district;
-    delete (item as unknown as Record<string, unknown>).crime;
-    delete (item as unknown as Record<string, unknown>).crime_method;
-    delete (item as unknown as Record<string, unknown>).detection_source;
-    delete (item as unknown as Record<string, unknown>).investigating_organ;
-    delete (item as unknown as Record<string, unknown>).investigator;
-    delete (item as unknown as Record<string, unknown>).crime_status;
-    delete (item as unknown as Record<string, unknown>).application_status;
-    delete (item as unknown as Record<string, unknown>).detected_by;
-    delete (item as unknown as Record<string, unknown>).suspects;
-    delete (item as unknown as Record<string, unknown>).evidences;
-
-    if (fields.title !== undefined) {
-      const nextTitle = fields.title.trim();
-      if (!nextTitle) {
-        throw new BadRequestException("Aniqlangan jinoyat sarlavhasi bo'sh bo'lishi mumkin emas");
-      }
-      item.title = nextTitle;
-    }
-    if (fields.case_number !== undefined) item.case_number = fields.case_number?.trim() || null;
-    if (fields.external_stat_id !== undefined) {
-      item.external_stat_id = fields.external_stat_id?.trim() || null;
-    }
-    if (fields.account_type !== undefined) {
-      item.account_type = fields.account_type?.trim() || null;
-    }
-    if (fields.description !== undefined) {
-      item.description = fields.description?.trim() || null;
-      item.fabula_hash = computeFabulaHash(item.description);
-    }
+    // Faqat ustunlar saqlanadi: yuklangan bog'lanishlar qayta yozilmasin
+    const patch: Partial<DetectedCrime> = {};
     if (fields.report_number !== undefined)
-      item.report_number = fields.report_number?.trim() || null;
+      patch.report_number = fields.report_number?.trim() || null;
     if (fields.report_date !== undefined) {
-      item.report_date = this.parseOptionalDate(fields.report_date, 'Bildirgi sanasi');
+      patch.report_date = this.parseOptionalDate(fields.report_date, 'Bildirgi sanasi');
     }
-    if (fields.kusp_number !== undefined) item.kusp_number = fields.kusp_number?.trim() || null;
-    if (fields.detected_at !== undefined && fields.detected_at) {
-      item.detected_at = this.parseOptionalDate(fields.detected_at, 'Aniqlangan sana') as Date;
-    }
-    if (fields.committed_at !== undefined) {
-      item.committed_at = this.parseOptionalDate(fields.committed_at, 'Sodir etilgan sana');
-    }
-    if (fields.committed_time_note !== undefined) {
-      item.committed_time_note = fields.committed_time_note?.trim() || null;
-    }
-    if (fields.registered_at !== undefined) {
-      item.registered_at = this.parseOptionalDate(fields.registered_at, "Ro'yxatga olingan sana");
+    if (fields.kusp_number !== undefined) patch.kusp_number = fields.kusp_number?.trim() || null;
+    if (fields.detected_at) {
+      patch.detected_at = this.parseOptionalDate(fields.detected_at, 'Aniqlangan sana') as Date;
     }
     if (fields.qualification_type !== undefined)
-      item.qualification_type = fields.qualification_type;
-    if (fields.crime_id !== undefined) item.crime_id = fields.crime_id || null;
-    if (fields.crime_part !== undefined) item.crime_part = fields.crime_part?.trim() || null;
-    if (fields.crime_band !== undefined) item.crime_band = fields.crime_band?.trim() || null;
-    if (fields.is_attempt_jk25 !== undefined)
-      item.is_attempt_jk25 = Boolean(fields.is_attempt_jk25);
-    if (fields.crime_gravity !== undefined) item.crime_gravity = fields.crime_gravity || null;
-    if (fields.crime_category_label !== undefined) {
-      item.crime_category_label = fields.crime_category_label?.trim() || null;
-    }
-    if (fields.crime_method_id !== undefined) item.crime_method_id = fields.crime_method_id || null;
-    if (fields.mjtk_article !== undefined) item.mjtk_article = fields.mjtk_article?.trim() || null;
+      patch.qualification_type = fields.qualification_type;
+    if (fields.mjtk_article !== undefined) patch.mjtk_article = fields.mjtk_article?.trim() || null;
     if (fields.detection_source_id !== undefined) {
-      item.detection_source_id = fields.detection_source_id || null;
+      patch.detection_source_id = fields.detection_source_id || null;
     }
-    if (fields.district_id !== undefined) {
-      const nextDistrictId = fields.district_id || null;
-      // Tuman o'zgarib, mahalla yuborilmagan bo'lsa - eski tuman mahallasi tozalanadi
-      if (nextDistrictId !== (item.district_id || null) && fields.neighborhood_id === undefined) {
-        item.neighborhood_id = null;
-      }
-      item.district_id = nextDistrictId;
-    }
-    if (fields.neighborhood_id !== undefined) {
-      item.neighborhood_id = fields.neighborhood_id || null;
-    }
-    if (fields.district_id !== undefined || fields.neighborhood_id !== undefined) {
-      await this.assertNeighborhoodMatchesDistrict(item.district_id || null, item.neighborhood_id);
-    }
-    if (fields.sector !== undefined) item.sector = fields.sector ?? null;
-    if (fields.cyber_district_id !== undefined) {
-      item.cyber_district_id = fields.cyber_district_id || null;
-    }
-    if (fields.investigating_organ_id !== undefined) {
-      item.investigating_organ_id = fields.investigating_organ_id || null;
-    }
-    if (fields.investigator_id !== undefined) {
-      item.investigator_id = fields.investigator_id || null;
-    }
-    if (fields.card_approval_status !== undefined) {
-      item.card_approval_status = fields.card_approval_status?.trim() || null;
-    }
-    if (fields.investigation_result !== undefined) {
-      item.investigation_result = fields.investigation_result?.trim() || null;
-    }
-    if (fields.is_solved !== undefined) {
-      item.is_solved = fields.is_solved === null ? null : Boolean(fields.is_solved);
-    }
-    if (fields.stat_flags !== undefined) {
-      item.stat_flags = fields.stat_flags || {};
-    }
-    if (fields.platform !== undefined) item.platform = fields.platform?.trim() || null;
     if (fields.channel_or_source_url !== undefined) {
-      item.channel_or_source_url = fields.channel_or_source_url?.trim() || null;
+      patch.channel_or_source_url = fields.channel_or_source_url?.trim() || null;
     }
-    if (fields.suspect_tree !== undefined) item.suspect_tree = fields.suspect_tree || [];
     if (fields.measures !== undefined)
-      item.measures = Array.isArray(fields.measures) ? fields.measures : [];
-    if (fields.estimated_damage !== undefined) {
-      item.estimated_damage = this.parseOptionalDamage(fields.estimated_damage);
-    }
-    if (fields.officer_notes !== undefined)
-      item.officer_notes = fields.officer_notes?.trim() || null;
+      patch.measures = Array.isArray(fields.measures) ? fields.measures : [];
     if (fields.crime_status_id !== undefined) {
-      item.crime_status_id = fields.crime_status_id || null;
-      const cst = item.crime_status_id
-        ? await this.crimeStatusRepo.findOne({ where: { id: item.crime_status_id } })
+      patch.crime_status_id = fields.crime_status_id || null;
+      const status = patch.crime_status_id
+        ? await this.crimeStatusRepo.findOne({ where: { id: patch.crime_status_id } })
         : null;
-      item.closed_at = cst?.is_final ? item.closed_at || new Date() : null;
-    }
-    if (fields.decision_number !== undefined) {
-      const nextDecNum = fields.decision_number?.trim() || null;
-      const prevDecNum = item.decision_number?.trim() || null;
-      if (prevDecNum && nextDecNum && prevDecNum.toLowerCase() !== nextDecNum.toLowerCase()) {
-        const history: PreviousDecisionNumberEntry[] = Array.isArray(item.previous_decision_numbers)
-          ? [...item.previous_decision_numbers]
-          : [];
-        if (!history.some((h) => h.number.toLowerCase() === prevDecNum.toLowerCase())) {
-          history.push({
-            number: prevDecNum,
-            replaced_by: nextDecNum,
-            replaced_at: new Date().toISOString(),
-          });
-        }
-        item.previous_decision_numbers = history;
-      }
-      item.decision_number = nextDecNum;
-    }
-    if (fields.decision_date !== undefined) {
-      item.decision_date = this.parseOptionalDate(fields.decision_date, 'Qaror sanasi');
+      patch.closed_at = status?.is_final ? loaded.closed_at || new Date() : null;
     }
     if (fields.decision_note !== undefined)
-      item.decision_note = fields.decision_note?.trim() || null;
-    if (fields.detected_by_id !== undefined) {
-      item.detected_by_id = fields.detected_by_id || null;
-    }
+      patch.decision_note = fields.decision_note?.trim() || null;
+    if (fields.detected_by_id !== undefined) patch.detected_by_id = fields.detected_by_id || null;
 
-    // findOne() transfers/damages relationlarini ham yuklaydi. Ular save() orqali emas, faqat
-    // syncEntityTransfersAndDamages orqali boshqariladi — aks holda TypeORM OneToMany relationni
-    // qayta yozishga (FK ni nullify qilishga) urinishi mumkin.
-    const rawItem = item as unknown as Record<string, unknown>;
-    delete rawItem.transfers;
-    delete rawItem.damages;
-
-    try {
-      await this.repo.manager.transaction(async (manager) => {
-        await manager.getRepository(DetectedCrime).save(item);
-
-        if (suspects !== undefined) {
-          const record = await trackChildItems(
-            manager,
-            DetectedCrimeSuspect,
-            { detected_crime_id: id },
-            { entity_type: 'detected_crime', entity_id: id, field: 'suspects' },
-            (s) => ({
-              citizen_id: s.citizen_id,
-              role_in_crime: s.role_in_crime,
-              detention_status: s.detention_status,
-              notes: s.notes,
-            }),
-          );
-          await this.syncSuspects(id, suspects, manager);
-          await record();
-        }
-        if (evidences !== undefined) {
-          const record = await trackChildItems(
-            manager,
-            DetectedCrimeEvidence,
-            { detected_crime_id: id },
-            { entity_type: 'detected_crime', entity_id: id, field: 'evidences' },
-            (e) => ({
-              evidence_type: e.evidence_type,
-              title: e.title,
-              identifier_value: e.identifier_value,
-            }),
-          );
-          await this.syncEvidences(id, evidences, manager);
-          await record();
-        }
-
-        if (
-          this.resolverService &&
-          (fields.transfers !== undefined || fields.damages !== undefined)
-        ) {
-          await this.resolverService.syncEntityTransfersAndDamages(
-            manager,
-            { detectedCrimeId: id },
-            {
-              transfers: Array.isArray(fields.transfers) ? fields.transfers : undefined,
-              damages: Array.isArray(fields.damages) ? fields.damages : undefined,
-            },
-          );
-        }
-      });
-    } catch (err) {
-      if (isPgUniqueViolation(err)) {
-        throw new ConflictException(
-          'Ushbu ichki kod (case_number) yoki tashqi ID bilan aniqlangan jinoyat allaqachon mavjud',
-        );
+    await this.repo.manager.transaction(async (manager) => {
+      if (Object.keys(patch).length > 0) {
+        await manager.getRepository(DetectedCrime).save({ id, ...patch });
       }
-      throw err;
-    }
+      if (suspects !== undefined) {
+        const record = await trackChildItems(
+          manager,
+          DetectedCrimeSuspect,
+          { detected_crime_id: id },
+          { entity_type: 'detected_crime', entity_id: id, field: 'suspects' },
+          (s) => ({
+            citizen_id: s.citizen_id,
+            role_in_crime: s.role_in_crime,
+            detention_status: s.detention_status,
+            notes: s.notes,
+          }),
+        );
+        await this.syncSuspects(id, suspects, manager);
+        await record();
+      }
+      if (evidences !== undefined) {
+        const record = await trackChildItems(
+          manager,
+          DetectedCrimeEvidence,
+          { detected_crime_id: id },
+          { entity_type: 'detected_crime', entity_id: id, field: 'evidences' },
+          (e) => ({
+            evidence_type: e.evidence_type,
+            title: e.title,
+            identifier_value: e.identifier_value,
+          }),
+        );
+        await this.syncEvidences(id, evidences, manager);
+        await record();
+      }
+    });
 
     await this.intelligenceSync?.syncDetectedCrimeById(id);
-    if (item.closed_at) {
+    const closedAt = patch.closed_at !== undefined ? patch.closed_at : loaded.closed_at;
+    if (closedAt) {
       void this.slaQueueService.cancelForDetectedCrime(
         id,
-        item.deadline_at ? new Date(item.deadline_at).getTime() : undefined,
+        loaded.deadline_at ? new Date(loaded.deadline_at).getTime() : undefined,
       );
-    } else if (item.deadline_at) {
+    } else if (loaded.deadline_at) {
       void this.slaQueueService.scheduleForDetectedCrime(id);
     }
 
@@ -1148,8 +723,8 @@ export class DetectedCrimesService {
       prosecutor_approval_number?: string;
     },
     currentUser?: JwtAccessPayload,
-  ): Promise<DetectedCrime> {
-    const item = await this.findOne(id, currentUser);
+  ): Promise<DetectedCrimeView> {
+    const item = await this.loadOne(id, currentUser);
     if (currentUser?.role === Role.BOSS) {
       throw new ForbiddenException("Rahbar (Boss) hisobi faqat ko'rish rejimida ishlaydi");
     }
@@ -1195,7 +770,7 @@ export class DetectedCrimesService {
       }),
     );
 
-    const updated = await this.findOne(id, currentUser);
+    const updated = await this.loadOne(id, currentUser);
     if (prevDeadlineMs !== undefined) {
       void this.slaQueueService.scheduleForDetectedCrime(id, undefined, undefined, prevDeadlineMs);
     } else {
@@ -1208,211 +783,7 @@ export class DetectedCrimesService {
       dto.reason.trim(),
       currentUser?.sub,
     );
-    return updated;
-  }
-
-  async remove(id: string, currentUser?: JwtAccessPayload) {
-    const item = await this.findOne(id, currentUser);
-    if (currentUser?.role === Role.BOSS || currentUser?.role === Role.USER) {
-      throw new ForbiddenException("Rahbar (Boss) hisobi faqat ko'rish rejimida ishlaydi");
-    }
-    const actorUser = await this.getUserWithDistricts(currentUser);
-    if (currentUser && currentUser.role !== Role.SUPER_ADMIN && currentUser.role !== Role.ADMIN) {
-      const ownsRecord =
-        Boolean(actorUser?.id) &&
-        (item.created_by_id === actorUser!.id || item.detected_by_id === actorUser!.id);
-      if (!ownsRecord) {
-        throw new ForbiddenException("Faqat o'zingiz kiritgan aniqlangan jinoyatni o'chira olasiz");
-      }
-    }
-    await this.repo.update(item.id, {
-      is_deleted: true,
-      deleted_at: new Date(),
-      deleted_by_id: actorUser?.id || null,
-    });
-    await recordSoftDeleteBatch(this.repo.manager, 'detected_crime', [
-      { id: item.id, summary: item.case_number ?? item.title },
-    ]);
-    void this.slaQueueService.cancelForDetectedCrime(
-      item.id,
-      item.deadline_at ? new Date(item.deadline_at).getTime() : undefined,
-    );
-    return { success: true, message: "Aniqlangan jinoyat o'chirildi" };
-  }
-
-  private async resolveBulkDetectedCrimeIds(
-    payload: {
-      mode?: 'ids' | 'filter';
-      ids?: string[];
-      excluded_ids?: string[];
-      filters?: Record<string, string | undefined>;
-    },
-    currentUser?: JwtAccessPayload,
-  ): Promise<Array<{ id: string; created_by_id: string | null; detected_by_id: string | null }>> {
-    const allowedDistrictIds = await getAllowedDistrictIds(this.userRepo, currentUser);
-    if (allowedDistrictIds !== null && allowedDistrictIds.length === 0) {
-      return [];
-    }
-
-    const mode = payload.mode || 'ids';
-    if (mode === 'filter') {
-      const qb = this.repo
-        .createQueryBuilder('dc')
-        .leftJoin('dc.district', 'district')
-        .leftJoin('dc.neighborhood', 'neighborhood')
-        .leftJoin('dc.crime', 'crime')
-        .leftJoin('dc.detection_source', 'source')
-        .leftJoin('dc.crime_status', 'cst')
-        .leftJoin('dc.application_status', 'st')
-        .leftJoin('dc.investigating_organ', 'organ')
-        .leftJoin('dc.investigator', 'investigator')
-        .leftJoin('dc.suspects', 'suspects')
-        .leftJoin('suspects.citizen', 'suspect_citizen')
-        .select('dc.id', 'id')
-        .addSelect('dc.created_by_id', 'created_by_id')
-        .addSelect('dc.detected_by_id', 'detected_by_id')
-        .where('dc.is_deleted = false');
-
-      this.applyDetectedCrimeFilters(qb, payload.filters || {}, allowedDistrictIds);
-      await this.applyMineFilter(qb, payload.filters?.mine, currentUser);
-
-      const excluded = Array.from(new Set((payload.excluded_ids || []).filter(Boolean)));
-      if (excluded.length > 0) {
-        qb.andWhere('dc.id NOT IN (:...excludedIds)', { excludedIds: excluded });
-      }
-
-      const raw = await qb.getRawMany<{
-        id: string;
-        created_by_id: string | null;
-        detected_by_id: string | null;
-      }>();
-      const dedup = new Map<
-        string,
-        { id: string; created_by_id: string | null; detected_by_id: string | null }
-      >();
-      for (const r of raw) dedup.set(r.id, r);
-      return Array.from(dedup.values());
-    }
-
-    const uniqueIds = Array.from(new Set((payload.ids || []).filter(Boolean)));
-    if (uniqueIds.length === 0) {
-      throw new BadRequestException('Kamida 1 ta aniqlangan jinoyat tanlanishi shart');
-    }
-
-    const rows = await this.repo.find({
-      where: { id: In(uniqueIds), is_deleted: false },
-      select: { id: true, district_id: true, created_by_id: true, detected_by_id: true },
-    });
-
-    if (allowedDistrictIds !== null) {
-      for (const r of rows) {
-        assertDistrictAccess(
-          allowedDistrictIds,
-          r.district_id,
-          "Siz faqat o'zingizga biriktirilgan tuman(lar) ma'lumotlarini boshqara olasiz",
-        );
-      }
-    }
-
-    return rows.map((r) => ({
-      id: r.id,
-      created_by_id: r.created_by_id,
-      detected_by_id: r.detected_by_id,
-    }));
-  }
-
-  async bulkRemove(
-    payload: {
-      mode?: 'ids' | 'filter';
-      ids?: string[];
-      excluded_ids?: string[];
-      filters?: Record<string, string | undefined>;
-    },
-    currentUser?: JwtAccessPayload,
-  ): Promise<{ success: boolean; affected: number }> {
-    if (currentUser?.role === Role.BOSS || currentUser?.role === Role.USER) {
-      throw new ForbiddenException("Rahbar (Boss) hisobi faqat ko'rish rejimida ishlaydi");
-    }
-
-    const actorUser = await this.getUserWithDistricts(currentUser);
-    let targets = await this.resolveBulkDetectedCrimeIds(payload, currentUser);
-
-    if (currentUser && currentUser.role !== Role.SUPER_ADMIN && currentUser.role !== Role.ADMIN) {
-      const actorId = actorUser?.id;
-      targets = targets.filter(
-        (t) => Boolean(actorId) && (t.created_by_id === actorId || t.detected_by_id === actorId),
-      );
-      if (targets.length === 0) {
-        throw new ForbiddenException(
-          "Faqat o'zingiz kiritgan aniqlangan jinoyatlarni o'chira olasiz",
-        );
-      }
-    }
-
-    if (targets.length === 0) {
-      return { success: true, affected: 0 };
-    }
-
-    const now = new Date();
-    const targetIds = targets.map((t) => t.id);
-    const CHUNK = 1000;
-    for (let i = 0; i < targetIds.length; i += CHUNK) {
-      const chunk = targetIds.slice(i, i + CHUNK);
-      await this.repo
-        .createQueryBuilder()
-        .update(DetectedCrime)
-        .set({
-          is_deleted: true,
-          deleted_at: now,
-          deleted_by_id: actorUser?.id || null,
-        })
-        .where('id IN (:...chunk)', { chunk })
-        .execute();
-    }
-    // QueryBuilder subscriberni chetlab o'tadi: har bir yozuvga alohida SOFT_DELETE
-    await recordSoftDeleteBatch(
-      this.repo.manager,
-      'detected_crime',
-      targetIds.map((id) => ({ id })),
-    );
-
-    return { success: true, affected: targetIds.length };
-  }
-
-  async bulkUpdateSolved(
-    payload: {
-      mode?: 'ids' | 'filter';
-      ids?: string[];
-      excluded_ids?: string[];
-      filters?: Record<string, string | undefined>;
-    },
-    isSolved: boolean,
-    currentUser?: JwtAccessPayload,
-  ): Promise<{ success: boolean; affected: number }> {
-    if (currentUser?.role === Role.BOSS || currentUser?.role === Role.USER) {
-      throw new ForbiddenException("Rahbar (Boss) hisobi faqat ko'rish rejimida ishlaydi");
-    }
-
-    const targets = await this.resolveBulkDetectedCrimeIds(payload, currentUser);
-    if (targets.length === 0) {
-      return { success: true, affected: 0 };
-    }
-
-    const targetIds = targets.map((t) => t.id);
-    const CHUNK = 1000;
-    for (let i = 0; i < targetIds.length; i += CHUNK) {
-      const chunk = targetIds.slice(i, i + CHUNK);
-      await captureDirectWrite(this.repo.manager, DetectedCrime, { id: In(chunk) }, () =>
-        this.repo
-          .createQueryBuilder()
-          .update(DetectedCrime)
-          .set({ is_solved: Boolean(isSolved) })
-          .where('id IN (:...chunk)', { chunk })
-          .execute(),
-      );
-    }
-
-    return { success: true, affected: targetIds.length };
+    return toDetectedCrimeView(updated);
   }
 
   async getStats(currentUser?: JwtAccessPayload, filters: DetectedCrimeStatsFilters = {}) {
@@ -1426,18 +797,17 @@ export class DetectedCrimesService {
         finalCount: 0,
         inProgressCount: 0,
         overdueCount: 0,
-        solvedCount: 0,
-        unsolvedCount: 0,
       };
     }
 
     // Ro'yxat (findAll) bilan bir xil filtr quruvchi: statistika kartalari filtrlangan ro'yxatga mos keladi
     const qb = this.repo
       .createQueryBuilder('dc')
+      .innerJoin('dc.criminal_case', 'cc')
       .leftJoin('dc.crime_status', 'cst')
-      .leftJoin('dc.neighborhood', 'neighborhood')
-      .leftJoin('dc.investigating_organ', 'organ')
-      .leftJoin('dc.investigator', 'investigator')
+      .leftJoin('cc.neighborhood', 'neighborhood')
+      .leftJoin('cc.investigating_organ', 'organ')
+      .leftJoin('cc.investigator', 'investigator')
       .where('dc.is_deleted = false');
 
     this.applyDetectedCrimeFilters(
@@ -1460,8 +830,6 @@ export class DetectedCrimesService {
         `COUNT(dc.id) FILTER (WHERE dc.deadline_at IS NOT NULL AND dc.deadline_at < NOW() AND dc.closed_at IS NULL AND COALESCE(cst.is_final, false) = false)::int`,
         'overdueCount',
       )
-      .addSelect(`COUNT(dc.id) FILTER (WHERE dc.is_solved = true)::int`, 'solvedCount')
-      .addSelect(`COUNT(dc.id) FILTER (WHERE dc.is_solved = false)::int`, 'unsolvedCount')
       .setParameters({
         qCrim: DetectedCrimeQualification.CRIMINAL,
         qAdm: DetectedCrimeQualification.ADMINISTRATIVE,
@@ -1473,8 +841,6 @@ export class DetectedCrimesService {
         preInvCount?: string | number;
         finalCount?: string | number;
         overdueCount?: string | number;
-        solvedCount?: string | number;
-        unsolvedCount?: string | number;
       }>();
 
     const total = Number(raw?.total || 0);
@@ -1488,8 +854,6 @@ export class DetectedCrimesService {
       finalCount,
       inProgressCount: Math.max(0, total - finalCount),
       overdueCount: Number(raw?.overdueCount || 0),
-      solvedCount: Number(raw?.solvedCount || 0),
-      unsolvedCount: Number(raw?.unsolvedCount || 0),
     };
   }
 
@@ -1530,19 +894,22 @@ export class DetectedCrimesService {
   ) {
     const qb = this.repo
       .createQueryBuilder('dc')
-      .leftJoin('dc.district', 'district')
-      .leftJoin('dc.crime', 'crime')
-      .leftJoin('dc.neighborhood', 'crime_neighborhood')
+      .innerJoin('dc.criminal_case', 'cc')
+      .leftJoin('cc.district', 'district')
+      .leftJoin('cc.crime', 'crime')
+      .leftJoin('cc.neighborhood', 'crime_neighborhood')
       .leftJoin('dc.suspects', 'suspects')
       .leftJoin('suspects.citizen', 'citizen')
       .leftJoin('citizen.neighborhood', 'neighborhood')
       .leftJoin('citizen.district', 'citizen_district')
       .select([
         'dc.id',
-        'dc.district_id',
-        'dc.neighborhood_id',
-        'dc.estimated_damage',
-        'dc.crime_method_id',
+        'cc.id',
+        'cc.district_id',
+        'cc.neighborhood_id',
+        'cc.damage_amount',
+        'cc.damage_currency',
+        'cc.crime_method_id',
         'district.id',
         'district.name',
         'crime.id',
@@ -1568,14 +935,14 @@ export class DetectedCrimesService {
 
     if (assignedDistrictIds !== null) {
       if (assignedDistrictIds.length > 0) {
-        qb.andWhere('dc.district_id IN (:...assigned)', { assigned: assignedDistrictIds });
+        qb.andWhere(CASE_SCOPE_SQL, { assigned: assignedDistrictIds });
       } else {
         qb.andWhere('1 = 0');
       }
     }
 
     if (params.crimeMethodId) {
-      qb.andWhere('dc.crime_method_id = :crimeMethodId', {
+      qb.andWhere('cc.crime_method_id = :crimeMethodId', {
         crimeMethodId: params.crimeMethodId,
       });
     }
@@ -1766,7 +1133,8 @@ export class DetectedCrimesService {
   ) {
     const qb = this.repo
       .createQueryBuilder('dc')
-      .leftJoin('dc.crime', 'crime')
+      .innerJoin('dc.criminal_case', 'cc')
+      .leftJoin('cc.crime', 'crime')
       .leftJoin('dc.crime_status', 'crime_status')
       .leftJoin('dc.application_status', 'application_status')
       .leftJoin('dc.suspects', 'suspects')
@@ -1774,11 +1142,13 @@ export class DetectedCrimesService {
       .select([
         'dc.id',
         'dc.case_number',
-        'dc.title',
-        'dc.estimated_damage',
         'dc.detected_at',
-        'dc.neighborhood_id',
-        'dc.is_solved',
+        'cc.id',
+        'cc.case_number',
+        'cc.external_stat_id',
+        'cc.damage_amount',
+        'cc.damage_currency',
+        'cc.neighborhood_id',
         'crime.id',
         'crime.article',
         'crime.title',
@@ -1795,7 +1165,7 @@ export class DetectedCrimesService {
       ])
       .where('dc.is_deleted = false')
       .andWhere(
-        '(dc.neighborhood_id = :neighborhoodId OR (dc.neighborhood_id IS NULL AND citizen.neighborhood_id = :neighborhoodId))',
+        '(cc.neighborhood_id = :neighborhoodId OR (cc.neighborhood_id IS NULL AND citizen.neighborhood_id = :neighborhoodId))',
         { neighborhoodId },
       )
       .orderBy('dc.detected_at', 'DESC')
@@ -1814,14 +1184,14 @@ export class DetectedCrimesService {
       const user = await this.getUserWithDistricts(currentUser);
       const assignedDistrictIds = user?.assigned_districts?.map((d) => d.id) || [];
       if (assignedDistrictIds.length > 0) {
-        qb.andWhere('dc.district_id IN (:...assigned)', { assigned: assignedDistrictIds });
+        qb.andWhere(CASE_SCOPE_SQL, { assigned: assignedDistrictIds });
       } else {
         return [];
       }
     }
 
     if (params.crimeMethodId) {
-      qb.andWhere('dc.crime_method_id = :crimeMethodId', {
+      qb.andWhere('cc.crime_method_id = :crimeMethodId', {
         crimeMethodId: params.crimeMethodId,
       });
     }
@@ -1858,7 +1228,6 @@ export class DetectedCrimesService {
         date: dc.detected_at ? dc.detected_at.toISOString() : null,
         status_name: dc.crime_status?.name || dc.application_status?.name || null,
         status_color: dc.crime_status?.color || dc.application_status?.color || null,
-        is_solved: Boolean(dc.is_solved),
       };
     });
   }
@@ -1870,13 +1239,14 @@ export class DetectedCrimesService {
   ): Promise<void> {
     const qb = this.repo
       .createQueryBuilder('dc')
-      .leftJoinAndSelect('dc.district', 'district')
-      .leftJoinAndSelect('dc.neighborhood', 'neighborhood')
-      .leftJoinAndSelect('dc.crime', 'crime')
-      .leftJoinAndSelect('dc.crime_method', 'crime_method')
+      .innerJoinAndSelect('dc.criminal_case', 'cc')
+      .leftJoinAndSelect('cc.district', 'district')
+      .leftJoinAndSelect('cc.neighborhood', 'neighborhood')
+      .leftJoinAndSelect('cc.crime', 'crime')
+      .leftJoinAndSelect('cc.crime_method', 'crime_method')
       .leftJoinAndSelect('dc.detection_source', 'source')
-      .leftJoinAndSelect('dc.investigating_organ', 'organ')
-      .leftJoinAndSelect('dc.investigator', 'investigator')
+      .leftJoinAndSelect('cc.investigating_organ', 'organ')
+      .leftJoinAndSelect('cc.investigator', 'investigator')
       .leftJoinAndSelect('dc.crime_status', 'cst')
       .leftJoinAndSelect('dc.application_status', 'st')
       .leftJoinAndSelect('dc.suspects', 'suspects')
@@ -2004,7 +1374,6 @@ export class DetectedCrimesService {
       { header: 'Sektor', key: 'sector', width: 10 },
       { header: 'Tergov organi', key: 'organ', width: 30 },
       { header: 'Tergovchi / Surishtiruvchi', key: 'investigator', width: 28 },
-      { header: 'Fosh etilganmi', key: 'is_solved', width: 15 },
       { header: 'Kartochka statusi', key: 'card_status', width: 20 },
       { header: 'Aniqlash usuli', key: 'source', width: 24 },
       { header: 'Platforma / Manzil', key: 'platform', width: 26 },
@@ -2016,7 +1385,7 @@ export class DetectedCrimesService {
       { header: 'Fabula', key: 'description', width: 48 },
     ];
     styleHeader(ws1.getRow(1));
-    ws1.autoFilter = { from: 'A1', to: 'Z1' };
+    ws1.autoFilter = { from: 'A1', to: 'Y1' };
 
     items.forEach((item, idx) => {
       const measuresStr =
@@ -2038,7 +1407,6 @@ export class DetectedCrimesService {
         : item.crime?.gravity
           ? GRAVITY_LABELS[item.crime.gravity] || item.crime.gravity
           : '—';
-      const solvedStr = item.is_solved === true ? 'Ha' : item.is_solved === false ? "Yo'q" : '—';
 
       const row = ws1.addRow(
         sanitizeExcelRow({
@@ -2058,7 +1426,6 @@ export class DetectedCrimesService {
           sector: item.sector ?? item.neighborhood?.sector ?? '—',
           organ: item.investigating_organ?.name || '—',
           investigator: invStr,
-          is_solved: solvedStr,
           card_status: item.card_approval_status || '—',
           source: item.detection_source?.name || '—',
           platform: [item.platform, item.channel_or_source_url].filter(Boolean).join(' — ') || '—',
@@ -2084,9 +1451,9 @@ export class DetectedCrimesService {
     if (lastRow1 >= 2) {
       const totalRow = ws1.addRow({
         platform: 'JAMI:',
-        suspects_count: { formula: `SUM(U2:U${lastRow1})` },
-        evidences_count: { formula: `SUM(V2:V${lastRow1})` },
-        damage: { formula: `SUM(W2:W${lastRow1})` },
+        suspects_count: { formula: `SUM(T2:T${lastRow1})` },
+        evidences_count: { formula: `SUM(U2:U${lastRow1})` },
+        damage: { formula: `SUM(V2:V${lastRow1})` },
       });
       styleTotal(totalRow);
       totalRow.getCell('platform').alignment = { horizontal: 'right', vertical: 'middle' };

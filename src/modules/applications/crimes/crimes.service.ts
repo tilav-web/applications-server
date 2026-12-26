@@ -236,9 +236,9 @@ export class CrimesService implements OnModuleInit {
           extraWhere: 'is_deleted = false',
         },
         {
-          table: 'detected_crimes',
+          table: 'criminal_cases',
           column: 'crime_id',
-          label: 'aniqlangan jinoyat',
+          label: 'jinoyat ishi',
           extraWhere: 'is_deleted = false',
         },
         {

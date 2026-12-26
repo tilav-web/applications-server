@@ -18,7 +18,7 @@ describe('CriminalCasesEnrichmentService', () => {
   let crimeMethodRepo: { find: jest.Mock };
   let investigatorRepo: { find: jest.Mock; save: jest.Mock; delete: jest.Mock };
   let txManagerQuery: jest.Mock;
-  let dataSource: { query: jest.Mock; transaction: jest.Mock };
+  let dataSource: { query: jest.Mock; transaction: jest.Mock; manager: { query: jest.Mock } };
 
   beforeEach(() => {
     criminalCaseRepo = {
@@ -36,6 +36,7 @@ describe('CriminalCasesEnrichmentService', () => {
     };
     txManagerQuery = jest.fn();
     dataSource = {
+      manager: { query: jest.fn().mockResolvedValue([]) },
       query: jest.fn().mockResolvedValue([]),
       transaction: jest.fn(async (cb: (m: { query: jest.Mock }) => Promise<unknown>) =>
         cb({ query: txManagerQuery }),

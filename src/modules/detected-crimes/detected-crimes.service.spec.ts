@@ -1,9 +1,4 @@
-import {
-  BadRequestException,
-  ConflictException,
-  ForbiddenException,
-  NotFoundException,
-} from '@nestjs/common';
+import { BadRequestException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import * as ExcelJS from 'exceljs';
 import type { Response } from 'express';
 import type { Repository } from 'typeorm';
@@ -17,11 +12,7 @@ import type { IntelligenceSyncService } from '../intelligence/intelligence-sync.
 import type { NotificationsService } from '../notifications/notifications.service';
 import type { SlaQueueService } from '../notifications/sla-queue.service';
 import type { User } from '../users/user.entity';
-import {
-  caseNumberYear,
-  DetectedCrimesService,
-  generateDetectedCrimeCaseNumber,
-} from './detected-crimes.service';
+import { DetectedCrimesService } from './detected-crimes.service';
 import { DetectedCrime, DetectedCrimeQualification } from './entities/detected-crime.entity';
 import { DetectedCrimeEvidence } from './entities/detected-crime-evidence.entity';
 import type { DetectedCrimeStatus } from './entities/detected-crime-status.entity';
@@ -29,6 +20,7 @@ import { DetectedCrimeSuspect } from './entities/detected-crime-suspect.entity';
 
 interface MockQb {
   leftJoin: jest.Mock;
+  innerJoin: jest.Mock;
   leftJoinAndSelect: jest.Mock;
   innerJoinAndSelect: jest.Mock;
   select: jest.Mock;
@@ -48,6 +40,7 @@ interface MockQb {
 function createMockQb(overrides?: Partial<MockQb>): MockQb {
   const qb: MockQb = {
     leftJoin: jest.fn(),
+    innerJoin: jest.fn(),
     leftJoinAndSelect: jest.fn(),
     innerJoinAndSelect: jest.fn(),
     select: jest.fn(),
@@ -66,6 +59,7 @@ function createMockQb(overrides?: Partial<MockQb>): MockQb {
   };
   for (const key of [
     'leftJoin',
+    'innerJoin',
     'leftJoinAndSelect',
     'innerJoinAndSelect',
     'select',
@@ -83,6 +77,17 @@ function createMockQb(overrides?: Partial<MockQb>): MockQb {
   return qb;
 }
 
+/** Umumiy maydonlar jinoyat ishidan o'qiladi: yozuv doim ishi bilan yuklanadi */
+const dcOf = (criminalCase: Record<string, unknown>, own: Record<string, unknown> = {}) =>
+  Object.assign(new DetectedCrime(), {
+    id: 'dc-1',
+    criminal_case_id: 'cc-1',
+    criminal_case: { id: 'cc-1', ...criminalCase },
+    suspects: [],
+    evidences: [],
+    ...own,
+  });
+
 const ADMIN_USER: JwtAccessPayload = { sub: 'auth-admin', username: 'admin', role: Role.ADMIN };
 const BOSS_USER: JwtAccessPayload = { sub: 'auth-boss', username: 'boss', role: Role.BOSS };
 const OFFICER_USER: JwtAccessPayload = {
@@ -99,7 +104,7 @@ describe('DetectedCrimesService', () => {
     save: jest.Mock;
     update: jest.Mock;
     createQueryBuilder: jest.Mock;
-    manager: { transaction: jest.Mock; query: jest.Mock };
+    manager: { transaction: jest.Mock; query: jest.Mock; getRepository: jest.Mock };
   };
   let suspectRepo: {
     create: jest.Mock;
@@ -157,7 +162,7 @@ describe('DetectedCrimesService', () => {
       syncDetectedCrimeById: jest.fn().mockResolvedValue(undefined),
     };
 
-    const txQuery = jest.fn().mockResolvedValue([{ max_seq: 4 }]);
+    const txQuery = jest.fn().mockResolvedValue([]);
     repo = {
       findOne: jest.fn(),
       create: jest.fn((d: Record<string, unknown>) => ({ ...d })),
@@ -166,6 +171,7 @@ describe('DetectedCrimesService', () => {
       createQueryBuilder: jest.fn(() => createMockQb()),
       manager: {
         query: txQuery,
+        getRepository: jest.fn(() => ({ find: jest.fn().mockResolvedValue([]) })),
         transaction: jest.fn(async (cb: (mgr: Record<string, unknown>) => Promise<unknown>) => {
           const mgr = {
             query: txQuery,
@@ -197,100 +203,35 @@ describe('DetectedCrimesService', () => {
   });
 
   describe('BOSS read-only enforcement & RBAC', () => {
-    it('blocks BOSS role from create, update, extendDeadline, and remove', async () => {
-      await expect(service.create({ title: 'Test' }, BOSS_USER)).rejects.toThrow(
-        ForbiddenException,
-      );
-
-      repo.findOne.mockResolvedValue({ id: 'dc-1', district_id: 'd1' });
-      await expect(service.update('dc-1', { title: 'New' }, BOSS_USER)).rejects.toThrow(
+    it('blocks BOSS role from update and extendDeadline', async () => {
+      repo.findOne.mockResolvedValue(dcOf({ district_id: 'd1' }));
+      await expect(service.update('dc-1', { decision_note: 'x' }, BOSS_USER)).rejects.toThrow(
         ForbiddenException,
       );
       await expect(service.extendDeadline('dc-1', { reason: 'Sabab' }, BOSS_USER)).rejects.toThrow(
         ForbiddenException,
       );
-      await expect(service.remove('dc-1', BOSS_USER)).rejects.toThrow(ForbiddenException);
+      expect(repo.save).not.toHaveBeenCalled();
     });
 
-    it('blocks DISTRICT_OFFICER from creating, viewing, or transferring records outside assigned districts', async () => {
+    it.each([
+      ['DISTRICT_OFFICER', OFFICER_USER],
+      ['OPERATOR', { sub: 'auth-op', username: 'operator1', role: Role.OPERATOR }],
+    ])('%s sees and edits only records whose case is in an assigned district', async (_r, user) => {
       userRepo.findOne.mockResolvedValue({ id: 'u1', assigned_districts: [{ id: 'dist-1' }] });
 
-      await expect(
-        service.create({ title: 'Jinoyat', district_id: 'dist-other' }, OFFICER_USER),
-      ).rejects.toThrow(ForbiddenException);
-
-      repo.findOne.mockResolvedValue({ id: 'dc-other', district_id: 'dist-other' });
-      await expect(service.findOne('dc-other', OFFICER_USER)).rejects.toThrow(ForbiddenException);
-
-      repo.findOne.mockResolvedValue({ id: 'dc-own', district_id: 'dist-1' });
-      await expect(
-        service.update('dc-own', { district_id: 'dist-other' }, OFFICER_USER),
-      ).rejects.toThrow(ForbiddenException);
-    });
-  });
-
-  describe('create (validation, advisory-lock case_number, suspect dedup & repeat skip)', () => {
-    it('rejects empty title, invalid dates, and negative estimated_damage with BadRequestException', async () => {
-      await expect(service.create({ title: '   ' }, ADMIN_USER)).rejects.toThrow(
-        BadRequestException,
+      repo.findOne.mockResolvedValue(dcOf({ district_id: 'dist-other' }));
+      await expect(service.findOne('dc-1', user)).rejects.toThrow(ForbiddenException);
+      await expect(service.update('dc-1', { decision_note: 'x' }, user)).rejects.toThrow(
+        ForbiddenException,
       );
-      await expect(
-        service.create({ title: 'Test', detected_at: 'not-a-date' }, ADMIN_USER),
-      ).rejects.toThrow(BadRequestException);
-      await expect(
-        service.create({ title: 'Test', estimated_damage: -1000 }, ADMIN_USER),
-      ).rejects.toThrow(BadRequestException);
-    });
+      expect(repo.save).not.toHaveBeenCalled();
 
-    it('generates sequential AJ-YYYY-0005 case_number, deduplicates suspects, skips repeat query when explicit, and skips blank evidences', async () => {
-      userRepo.findOne.mockResolvedValue({ id: 'u-admin' });
-      crimeStatusRepo.findOne.mockResolvedValue({ id: 'cst-final', is_final: true });
-      repo.findOne.mockResolvedValue({ id: 'dc-1', title: 'Kiber fosh' });
-      const repeatQb = createMockQb({
-        getMany: jest.fn().mockResolvedValue([{ id: 'prior-1', detected_crime: { id: 'dc-old' } }]),
-      });
-      suspectRepo.createQueryBuilder.mockReturnValue(repeatQb);
-
-      await service.create(
-        {
-          title: '  Kiber fosh  ',
-          estimated_damage: 1_500_000,
-          suspects: [
-            { citizen_id: 'cit-1', is_repeat_offender: false }, // explicit -> must NOT query DB!
-            { citizen_id: 'cit-1', is_repeat_offender: true }, // duplicate -> ignored!
-            { citizen_id: 'cit-2' }, // undefined -> queries DB -> detects repeat = true
-          ],
-          evidences: [
-            { title: '   ' }, // blank -> skipped
-            { title: 'iPhone 15', identifier_value: '356938035643809' },
-          ],
-        },
-        ADMIN_USER,
+      // Ish kiber hudud bo'yicha ochiq bo'lsa, aniqlangan yozuvi ham ochiq
+      repo.findOne.mockResolvedValue(
+        dcOf({ district_id: 'dist-other', cyber_district_id: 'dist-1' }),
       );
-
-      const year = new Date().getFullYear();
-      const createCalls = repo.create.mock.calls as Array<[Record<string, unknown>]>;
-      expect(createCalls[0][0].case_number).toBe(`AJ-${year}-0005`);
-      expect(createCalls[0][0].closed_at).toBeInstanceOf(Date);
-      // checkCitizenRepeatHistory called ONLY ONCE (for cit-2, NOT for cit-1)
-      expect(suspectRepo.createQueryBuilder).toHaveBeenCalledTimes(1);
-      expect(suspectRepo.save).toHaveBeenCalledWith([
-        expect.objectContaining({ citizen_id: 'cit-1', is_repeat_offender: false }),
-        expect.objectContaining({ citizen_id: 'cit-2', is_repeat_offender: true }),
-      ]);
-      expect(evidenceRepo.save).toHaveBeenCalledWith([
-        expect.objectContaining({ title: 'iPhone 15', identifier_value: '356938035643809' }),
-      ]);
-      expect(slaQueueService.scheduleForDetectedCrime).toHaveBeenCalledWith('dc-1');
-      expect(intelligenceSyncService.syncDetectedCrimeById).toHaveBeenCalledWith('dc-1');
-    });
-
-    it('converts duplicate manual case_number (23505) into ConflictException', async () => {
-      repo.save.mockRejectedValueOnce({ driverError: { code: '23505' } });
-
-      await expect(
-        service.create({ title: 'Test', case_number: 'AJ-2026-0001' }, ADMIN_USER),
-      ).rejects.toThrow(ConflictException);
+      await expect(service.findOne('dc-1', user)).resolves.toMatchObject({ id: 'dc-1' });
     });
   });
 
@@ -334,54 +275,70 @@ describe('DetectedCrimesService', () => {
     });
   });
 
-  describe('update, extendDeadline & remove', () => {
-    it('rejects blank title, invalid report_date, negative damage, and duplicate case_number on update', async () => {
-      repo.findOne.mockResolvedValue({ id: 'dc-1', title: 'Old' });
-
-      await expect(service.update('dc-1', { title: '   ' }, ADMIN_USER)).rejects.toThrow(
-        BadRequestException,
+  describe('update & extendDeadline', () => {
+    it('rejects an invalid date and saves only its own columns', async () => {
+      const existing = dcOf(
+        { case_number: 'J-1', district: { id: 'd1' } },
+        { deadline_at: new Date('2026-12-01'), closed_at: null },
       );
+      repo.findOne.mockResolvedValue(existing);
       await expect(service.update('dc-1', { report_date: 'bad-date' }, ADMIN_USER)).rejects.toThrow(
         BadRequestException,
       );
-      await expect(service.update('dc-1', { estimated_damage: -1 }, ADMIN_USER)).rejects.toThrow(
-        BadRequestException,
-      );
 
-      repo.save.mockRejectedValueOnce({ code: '23505' });
-      await expect(service.update('dc-1', { case_number: 'AJ-DUP' }, ADMIN_USER)).rejects.toThrow(
-        ConflictException,
-      );
-    });
-
-    it('clears stale relations, sets closed_at and cancels SLA when transitioning to final status', async () => {
-      const existing = {
-        id: 'dc-1',
-        title: 'Old',
-        district: { id: 'd1' },
-        suspects: [],
-        evidences: [],
-        deadline_at: new Date('2026-12-01'),
-        closed_at: null,
-      };
-      repo.findOne.mockResolvedValueOnce(existing).mockResolvedValueOnce(existing);
       crimeStatusRepo.findOne.mockResolvedValue({ id: 'cst-done', is_final: true });
-      repo.save.mockImplementation((entity: Record<string, unknown>) => {
-        expect(entity.district).toBeUndefined();
-        expect(entity.suspects).toBeUndefined();
-        expect(entity.closed_at).toBeInstanceOf(Date);
-        return Promise.resolve(entity);
+      await service.update(
+        'dc-1',
+        { crime_status_id: 'cst-done', kusp_number: ' K-7 ' },
+        ADMIN_USER,
+      );
+      expect(repo.save).toHaveBeenCalledWith({
+        id: 'dc-1',
+        kusp_number: 'K-7',
+        crime_status_id: 'cst-done',
+        closed_at: expect.any(Date) as Date,
       });
-
-      await service.update('dc-1', { crime_status_id: 'cst-done' }, ADMIN_USER);
       expect(slaQueueService.cancelForDetectedCrime).toHaveBeenCalledWith(
         'dc-1',
         new Date('2026-12-01').getTime(),
       );
+      expect(intelligenceSyncService.syncDetectedCrimeById).toHaveBeenCalledWith('dc-1');
+    });
+
+    it('deduplicates suspects, queries repeat history only when it is not given, skips blank evidences', async () => {
+      repo.findOne.mockResolvedValue(dcOf({}));
+      suspectRepo.createQueryBuilder.mockReturnValue(
+        createMockQb({
+          getMany: jest.fn().mockResolvedValue([{ id: 'p-1', detected_crime: { id: 'dc-old' } }]),
+        }),
+      );
+      await service.update(
+        'dc-1',
+        {
+          suspects: [
+            { citizen_id: 'cit-1', is_repeat_offender: false },
+            { citizen_id: 'cit-1', is_repeat_offender: true },
+            { citizen_id: 'cit-2' },
+          ],
+          evidences: [
+            { title: '   ' },
+            { title: 'iPhone 15', identifier_value: '356938035643809' },
+          ],
+        },
+        ADMIN_USER,
+      );
+      expect(suspectRepo.createQueryBuilder).toHaveBeenCalledTimes(1);
+      expect(suspectRepo.save).toHaveBeenCalledWith([
+        expect.objectContaining({ citizen_id: 'cit-1', is_repeat_offender: false }),
+        expect.objectContaining({ citizen_id: 'cit-2', is_repeat_offender: true }),
+      ]);
+      expect(evidenceRepo.save).toHaveBeenCalledWith([
+        expect.objectContaining({ title: 'iPhone 15', identifier_value: '356938035643809' }),
+      ]);
     });
 
     it('extendDeadline rejects empty reason and reschedules SLA + sends notification on valid request', async () => {
-      const item = { id: 'dc-1', detected_at: new Date('2026-11-01') };
+      const item = dcOf({}, { detected_at: new Date('2026-11-01') });
       repo.findOne.mockResolvedValue(item);
 
       await expect(service.extendDeadline('dc-1', { reason: '   ' }, ADMIN_USER)).rejects.toThrow(
@@ -411,11 +368,9 @@ describe('DetectedCrimesService', () => {
     it('extendDeadline on an overdue historical case extends into the future rather than computing a past date from detected_at', async () => {
       const sixtyDaysAgo = new Date(Date.now() - 60 * 24 * 3600 * 1000);
       const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 3600 * 1000);
-      repo.findOne.mockResolvedValue({
-        id: 'dc-old',
-        detected_at: sixtyDaysAgo,
-        deadline_at: thirtyDaysAgo,
-      });
+      repo.findOne.mockResolvedValue(
+        dcOf({}, { id: 'dc-old', detected_at: sixtyDaysAgo, deadline_at: thirtyDaysAgo }),
+      );
       statusRepo.findOne.mockResolvedValue({ id: 'st-ext' });
 
       const beforeMs = Date.now();
@@ -429,31 +384,6 @@ describe('DetectedCrimesService', () => {
       expect(updatePatch.deadline_at.getTime()).toBeGreaterThanOrEqual(
         beforeMs + 14 * 24 * 3600 * 1000,
       );
-    });
-
-    it('remove soft-deletes via atomic update for ADMIN/creator and blocks non-admin deleting another officer record', async () => {
-      repo.findOne.mockResolvedValue({
-        id: 'dc-1',
-        district_id: 'dist-1',
-        created_by_id: 'u-other',
-        detected_by_id: 'u-other',
-        deadline_at: null,
-      });
-      userRepo.findOne.mockResolvedValue({
-        id: 'u-officer',
-        assigned_districts: [{ id: 'dist-1' }],
-      });
-
-      await expect(service.remove('dc-1', OFFICER_USER)).rejects.toThrow(ForbiddenException);
-
-      userRepo.findOne.mockResolvedValue({ id: 'u-admin' });
-      const res = await service.remove('dc-1', ADMIN_USER);
-      expect(repo.update).toHaveBeenCalledWith(
-        'dc-1',
-        expect.objectContaining({ is_deleted: true, deleted_by_id: 'u-admin' }),
-      );
-      expect(slaQueueService.cancelForDetectedCrime).toHaveBeenCalledWith('dc-1', undefined);
-      expect(res.success).toBe(true);
     });
 
     it('findOne throws NotFoundException when record is missing', async () => {
@@ -490,24 +420,22 @@ describe('DetectedCrimesService', () => {
         finalCount: 4,
         inProgressCount: 6,
         overdueCount: 2,
-        solvedCount: 0,
-        unsolvedCount: 0,
       });
     });
 
     it('getMapStats swaps reversed custom dates, ignores invalid dates, and deduplicates suspect neighborhoods per crime', async () => {
       const qb = createMockQb({
         getMany: jest.fn().mockResolvedValue([
-          {
-            id: 'dc-1',
-            district_id: 'd1',
-            estimated_damage: 1_000_000,
-            suspects: [
-              // Two suspects in the SAME neighborhood must count the crime ONCE!
-              { citizen: { neighborhood: { id: 'nb-1', name: 'Navro‘z', district_id: 'd1' } } },
-              { citizen: { neighborhood: { id: 'nb-1', name: 'Navro‘z', district_id: 'd1' } } },
-            ],
-          },
+          dcOf(
+            { district_id: 'd1', damage_amount: 1_000_000 },
+            {
+              suspects: [
+                // Two suspects in the SAME neighborhood must count the crime ONCE!
+                { citizen: { neighborhood: { id: 'nb-1', name: 'Navro‘z', district_id: 'd1' } } },
+                { citizen: { neighborhood: { id: 'nb-1', name: 'Navro‘z', district_id: 'd1' } } },
+              ],
+            },
+          ),
         ]),
       });
       repo.createQueryBuilder.mockReturnValue(qb);
@@ -539,16 +467,21 @@ describe('DetectedCrimesService', () => {
     it('getMapStats returns unassignedCount and takes mahalla district_name from the mahalla own district', async () => {
       const qb = createMockQb({
         getMany: jest.fn().mockResolvedValue([
-          {
-            id: 'dc-1',
-            district_id: 'd1',
-            district: { id: 'd1', name: 'Qarshi sh.' },
-            estimated_damage: 100,
-            neighborhood: { id: 'nb-9', name: 'Yangi MFY', district_id: 'd2' },
-            suspects: [{ citizen: { neighborhood: { id: 'nb-x', name: 'X', district_id: 'd1' } } }],
-          },
-          { id: 'dc-2', district_id: null, estimated_damage: 50, suspects: [] },
-          { id: 'dc-3', district_id: null, estimated_damage: 0, suspects: [] },
+          dcOf(
+            {
+              district_id: 'd1',
+              district: { id: 'd1', name: 'Qarshi sh.' },
+              damage_amount: 100,
+              neighborhood: { id: 'nb-9', name: 'Yangi MFY', district_id: 'd2' },
+            },
+            {
+              suspects: [
+                { citizen: { neighborhood: { id: 'nb-x', name: 'X', district_id: 'd1' } } },
+              ],
+            },
+          ),
+          dcOf({ district_id: null, damage_amount: 50 }, { id: 'dc-2' }),
+          dcOf({ district_id: null, damage_amount: 0 }, { id: 'dc-3' }),
         ]),
       });
       repo.createQueryBuilder.mockReturnValue(qb);
@@ -572,12 +505,8 @@ describe('DetectedCrimesService', () => {
     });
 
     it('getNeighborhoodCrimes applies take(250) only after the category filter (no SQL limit when filtering)', async () => {
-      const mk = (id: string, article: string) => ({
-        id,
-        estimated_damage: 1,
-        crime: { article, title: null },
-        suspects: [],
-      });
+      const mk = (id: string, article: string) =>
+        dcOf({ damage_amount: 1, crime: { article, title: null } }, { id });
       const rows = [
         ...Array.from({ length: 300 }, (_, i) => mk(`o${i}`, '100-modda')),
         ...Array.from({ length: 300 }, (_, i) => mk(`f${i}`, '168-modda')),
@@ -603,25 +532,25 @@ describe('DetectedCrimesService', () => {
     it('exportExcel builds 3 sheets, sanitizes formula injection, escapes search wildcards, and adds SUM formulas', async () => {
       const qb = createMockQb({
         getMany: jest.fn().mockResolvedValue([
-          {
-            id: 'dc-1',
-            case_number: 'AJ-2026-0001',
-            title: '=CMD|calc',
-            detected_at: new Date('2026-11-20T00:00:00.000Z'),
-            qualification_type: DetectedCrimeQualification.CRIMINAL,
-            estimated_damage: 750_000,
-            suspects: [
-              {
-                role_in_crime: 'TASHKILOTCHI',
-                detention_status: 'USHLANGAN',
-                is_repeat_offender: true,
-                citizen: { full_name: 'Ali Valiyev', passport: 'AA1234567' },
-              },
-            ],
-            evidences: [
-              { evidence_type: 'PHONE', title: 'Samsung S24', identifier_value: 'IMEI-123' },
-            ],
-          },
+          dcOf(
+            { case_number: '=CMD|calc', damage_amount: 750_000 },
+            {
+              case_number: 'AJ-2026-0001',
+              detected_at: new Date('2026-11-20T00:00:00.000Z'),
+              qualification_type: DetectedCrimeQualification.CRIMINAL,
+              suspects: [
+                {
+                  role_in_crime: 'TASHKILOTCHI',
+                  detention_status: 'USHLANGAN',
+                  is_repeat_offender: true,
+                  citizen: { full_name: 'Ali Valiyev', passport: 'AA1234567' },
+                },
+              ],
+              evidences: [
+                { evidence_type: 'PHONE', title: 'Samsung S24', identifier_value: 'IMEI-123' },
+              ],
+            },
+          ),
         ]),
       });
       repo.createQueryBuilder.mockReturnValue(qb);
@@ -657,80 +586,13 @@ describe('DetectedCrimesService', () => {
         'Ashyoviy dalillar',
       ]);
       const ws1 = wb.getWorksheet('Aniqlangan jinoyatlar')!;
-      expect(ws1.getRow(2).getCell(8).value).toBe("'=CMD|calc");
-      expect(ws1.getRow(3).getCell(23).value).toEqual({ formula: 'SUM(W2:W2)' });
+      expect(ws1.getRow(2).getCell(4).value).toBe("'=CMD|calc");
+      expect(ws1.getRow(3).getCell(22).value).toEqual({ formula: 'SUM(V2:V2)' });
       expect(end).toHaveBeenCalled();
     });
   });
 
-  describe('OPERATOR district isolation (Bo‘lim 1)', () => {
-    const OPERATOR_USER = { sub: 'auth-op', username: 'operator1', role: Role.OPERATOR };
-
-    it('blocks OPERATOR from creating, viewing, or moving detected crimes across districts', async () => {
-      userRepo.findOne.mockResolvedValue({
-        id: 'u-op',
-        assigned_districts: [{ id: 'dist-1' }],
-      });
-
-      await expect(
-        service.create(
-          { title: 'Test', district_id: 'dist-2', detected_at: '2026-12-01' },
-          OPERATOR_USER,
-        ),
-      ).rejects.toThrow(ForbiddenException);
-
-      repo.findOne.mockResolvedValueOnce({ id: 'dc-2', district_id: 'dist-2', is_deleted: false });
-      await expect(service.findOne('dc-2', OPERATOR_USER)).rejects.toThrow(ForbiddenException);
-
-      repo.findOne.mockResolvedValueOnce({
-        id: 'dc-1',
-        district_id: 'dist-1',
-        is_deleted: false,
-      });
-      await expect(
-        service.update('dc-1', { district_id: 'dist-2' }, OPERATOR_USER),
-      ).rejects.toThrow(ForbiddenException);
-    });
-  });
-
-  describe('Section 5: mahalla/district consistency, stats filters, case-number year', () => {
-    it('create rejects a neighborhood that does not belong to the district (and one without a district)', async () => {
-      repo.manager.query.mockResolvedValueOnce([{ district_id: 'd-other' }]);
-      await expect(
-        service.create({ title: 'T', district_id: 'd1', neighborhood_id: 'n1' }, ADMIN_USER),
-      ).rejects.toThrow("Tanlangan mahalla ko'rsatilgan tumanga tegishli emas");
-
-      await expect(
-        service.create({ title: 'T', neighborhood_id: 'n1' }, ADMIN_USER),
-      ).rejects.toThrow('Mahalla tanlash uchun avval tumanni tanlang');
-
-      repo.manager.query.mockResolvedValueOnce([]);
-      await expect(
-        service.create({ title: 'T', district_id: 'd1', neighborhood_id: 'n-missing' }, ADMIN_USER),
-      ).rejects.toThrow('Tanlangan mahalla topilmadi');
-    });
-
-    it('update clears the old mahalla when the district changes without a new one, and validates a provided pair', async () => {
-      const existing = { id: 'dc-1', title: 'Old', district_id: 'd1', neighborhood_id: 'n1' };
-      repo.findOne.mockResolvedValue(existing);
-      await service.update('dc-1', { district_id: 'd2' }, ADMIN_USER);
-      const saved = repo.save.mock.calls.at(-1)?.[0] as Record<string, unknown>;
-      expect(saved.district_id).toBe('d2');
-      expect(saved.neighborhood_id).toBeNull();
-
-      repo.findOne.mockResolvedValue({ ...existing });
-      repo.manager.query.mockResolvedValueOnce([{ district_id: 'd1' }]);
-      await expect(
-        service.update('dc-1', { district_id: 'd2', neighborhood_id: 'n1' }, ADMIN_USER),
-      ).rejects.toThrow("Tanlangan mahalla ko'rsatilgan tumanga tegishli emas");
-
-      repo.findOne.mockResolvedValue({ ...existing });
-      repo.manager.query.mockResolvedValueOnce([{ district_id: 'd2' }]);
-      await expect(
-        service.update('dc-1', { district_id: 'd2', neighborhood_id: 'n2' }, ADMIN_USER),
-      ).resolves.toBeDefined();
-    });
-
+  describe('stats filters', () => {
     it('getStats applies the same list filters (search, district, status, period) as findAll', async () => {
       const qb = createMockQb({
         getRawOne: jest.fn().mockResolvedValue({ total: '3' }),
@@ -740,38 +602,19 @@ describe('DetectedCrimesService', () => {
         search: 'firibgarlik',
         district_id: 'dist-1',
         status_id: 'cst-1',
-        is_solved: 'true',
         date_from: '2026-01-01',
         date_to: '2026-01-31',
       });
       expect(stats.total).toBe(3);
       const clauses = qb.andWhere.mock.calls.map((c: unknown[]) => String(c[0])).join(' | ');
       expect(clauses).toContain('dc.case_number ILIKE :q');
-      expect(clauses).toContain('dc.district_id = :dId');
+      expect(clauses).toContain('cc.district_id = :dId');
       expect(clauses).toContain('dc.crime_status_id = :cstId');
-      expect(clauses).toContain('dc.is_solved = true');
       expect(clauses).toContain('dc.detected_at >= :dateFrom');
       expect(clauses).toContain('dc.detected_at <= :dateTo');
       // Qidiruv ishlatadigan join'lar mavjud
       const joins = qb.leftJoin.mock.calls.map((c: unknown[]) => String(c[1]));
       expect(joins).toEqual(expect.arrayContaining(['neighborhood', 'organ', 'investigator']));
-    });
-
-    it('case number year follows the Tashkent calendar and the advisory lock uses that year', async () => {
-      // 2026-12-31 20:00 UTC == 2027-01-01 01:00 Tashkent
-      const boundary = new Date('2026-12-31T20:00:00Z');
-      expect(caseNumberYear(boundary)).toBe(2027);
-      expect(caseNumberYear(new Date('2026-12-31T18:00:00Z'))).toBe(2026);
-
-      const query = jest
-        .fn()
-        .mockResolvedValueOnce([])
-        .mockResolvedValueOnce([{ max_seq: 7 }]);
-      const num = await generateDetectedCrimeCaseNumber({ query } as never, boundary);
-      expect(num).toBe('AJ-2027-0008');
-      expect(query.mock.calls[0][0]).toContain('pg_advisory_xact_lock');
-      expect(query.mock.calls[0][1]).toEqual(['detected_crimes_case_number_2027']);
-      expect(query.mock.calls[1][1]).toEqual(['^AJ-2027-([0-9]+)$', 'AJ-2027-%']);
     });
   });
 });

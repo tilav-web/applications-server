@@ -16,8 +16,9 @@ describe('resolveStatsDomainsForMutation', () => {
     expect(resolveStatsDomainsForMutation('POST', '/criminal-cases')).toEqual([
       'criminal_cases',
       'applications',
+      'detected_crimes',
     ]);
-    expect(resolveStatsDomainsForMutation('DELETE', '/detected-crimes/abc')).toEqual([
+    expect(resolveStatsDomainsForMutation('PATCH', '/detected-crimes/abc')).toEqual([
       'detected_crimes',
     ]);
     expect(resolveStatsDomainsForMutation('PATCH', '/districts/1')).toEqual([

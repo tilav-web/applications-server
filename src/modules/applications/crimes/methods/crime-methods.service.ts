@@ -730,9 +730,9 @@ export class CrimeMethodsService implements OnApplicationBootstrap {
           extraWhere: 'is_deleted = false',
         },
         {
-          table: 'detected_crimes',
+          table: 'criminal_cases',
           column: 'crime_method_id',
-          label: 'aniqlangan jinoyat',
+          label: 'jinoyat ishi',
           extraWhere: 'is_deleted = false',
         },
       ],

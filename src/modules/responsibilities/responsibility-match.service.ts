@@ -51,7 +51,7 @@ export class ResponsibilityMatchService {
     const rows: MatchRow[] = await this.dataSource.query(
       `WITH f AS MATERIALIZED (
          SELECT a.id, a.crime_method_id, a.crime_id, a.district_id,
-                ${kind === 'CRIMINAL_CASE' ? 'a.cyber_district_id,' : ''}
+                ${kind === 'APPLICATION' ? '' : 'a.cyber_district_id,'}
                 ${amountSql(kind, 'a')} AS amount,
                 ${repeatSql(kind, 'a')} AS is_repeat
          FROM ${RECORD_TABLES[kind]} a
@@ -116,22 +116,31 @@ export class ResponsibilityMatchService {
     const crimeIds = rows.flatMap((r) => r.crime_id ?? []);
     const minAmount = rows.find((r) => r.criterion === 'MIN_AMOUNT')?.min_amount;
 
+    // Aniqlangan jinoyat ustunlari qisman ishda: shart birlashgan ko'rinishda tekshiriladi
+    const viaView = kind === 'DETECTED_CRIME';
+    const a = viaView ? 'mine_row' : alias;
     const parts: string[] = [];
     const params: Record<string, unknown> = {};
     if (methodIds.length > 0) {
-      parts.push(`${alias}.crime_method_id IN (:...mineMethodIds)`);
+      parts.push(`${a}.crime_method_id IN (:...mineMethodIds)`);
       params.mineMethodIds = methodIds;
     }
     if (crimeIds.length > 0) {
-      parts.push(`${alias}.crime_id IN (:...mineCrimeIds)`);
+      parts.push(`${a}.crime_id IN (:...mineCrimeIds)`);
       params.mineCrimeIds = crimeIds;
     }
     if (minAmount) {
-      parts.push(`${amountSql(kind, alias)} >= :mineMinAmount`);
+      parts.push(`${amountSql(kind, a)} >= :mineMinAmount`);
       params.mineMinAmount = Number(minAmount);
     }
-    if (rows.some((r) => r.criterion === 'REPEAT')) parts.push(repeatSql(kind, alias));
-    qb.andWhere(parts.length > 0 ? `(${parts.join(' OR ')})` : '1 = 0', params);
+    if (rows.some((r) => r.criterion === 'REPEAT')) parts.push(repeatSql(kind, a));
+    const own = parts.length > 0 ? `(${parts.join(' OR ')})` : '1 = 0';
+    qb.andWhere(
+      viaView && parts.length > 0
+        ? `${alias}.id IN (SELECT ${a}.id FROM ${RECORD_TABLES[kind]} ${a} WHERE ${own})`
+        : own,
+      params,
+    );
   }
 
   private reasonOf(row: MatchRow): string {

@@ -98,7 +98,10 @@ function resolveUniqueViolationMessage(pg: PgDriverErrorLike): string {
   if (table === 'transfers' && hasCol('transaction_id')) {
     return 'Ushbu tranzaksiya ID (transaction_id) bilan o‘tkazma bazada allaqachon mavjud. Iltimos, tranzaksiya ID ni tekshiring yoki bo‘sh qoldiring.';
   }
-  if (table === 'applications' && (hasCol('application_number') || constraint.includes('active_number'))) {
+  if (
+    table === 'applications' &&
+    (hasCol('application_number') || constraint.includes('active_number'))
+  ) {
     return 'Ushbu raqamli ariza bazada allaqachon mavjud. Iltimos, ariza raqamini tekshiring.';
   }
   if (table === 'citizens') {
@@ -120,9 +123,6 @@ function resolveUniqueViolationMessage(pg: PgDriverErrorLike): string {
   if (table === 'detected_crimes') {
     if (hasCol('case_number')) {
       return 'Ushbu ish raqami bilan aniqlangan jinoyat bazada allaqachon mavjud.';
-    }
-    if (hasCol('external_stat_id')) {
-      return 'Ushbu hisob ID bilan aniqlangan jinoyat bazada allaqachon mavjud.';
     }
   }
   if (table === 'auth' && hasCol('username')) {

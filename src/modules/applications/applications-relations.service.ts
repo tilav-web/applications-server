@@ -665,7 +665,13 @@ export class ApplicationsRelationsService {
              LEFT JOIN cards crd ON crd.id = l.card_id
              LEFT JOIN phones ph ON ph.id = l.phone_id
              LEFT JOIN digital_identifiers di ON di.id = l.identifier_id
-             INNER JOIN detected_crimes dc ON dc.is_deleted = false
+             INNER JOIN (
+               SELECT d.id, d.channel_or_source_url FROM detected_crimes d
+               WHERE d.is_deleted = false
+                 AND (d.channel_or_source_url IS NOT NULL
+                   OR EXISTS (SELECT 1 FROM detected_crime_suspects s WHERE s.detected_crime_id = d.id)
+                   OR EXISTS (SELECT 1 FROM detected_crime_evidences e WHERE e.detected_crime_id = d.id))
+             ) dc ON true
              WHERE l.application_id = ANY($1::uuid[])
                AND l.role IN ('DROPPER', 'SUSPECT', 'TRANSIT')
                AND (

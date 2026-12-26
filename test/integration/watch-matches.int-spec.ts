@@ -167,7 +167,8 @@ describe('Watch matches on real PostgreSQL', () => {
       suspect_tree: [{ field_key: 'telegram_username', value: 'https://t.me/namuna_savdo' }],
     });
     const crime = await save(DetectedCrime, {
-      title: 'Namuna',
+      criminal_case_id: (await mkCase({ is_solved: true })).id,
+      detected_at: new Date('2026-12-20T00:00:00Z'),
       channel_or_source_url: 'https://t.me/Namuna_Savdo?x=1',
     });
     for (const [evidence_type, identifier_value] of [

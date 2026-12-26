@@ -264,13 +264,10 @@ export class WatchMatchService implements OnModuleInit, OnModuleDestroy {
       idsOf.set(key, [...(idsOf.get(key) ?? []), w.id]);
     }
     const [trees, evidences, urls] = await Promise.all([
-      this.ds.query<Array<{ kind: ResponsibilityEntityType; id: string; tree: unknown }>>(
-        (['CRIMINAL_CASE', 'DETECTED_CRIME'] as const)
-          .map(
-            (k) => `SELECT '${k}'::text AS kind, id, suspect_tree AS tree FROM ${RECORD_TABLES[k]}
-                    WHERE is_deleted = false AND jsonb_typeof(suspect_tree) = 'array' AND suspect_tree <> '[]'::jsonb`,
-          )
-          .join(' UNION ALL '),
+      // Aniqlangan jinoyatdagi izlar ham shu ishning o'zida: ikki marta sanalmaydi
+      this.ds.query<Array<{ id: string; tree: unknown }>>(
+        `SELECT id, suspect_tree AS tree FROM criminal_cases
+         WHERE is_deleted = false AND jsonb_typeof(suspect_tree) = 'array' AND suspect_tree <> '[]'::jsonb`,
       ),
       this.ds.query<Array<{ id: string; evidence_type: string; value: string }>>(
         `SELECT detected_crime_id AS id, evidence_type, identifier_value AS value
@@ -293,7 +290,10 @@ export class WatchMatchService implements OnModuleInit, OnModuleDestroy {
     };
     for (const t of trees) {
       for (const row of extractSuspectRows(t.tree)) {
-        probe(t.kind, t.id, { type: row.field_key.toLowerCase().trim(), value: row.value });
+        probe('CRIMINAL_CASE', t.id, {
+          type: row.field_key.toLowerCase().trim(),
+          value: row.value,
+        });
       }
     }
     for (const e of evidences) {

@@ -2,13 +2,14 @@ import { Column, Entity, Index, JoinColumn, ManyToOne, OneToMany } from 'typeorm
 
 import { BaseEntity } from '../../../common/database/base.entity';
 import type { Application, SuspectTreeNode } from '../../applications/application.entity';
-import type { ApplicationDamage } from '../../applications/damages/application-damage.entity';
-import type { Transfer } from '../../applications/transfers/transfer.entity';
+import { Citizen } from '../../applications/citizens/citizen.entity';
 import { Crime } from '../../applications/crimes/crime.entity';
 import { CrimeMethod } from '../../applications/crimes/methods/crime-method.entity';
-import { Citizen } from '../../applications/citizens/citizen.entity';
+import type { ApplicationDamage } from '../../applications/damages/application-damage.entity';
 import { District } from '../../applications/districts/district.entity';
 import { Neighborhood } from '../../applications/neighborhoods/neighborhood.entity';
+import type { Transfer } from '../../applications/transfers/transfer.entity';
+import type { DetectedCrime } from '../../detected-crimes/entities/detected-crime.entity';
 import { InvestigatingOrgan } from '../../detected-crimes/entities/investigating-organ.entity';
 import { Investigator } from '../../detected-crimes/entities/investigator.entity';
 import { User } from '../../users/user.entity';
@@ -330,6 +331,9 @@ export class CriminalCase extends BaseEntity {
 
   @OneToMany('CriminalCasePhone', 'criminal_case')
   case_phones: CriminalCasePhone[];
+
+  /** Faqat detal javobida: «Aniqlangan jinoyatlar»dagi bog'langan yozuv */
+  detected_crime?: Pick<DetectedCrime, 'id' | 'case_number' | 'detected_at' | 'link_source'> | null;
 
   /** Ro'yxatda tezkor ko'rsatish uchun virtual maydon */
   linked_applications_count?: number;

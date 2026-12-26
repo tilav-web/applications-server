@@ -353,9 +353,9 @@ export class InvestigatorsService {
     const item = await this.findOne(id);
     await assertNoDependencies(this.repo.manager, `«${item.full_name}» tergovchisi`, item.id, [
       {
-        table: 'detected_crimes',
+        table: 'criminal_cases',
         column: 'investigator_id',
-        label: 'aniqlangan jinoyat',
+        label: 'jinoyat ishi',
         extraWhere: 'is_deleted = false',
       },
     ]);

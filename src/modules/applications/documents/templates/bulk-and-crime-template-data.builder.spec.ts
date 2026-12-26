@@ -37,7 +37,6 @@ describe('DetectedCrime, Universal & Bulk Template Context Builders + Seeded DOC
       district: { name: 'Қарши шаҳри' },
       neighborhood: { name: 'Наво МФЙ' },
       estimated_damage: 7_500_000,
-      is_solved: true,
       detected_at: new Date('2026-12-02T10:00:00Z'),
       investigator: { full_name: 'Рахимов Жасур', position: 'Катта терговчи' },
       investigating_organ: { name: 'Қарши шаҳар ИИО ФМБ ТБ', short_name: 'Қарши ш. ИИО ФМБ' },
@@ -177,7 +176,6 @@ describe('DetectedCrime, Universal & Bulk Template Context Builders + Seeded DOC
         crime_band: 'б',
         crime_method: { name: 'Зарарли АПК илова' },
         estimated_damage: 12_000_000,
-        is_solved: false,
         description: 'АПК орқали ечилган',
         detected_at: new Date('2026-12-02T08:00:00Z'),
       },
@@ -189,7 +187,6 @@ describe('DetectedCrime, Universal & Bulk Template Context Builders + Seeded DOC
         crime_part: '3-қисми',
         crime_method: { name: 'Сохта инвестиция' },
         estimated_damage: 25_000_000,
-        is_solved: true,
         description: 'Сохта биржа орқали алдаган',
         detected_at: new Date('2026-12-02T09:00:00Z'),
       },
@@ -206,8 +203,9 @@ describe('DetectedCrime, Universal & Bulk Template Context Builders + Seeded DOC
     expect(String(ctx.total_damage).replace(/\s+/g, ' ')).toBe('37 000 000');
     expect(summary.theft_count).toBe(1);
     expect(summary.fraud_count).toBe(1);
-    expect(summary.solved_count).toBe(1);
-    expect(summary.unsolved_count).toBe(1);
+    // Aniqlangan jinoyat — har doim fosh etilgan ish
+    expect(summary.solved_count).toBe(2);
+    expect(summary.unsolved_count).toBe(0);
     expect(String(summary.theft_districts_inline)).toContain('Қарши ш.- 1та');
     expect(items).toHaveLength(2);
     expect(items[0].index).toBe('1');

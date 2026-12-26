@@ -1,6 +1,6 @@
 import { BadRequestException, Injectable, Logger, Optional } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { ILike, In, IsNull, Not, Repository } from 'typeorm';
+import { ILike, IsNull, Not, Repository } from 'typeorm';
 
 import type { JwtAccessPayload } from '../../common/types/jwt-payload.interface';
 import { getAllowedDistrictIds } from '../../common/utils/district-scope.util';
@@ -18,12 +18,11 @@ import { District } from '../applications/districts/district.entity';
 import { Neighborhood } from '../applications/neighborhoods/neighborhood.entity';
 import { captureDirectWrite } from '../audit/audit-change.capture';
 import {
-  computeFabulaHash,
-  generateDetectedCrimeCaseNumber,
-} from '../detected-crimes/detected-crimes.service';
-import { applyDistrictAndNeighborhood } from '../detected-crimes/detected-crimes-import.service';
-import { DetectedCrime } from '../detected-crimes/entities/detected-crime.entity';
-import { DetectedCrimeStatus } from '../detected-crimes/entities/detected-crime-status.entity';
+  loadDetectedLinks,
+  resolveSolved,
+  syncDetectedLinks,
+} from '../detected-crimes/detected-link.util';
+import type { DetectedLinkSource } from '../detected-crimes/entities/detected-crime.entity';
 import { InvestigatingOrgansService } from '../detected-crimes/investigating-organs.service';
 import {
   InvestigatorsService,
@@ -32,7 +31,6 @@ import {
 import type { ImportProgressCallback } from '../import-jobs/import-job.types';
 import { NotificationsService } from '../notifications/notifications.service';
 import { User } from '../users/user.entity';
-import { buildDetectedCrimeFields } from './criminal-case-to-detected.util';
 import {
   analyzeCriminalCaseFabula,
   buildCriminalCaseSearchLatin,
@@ -102,11 +100,8 @@ export interface CriminalCaseImportResult {
   totalRows: number;
   createdCount: number;
   updatedCount: number;
-  detectedCreatedCount?: number;
-  detectedUpdatedCount?: number;
-  createdDetectedIds?: string[];
-  /** Bir xil stat ID boshqa jadvalda (jinoyat ishi ↔ aniqlangan jinoyat) mavjudligi sababli o'tkazilgan qatorlar */
-  crossTableConflictCount?: number;
+  /** Shu importda «Aniqlangan jinoyatlar»ga o'tgan ishlar (moddasi tanlangan yoki fosh etilgan) */
+  detectedLinkedCount?: number;
   caseNumberChangedCount: number;
   skippedCount: number;
   errorCount: number;
@@ -118,8 +113,6 @@ export interface CriminalCaseImportPreviewArticle {
   key: string;
   label: string;
   count: number;
-  /** Shulardan nechtasi avval «Qo'zg'atilgan jinoyatlar»ga yozilgan: ular ko'chirilmaydi */
-  existingCaseCount: number;
 }
 
 export interface CriminalCaseImportPreviewResult {
@@ -257,9 +250,6 @@ export class CriminalCasesImportService {
     @Optional()
     private readonly enrichmentService?: CriminalCasesEnrichmentService,
     @Optional()
-    @InjectRepository(DetectedCrime)
-    private readonly detectedCrimeRepo?: Repository<DetectedCrime>,
-    @Optional()
     private readonly notificationsService?: NotificationsService,
   ) {}
 
@@ -285,7 +275,6 @@ export class CriminalCasesImportService {
     }
 
     const counts = new Map<string, { label: string; count: number }>();
-    const keyByStatId = new Map<string, string>();
     let totalRows = 0;
 
     for (let r = headerRowNumber + 1; r <= sheet.rowCount; r++) {
@@ -315,29 +304,10 @@ export class CriminalCasesImportService {
       } else {
         counts.set(key, { label, count: 1 });
       }
-      if (extId) keyByStatId.set(normalizeStatId(extId), key);
-    }
-
-    const existingByKey = new Map<string, number>();
-    const statIds = [...keyByStatId.keys()];
-    for (let i = 0; i < statIds.length; i += 5000) {
-      const rows = await this.criminalCaseRepo.find({
-        where: { external_stat_id: In(statIds.slice(i, i + 5000)), is_deleted: false },
-        select: { id: true, external_stat_id: true },
-      });
-      for (const { external_stat_id } of rows) {
-        const key = keyByStatId.get(external_stat_id ?? '');
-        if (key) existingByKey.set(key, (existingByKey.get(key) ?? 0) + 1);
-      }
     }
 
     const articles = Array.from(counts.entries())
-      .map(([key, v]) => ({
-        key,
-        label: v.label,
-        count: v.count,
-        existingCaseCount: existingByKey.get(key) ?? 0,
-      }))
+      .map(([key, v]) => ({ key, label: v.label, count: v.count }))
       .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label, 'uz'));
 
     return {
@@ -353,6 +323,7 @@ export class CriminalCasesImportService {
    * - `ЖИ рақами` o'zgarsa (`ID998649` -> `M0011/2026-232`) eski raqam `previous_case_numbers` ga
    *   arxivlanadi va bog'langan arizalarning `decision_number` i sinxronlanadi.
    * - `fabula` asl yozuvida saqlanadi; 16 xonali kartalar `extracted_card_numbers` ga ajratiladi.
+   * - Moddasi `detectedArticles` da bo'lgan ishlar ham, fosh etilganlar ham «Aniqlangan»ga ulanadi.
    * - Barcha tumanlar saqlanadi (kim yuklagan bo'lsa ham `created_by_id` / `updated_by_id` yoziladi).
    */
   async importExcel(
@@ -448,13 +419,28 @@ export class CriminalCasesImportService {
       (opts?.detectedArticles || []).flatMap((a) => [a, normalizeArticleFilterKey(a)]),
     );
 
-    // Moddasi tanlangan qatorlar jinoyat ishi bo'lib qo'zg'atilgan: aniqlangan jinoyatlar importi bilan bir xil holat
-    const detectedStatus =
-      detectedArticleSet.size > 0
-        ? await this.detectedCrimeRepo?.manager
-            .getRepository(DetectedCrimeStatus)
-            .findOne({ where: { code: 'TERGOVGA_YUBORILDI' } })
-        : null;
+    // Hodim belgilagan yoki moddasi bo'yicha «Aniqlangan»ga o'tgan ishni hisobotdagi «yo'q» qaytarmaydi
+    const detectedLinks = await loadDetectedLinks(this.criminalCaseRepo.manager);
+    const linkedDetectedIds: string[] = [];
+
+    /** Ish va uning «Aniqlangan» belgisi bitta tranzaksiyada saqlanadi */
+    const saveCase = async (
+      entity: CriminalCase,
+      source: DetectedLinkSource,
+    ): Promise<CriminalCase> => {
+      const link = entity.id ? detectedLinks.get(entity.id) : undefined;
+      const inSync =
+        entity.is_solved === Boolean(link?.active) &&
+        (!entity.is_solved || link?.source === source || source === 'REPORT');
+      if (inSync) return this.criminalCaseRepo.save(entity);
+      return this.criminalCaseRepo.manager.transaction(async (manager) => {
+        const saved = await manager.getRepository(CriminalCase).save(entity);
+        const { linkedIds } = await syncDetectedLinks(manager, [saved.id], source, actorUserId);
+        linkedDetectedIds.push(...linkedIds);
+        detectedLinks.set(saved.id, { active: saved.is_solved, source });
+        return saved;
+      });
+    };
 
     const createdCaseIds: string[] = [];
     const result: CriminalCaseImportResult = {
@@ -462,10 +448,7 @@ export class CriminalCasesImportService {
       totalRows: 0,
       createdCount: 0,
       updatedCount: 0,
-      detectedCreatedCount: 0,
-      detectedUpdatedCount: 0,
-      createdDetectedIds: [],
-      crossTableConflictCount: 0,
+      detectedLinkedCount: 0,
       caseNumberChangedCount: 0,
       skippedCount: 0,
       errorCount: 0,
@@ -659,7 +642,7 @@ export class CriminalCasesImportService {
         const solvedRaw = getStr('is_solved');
         const cardApprovalStatus = getStr('card_approval_status');
         const investigationResult = getStr('investigation_result');
-        const { proceduralStage, isSolved } = deriveProceduralStageAndSolved({
+        const { proceduralStage, isSolved: reportSolved } = deriveProceduralStageAndSolved({
           solvedRaw,
           investigationResult,
           cardApprovalStatus,
@@ -676,15 +659,7 @@ export class CriminalCasesImportService {
         // 2b. e-cyber ba'zan xuddi shu ishni YANGI external_stat_id bilan qayta beradi (eski ID keyingi
         //     eksportdan yo'qoladi). Stat ID bo'yicha topilmasa — "barmoq izi" bo'yicha mavjud faol
         //     ishni qidirib, yangi qator yaratmasdan yangilaymiz (eski ID tarixga yoziladi).
-        if (
-          !existing &&
-          externalStatId &&
-          caseNumber &&
-          !(
-            detectedArticleSet.has(normalizeArticleFilterKey(crimeArticleRaw)) &&
-            this.detectedCrimeRepo
-          )
-        ) {
+        if (!existing && externalStatId && caseNumber) {
           const twin = await this.findFingerprintTwin({
             externalStatId,
             caseNumber,
@@ -714,6 +689,12 @@ export class CriminalCasesImportService {
             existing = twin;
           }
         }
+
+        const { isSolved, source: linkSource } = resolveSolved(
+          reportSolved,
+          existing ? detectedLinks.get(existing.id) : undefined,
+          detectedArticleSet.has(normalizeArticleFilterKey(crimeArticleRaw)),
+        );
 
         // Jabrlanuvchini master citizens ga faqat ishonchli moslashda (F.I.SH. + tug'ilgan sana) bog'laymiz;
         // topilmasa NULL (yangi fuqaro yaratilmaydi). Ism/sana o'zgarmagan bo'lsa mavjud bog'lanish saqlanadi.
@@ -778,146 +759,6 @@ export class CriminalCasesImportService {
           last_imported_at: now,
           updated_by_id: actorUserId,
         };
-
-        // Agar foydalanuvchi ushbu moddani "Aniqlangan jinoyatlar"ga o'tkazishni belgilagan bo'lsa
-        const rowArticleKey = normalizeArticleFilterKey(crimeArticleRaw);
-        const routeToDetected = detectedArticleSet.has(rowArticleKey) && !!this.detectedCrimeRepo;
-
-        // Bitta stat yozuvi ikkala jadvalda (jinoyat ishi va aniqlangan jinoyat) turmasligi shart.
-        // Ko'chirish (eski yozuvni o'chirish) bog'langan arizalar/o'tkazmalar sababli xavfli, shuning
-        // uchun qator o'tkazib yuboriladi va hodimga aniq sabab ko'rsatiladi.
-        if (routeToDetected && existing) {
-          this.pushCrossTableConflict(
-            result,
-            r,
-            externalStatId,
-            `Bu yozuv avval «Jinoyat ishlari»ga import qilingan (J.I.: ${existing.case_number || '—'}). Ikki jadvalda dublikat bo‘lmasligi uchun o‘tkazib yuborildi.`,
-          );
-          continue;
-        }
-        if (!routeToDetected && !existing && externalStatId && this.detectedCrimeRepo) {
-          const detectedTwin = await this.detectedCrimeRepo.findOne({
-            where: { external_stat_id: externalStatId, is_deleted: false },
-            select: { id: true, decision_number: true },
-          });
-          if (detectedTwin) {
-            this.pushCrossTableConflict(
-              result,
-              r,
-              externalStatId,
-              `Bu yozuv avval «Aniqlangan jinoyatlar»ga import qilingan (J.I.: ${detectedTwin.decision_number || '—'}). Ikki jadvalda dublikat bo‘lmasligi uchun o‘tkazib yuborildi.`,
-            );
-            continue;
-          }
-        }
-
-        if (routeToDetected && this.detectedCrimeRepo) {
-          // Mavjud yozuvni jinoyat ishlari bilan bir xil qoida bo'yicha qidirish: stat ID berilgan
-          // bo'lsa, J.I. raqami orqali faqat stat ID siz (qo'lda kiritilgan) yozuvga bog'lanadi —
-          // bitta J.I. raqami ostidagi boshqa epizodni ustidan yozib yubormaslik uchun.
-          let existingDetected: DetectedCrime | null = null;
-          if (externalStatId) {
-            existingDetected = await this.detectedCrimeRepo.findOne({
-              where: { external_stat_id: externalStatId, is_deleted: false },
-            });
-            if (!existingDetected && caseNumber) {
-              existingDetected = await this.detectedCrimeRepo.findOne({
-                where: {
-                  decision_number: ILike(escapeLikePattern(caseNumber)),
-                  external_stat_id: IsNull(),
-                  is_deleted: false,
-                },
-              });
-            }
-            if (!existingDetected && caseNumber && fabulaRaw) {
-              // Xuddi shu yozuv yangi stat ID bilan qayta kelgan: J.I. raqami, matni va sodir
-              // bo'lgan vaqti bir xil, eski ID esa bu faylda yo'q. Noaniq bo'lsa tegilmaydi.
-              const twins = (
-                await this.detectedCrimeRepo.find({
-                  where: {
-                    decision_number: caseNumber,
-                    fabula_hash: computeFabulaHash(fabulaRaw) ?? IsNull(),
-                    committed_at: committedAt ?? IsNull(),
-                    is_deleted: false,
-                  },
-                })
-              ).filter((t) => !!t.external_stat_id && !fileStatIds.has(t.external_stat_id));
-              if (twins.length === 1) existingDetected = twins[0];
-            }
-          } else if (caseNumber) {
-            existingDetected = await this.detectedCrimeRepo.findOne({
-              where: {
-                decision_number: ILike(escapeLikePattern(caseNumber)),
-                is_deleted: false,
-              },
-            });
-          }
-
-          if (
-            existingDetected &&
-            allowedDistrictIds !== null &&
-            ![existingDetected.district_id, existingDetected.cyber_district_id].some(
-              (id) => !!id && allowedDistrictIds.includes(id),
-            )
-          ) {
-            result.errorCount++;
-            if (result.errors.length < 100) {
-              result.errors.push({
-                rowNumber: r,
-                external_stat_id: externalStatId || null,
-                message:
-                  'Mavjud aniqlangan jinoyat boshqa tumanga tegishli (yangilash taqiqlangan)',
-              });
-            }
-            continue;
-          }
-
-          const fields = buildDetectedCrimeFields(existingDetected, {
-            row: getStr,
-            externalStatId,
-            jiNumber: caseNumber,
-            fabula: fabulaRaw,
-            articleLabel: normalizeCrimeArticleLabel(crimeArticleRaw || '') || crimeArticleRaw,
-            crimeId: crime?.id ?? null,
-            crimeMethodId: autoCrimeMethodId,
-            district,
-            neighborhood,
-            cyberDistrictId: cyberDistrict?.id ?? null,
-            organId: organ?.id ?? null,
-            investigatorId: investigator?.id ?? null,
-            committedAt,
-            initiatedAt,
-            registeredAt,
-            damageAmount: insights.damageAmount,
-            platform: insights.platform,
-            isSolved,
-          });
-
-          if (existingDetected) {
-            applyDistrictAndNeighborhood(
-              existingDetected,
-              district?.id ?? null,
-              neighborhood?.id ?? null,
-            );
-            await this.detectedCrimeRepo.save(Object.assign(existingDetected, fields));
-            result.detectedUpdatedCount = (result.detectedUpdatedCount ?? 0) + 1;
-          } else {
-            const entity = this.detectedCrimeRepo.create({
-              ...fields,
-              crime_status_id: detectedStatus?.id ?? null,
-              detected_by_id: actorUserId,
-              created_by_id: actorUserId,
-            });
-            // Ichki ish raqami (AJ-...) va saqlash bitta tranzaksiyada: raqam takrorlanmaydi
-            const saved = await this.detectedCrimeRepo.manager.transaction(async (manager) => {
-              entity.case_number = await generateDetectedCrimeCaseNumber(manager);
-              return manager.save(entity);
-            });
-            result.detectedCreatedCount = (result.detectedCreatedCount ?? 0) + 1;
-            result.createdDetectedIds?.push(saved.id);
-          }
-          continue;
-        }
 
         if (existing) {
           const previousNumbers: PreviousCaseNumberEntry[] = Array.isArray(
@@ -999,7 +840,7 @@ export class CriminalCasesImportService {
             officer_notes: existing.officer_notes,
           });
 
-          const saved = await this.criminalCaseRepo.save(existing);
+          const saved = await saveCase(existing, linkSource);
           result.updatedCount++;
           if (insights.cards.length > 0 || insights.phoneNumbers.length > 0) {
             pendingEntitySync.push({
@@ -1053,7 +894,7 @@ export class CriminalCasesImportService {
               crime_article: crime?.article || crimeArticleRaw,
             }),
           });
-          const savedEntity = await this.criminalCaseRepo.save(entity);
+          const savedEntity = await saveCase(entity, linkSource);
           result.createdCount++;
           createdCaseIds.push(savedEntity.id);
           if (insights.cards.length > 0 || insights.phoneNumbers.length > 0) {
@@ -1074,7 +915,7 @@ export class CriminalCasesImportService {
           message,
         });
       } finally {
-        // `continue` (o'tkazib yuborilgan / aniqlanganga yo'naltirilgan qator) ham progressda hisoblanadi
+        // `continue` (o'tkazib yuborilgan qator) ham progressda hisoblanadi
         processedCount++;
         if (onProgress && (processedCount % 10 === 0 || processedCount === expectedTotalRows)) {
           onProgress({
@@ -1107,10 +948,8 @@ export class CriminalCasesImportService {
     }
 
     void this.notificationsService?.onRecordsImported('CRIMINAL_CASE', createdCaseIds);
-    void this.notificationsService?.onRecordsImported(
-      'DETECTED_CRIME',
-      result.createdDetectedIds ?? [],
-    );
+    result.detectedLinkedCount = linkedDetectedIds.length;
+    void this.notificationsService?.onRecordsImported('DETECTED_CRIME', linkedDetectedIds);
 
     return result;
   }
@@ -1156,19 +995,6 @@ export class CriminalCasesImportService {
       return true;
     });
     return matches.length === 1 ? matches[0] : null;
-  }
-
-  private pushCrossTableConflict(
-    result: CriminalCaseImportResult,
-    rowNumber: number,
-    externalStatId: string | null,
-    message: string,
-  ): void {
-    result.skippedCount++;
-    result.crossTableConflictCount = (result.crossTableConflictCount ?? 0) + 1;
-    if (result.errors.length < 100) {
-      result.errors.push({ rowNumber, external_stat_id: externalStatId || null, message });
-    }
   }
 
   private detectHeaderRow(sheet: LightSheet): {

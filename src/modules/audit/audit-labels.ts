@@ -11,7 +11,7 @@ import {
   DC_MEASURE_TYPE_LABELS,
   DC_QUALIFICATION_LABELS,
   DC_SUSPECT_ROLE_LABELS,
-} from '../detected-crimes/detected-crimes-import.types';
+} from '../detected-crimes/detected-crime-labels';
 import type { EntityChangeAction } from './entity-change-log.entity';
 
 /** entity_type -> o'zbekcha nom (yozuv tarixi, audit sahifasi, Excel) */
@@ -141,6 +141,7 @@ const FIELD_LABELS: Record<string, string> = {
   decision_date: 'Qaror sanasi',
   decision_label: 'Qaror',
   decision_note: 'Qaror izohi',
+  link_source: 'Aniqlangan deb belgilash asosi',
   decision_number: 'Qaror raqami',
   default_config: 'Standart sozlama',
   default_sla_days: 'Standart muddat (kun)',
@@ -472,6 +473,7 @@ export const CODE_LABELS: Record<string, Record<string, string>> = {
  * (audit sahifasida va Excel'da qoladi).
  */
 export const HISTORY_HIDDEN_FIELDS: readonly string[] = [
+  'link_source',
   'appeal_number_raw',
   'created_by_id',
   'crime_article_raw',

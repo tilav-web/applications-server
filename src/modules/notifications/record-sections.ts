@@ -108,7 +108,6 @@ const GROUPS: ReadonlyArray<{
       'refusal_organ',
       'investigation_result',
       'card_approval_status',
-      'previous_decision_numbers',
     ],
   },
   {
@@ -121,7 +120,6 @@ const GROUPS: ReadonlyArray<{
       'crime_band',
       'crime_method_id',
       'crime_gravity',
-      'crime_category_label',
       'qualification_type',
       'is_attempt_jk25',
       'mjtk_article',
@@ -136,7 +134,6 @@ const GROUPS: ReadonlyArray<{
     fields: [
       'damage_amount',
       'damage_currency',
-      'estimated_damage',
       'transfer_id',
       'card_id',
       'transfer:add',

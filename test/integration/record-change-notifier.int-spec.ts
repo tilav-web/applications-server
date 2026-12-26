@@ -10,7 +10,7 @@ import { District } from '../../src/modules/applications/districts/district.enti
 import { Transfer } from '../../src/modules/applications/transfers/transfer.entity';
 import { AuditChangeService } from '../../src/modules/audit/audit-change.service';
 import { AuditChangeSubscriber } from '../../src/modules/audit/audit-change.subscriber';
-import { runWithAuditContext } from '../../src/modules/audit/audit-context';
+import { type AuditSource, runWithAuditContext } from '../../src/modules/audit/audit-context';
 import { AuditDisplayService } from '../../src/modules/audit/audit-display.service';
 import { fieldLabel } from '../../src/modules/audit/audit-labels';
 import { EntityChangeLog } from '../../src/modules/audit/entity-change-log.entity';
@@ -54,7 +54,11 @@ describe('Change notifications on real PostgreSQL', () => {
   const request = async (
     target: RecordTarget | null,
     work: () => Promise<unknown>,
-    { by = actor, source = 'HTTP', request_id = randomUUID() } = {},
+    {
+      by = actor,
+      source = 'HTTP',
+      request_id = randomUUID(),
+    }: { by?: User; source?: AuditSource; request_id?: string } = {},
   ) => {
     await repo(Notification).clear();
     const since = new Date();
@@ -230,13 +234,11 @@ describe('Change notifications on real PostgreSQL', () => {
     expect(linesOf(to(sentCase, officer)[0])).toEqual([['damage_amount', '100', '2 500 000']]);
 
     const d = await save(DetectedCrime, {
-      title: 'Sinov aniqlangan',
+      criminal_case_id: c.id,
       detected_at: new Date('2026-12-20T00:00:00Z'),
-      crime_method_id: method.id,
-      district_id: districtA.id,
     });
     const sentDetected = await request({ kind: 'DETECTED_CRIME', id: d.id }, () =>
-      repo(DetectedCrime).save({ id: d.id, estimated_damage: 700000 } as never),
+      repo(DetectedCrime).save({ id: d.id, mjtk_article: '155-modda' } as never),
     );
     expect(to(sentDetected, officer)[0].link_url).toMatch(`/detected-crimes/${d.id}?change=`);
   });

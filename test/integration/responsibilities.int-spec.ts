@@ -79,12 +79,13 @@ describe('Responsibilities on real PostgreSQL', () => {
     const a = ALIAS[kind];
     const qb = ds.getRepository<{ id: string }>(ENTITY[kind]).createQueryBuilder(a);
     qb.where(`${a}.is_deleted = false`);
+    if (kind === 'DETECTED_CRIME') qb.innerJoin('dc.criminal_case', 'cc');
     if (scoped) {
       const ids = scoped.map((d) => d.id);
       qb.andWhere(
-        kind === 'CRIMINAL_CASE'
-          ? '(cc.district_id IN (:...ids) OR cc.cyber_district_id IN (:...ids))'
-          : `${a}.district_id IN (:...ids)`,
+        kind === 'APPLICATION'
+          ? 'app.district_id IN (:...ids)'
+          : '(cc.district_id IN (:...ids) OR cc.cyber_district_id IN (:...ids))',
         { ids },
       );
     }
@@ -115,6 +116,7 @@ describe('Responsibilities on real PostgreSQL', () => {
       { escapeHtml: (s: string) => s, sendMessage: () => Promise.resolve(true) } as never,
       {} as never,
       match,
+      {} as never,
     );
     service = new ResponsibilitiesService(
       ds.getRepository(UserResponsibility),
@@ -141,19 +143,12 @@ describe('Responsibilities on real PostgreSQL', () => {
     const lonely = await save(Card, { card_number: '8600111122224444' });
     const ownPair = await save(Card, { card_number: '8600111122225555' });
 
-    for (const kind of KINDS) {
+    for (const kind of ['APPLICATION', 'CRIMINAL_CASE'] as const) {
       const base = (n: string) =>
         kind === 'APPLICATION'
           ? { application_number: `M-${n}`, date: new Date() }
-          : kind === 'CRIMINAL_CASE'
-            ? { case_number: `CC-${n}` }
-            : { case_number: `DC-${n}`, title: n, detected_at: new Date() };
-      const amount = (v: number) =>
-        kind === 'CRIMINAL_CASE'
-          ? { damage_amount: v }
-          : kind === 'DETECTED_CRIME'
-            ? { estimated_damage: v }
-            : {};
+          : { case_number: `CC-${n}` };
+      const amount = (v: number) => (kind === 'CRIMINAL_CASE' ? { damage_amount: v } : {});
       const mk = async (key: string, extra: object) => {
         const row = await save(ENTITY[kind] as new () => { id: string }, {
           ...base(key),
@@ -163,12 +158,7 @@ describe('Responsibilities on real PostgreSQL', () => {
         rec[kind][key] = row.id;
         return row.id;
       };
-      const fk =
-        kind === 'APPLICATION'
-          ? 'application_id'
-          : kind === 'CRIMINAL_CASE'
-            ? 'criminal_case_id'
-            : 'detected_crime_id';
+      const fk = kind === 'APPLICATION' ? 'application_id' : 'criminal_case_id';
       await mk('method', { crime_method_id: method.id, crime_id: otherCrime.id });
       await mk('crime', { crime_id: crime.id, crime_method_id: otherMethod.id });
       await mk('methodB', { crime_method_id: method.id, district_id: districtB.id });
@@ -181,12 +171,22 @@ describe('Responsibilities on real PostgreSQL', () => {
       await save(Transfer, { [fk]: card, receiver_card_id: shared.id, amount: 10 });
       const alone = await mk('lonelyCard', {});
       await save(Transfer, { [fk]: alone, receiver_card_id: lonely.id, amount: 10 });
-      // Yagona kartali yozuvlar uchala turda bir-biriga takroriy bo'lib qolmasin
-      if (kind !== 'DETECTED_CRIME') {
+      // Yagona kartali yozuvlar bir-biriga takroriy bo'lib qolmasin
+      if (kind === 'APPLICATION') {
         await ds.query(`DELETE FROM transfers WHERE receiver_card_id = $1`, [lonely.id]);
       }
       const deleted = await mk('deleted', { crime_method_id: method.id });
       await ds.getRepository(ENTITY[kind]).update(deleted, { is_deleted: true });
+    }
+    // Aniqlangan jinoyat — shu ishlarning o'zi: usul, summa, karta ishdan o'qiladi
+    for (const [key, criminal_case_id] of Object.entries(rec.CRIMINAL_CASE)) {
+      const row = await save(DetectedCrime, {
+        case_number: `DC-${key}`,
+        criminal_case_id,
+        detected_at: new Date(),
+        is_deleted: key === 'deleted',
+      });
+      rec.DETECTED_CRIME[key] = row.id;
     }
     // Murojaat va o'zining jinoyat ishi bitta karta bilan — takroriy EMAS
     const caseId = (await save(CriminalCase, { case_number: 'CC-own', district_id: districtA.id }))

@@ -43,7 +43,10 @@ export interface EntityChangeQuery {
 export const HISTORY_SCOPE: Record<string, { table: string; districtCols: string[] }> = {
   application: { table: 'applications', districtCols: ['district_id'] },
   criminal_case: { table: 'criminal_cases', districtCols: ['district_id', 'cyber_district_id'] },
-  detected_crime: { table: 'detected_crimes', districtCols: ['district_id', 'cyber_district_id'] },
+  detected_crime: {
+    table: 'detected_crime_details',
+    districtCols: ['district_id', 'cyber_district_id'],
+  },
   citizen: { table: 'citizens', districtCols: ['district_id'] },
 };
 
