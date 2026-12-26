@@ -45,14 +45,23 @@ describe('AuditChangeSubscriber', () => {
         sub.afterUpdate({
           metadata: appMeta,
           manager,
-          databaseEntity: { id: 'a1', application_number: '77', status_id: 's1', note: 'x', updated_at: 1 },
+          databaseEntity: {
+            id: 'a1',
+            application_number: '77',
+            status_id: 's1',
+            note: 'x',
+            updated_at: 1,
+          },
           entity: { id: 'a1', application_number: '77', status_id: 's2', note: 'x', updated_at: 2 },
-          updatedColumns: [],
+          updatedColumns: [{ propertyName: 'status_id' }],
         } as never),
     );
 
     expect(manager.insert).toHaveBeenCalledTimes(1);
-    const [target, rows] = manager.insert.mock.calls[0] as [unknown, Array<Record<string, unknown>>];
+    const [target, rows] = manager.insert.mock.calls[0] as [
+      unknown,
+      Array<Record<string, unknown>>,
+    ];
     const row = rows[0];
     expect(target).toBe(EntityChangeLog);
     expect(row).toMatchObject({
@@ -92,6 +101,20 @@ describe('AuditChangeSubscriber', () => {
     expect(manager.insert).not.toHaveBeenCalled();
   });
 
+  it('writes nothing when no column was written, even if TypeORM nulled missing fields', async () => {
+    const { sub } = makeSubscriber();
+    const manager = { insert: jest.fn() };
+    await sub.afterUpdate({
+      metadata: appMeta,
+      manager,
+      databaseEntity: { id: 'a1', application_number: '77', note: 'x' },
+      entity: { id: 'a1', application_number: null, note: null },
+      updatedColumns: [],
+      updatedRelations: [],
+    } as never);
+    expect(manager.insert).not.toHaveBeenCalled();
+  });
+
   it('records SOFT_DELETE when is_deleted flips and CREATE/DELETE snapshots', async () => {
     const { sub } = makeSubscriber();
     const manager = { insert: jest.fn().mockResolvedValue(undefined) };
@@ -101,6 +124,7 @@ describe('AuditChangeSubscriber', () => {
       manager,
       databaseEntity: { id: 'a1', is_deleted: false },
       entity: { id: 'a1', is_deleted: true },
+      updatedColumns: [{ propertyName: 'is_deleted' }],
     } as never);
     expect((manager.insert.mock.calls[0][1][0] as { action: string }).action).toBe('SOFT_DELETE');
 
@@ -109,7 +133,11 @@ describe('AuditChangeSubscriber', () => {
       manager,
       entity: { id: 'a2', application_number: '5', note: 'n', status_id: null },
     } as never);
-    const created = manager.insert.mock.calls[1][1][0] as { action: string; entity_id: string; changes: object };
+    const created = manager.insert.mock.calls[1][1][0] as {
+      action: string;
+      entity_id: string;
+      changes: object;
+    };
     expect(created.action).toBe('CREATE');
     expect(created.entity_id).toBe('a2');
     expect(Object.keys(created.changes).sort()).toEqual(['application_number', 'note']);
@@ -131,8 +159,14 @@ describe('AuditChangeSubscriber', () => {
     ).resolves.toBeUndefined();
 
     const ok = { insert: jest.fn().mockResolvedValue(undefined) };
-    await sub.afterInsert({ metadata: appMeta, manager: ok, entity: { id: 'a4', note: 'x' } } as never);
-    expect((ok.insert.mock.calls[0][1][0] as { source: string; user_id: unknown }).source).toBe('SYSTEM');
+    await sub.afterInsert({
+      metadata: appMeta,
+      manager: ok,
+      entity: { id: 'a4', note: 'x' },
+    } as never);
+    expect((ok.insert.mock.calls[0][1][0] as { source: string; user_id: unknown }).source).toBe(
+      'SYSTEM',
+    );
     expect((ok.insert.mock.calls[0][1][0] as { user_id: unknown }).user_id).toBeNull();
   });
 
@@ -182,7 +216,12 @@ describe('AuditChangeSubscriber', () => {
     it('drops buffered rows on rollback', async () => {
       const { sub } = makeSubscriber();
       const { queryRunner, manager } = txManager();
-      await sub.afterInsert({ metadata: appMeta, manager, queryRunner, entity: { id: 'a1', note: 'x' } } as never);
+      await sub.afterInsert({
+        metadata: appMeta,
+        manager,
+        queryRunner,
+        entity: { id: 'a1', note: 'x' },
+      } as never);
       sub.afterTransactionRollback({ queryRunner } as never);
       await sub.beforeTransactionCommit({ queryRunner, manager } as never);
       expect(manager.insert).not.toHaveBeenCalled();
@@ -193,9 +232,19 @@ describe('AuditChangeSubscriber', () => {
       const { queryRunner, manager } = txManager();
       const qr = queryRunner as unknown as { transactionDepth: number };
       qr.transactionDepth = 1;
-      await sub.afterInsert({ metadata: appMeta, manager, queryRunner, entity: { id: 'outer', note: 'x' } } as never);
+      await sub.afterInsert({
+        metadata: appMeta,
+        manager,
+        queryRunner,
+        entity: { id: 'outer', note: 'x' },
+      } as never);
       qr.transactionDepth = 2;
-      await sub.afterInsert({ metadata: appMeta, manager, queryRunner, entity: { id: 'inner', note: 'x' } } as never);
+      await sub.afterInsert({
+        metadata: appMeta,
+        manager,
+        queryRunner,
+        entity: { id: 'inner', note: 'x' },
+      } as never);
 
       qr.transactionDepth = 1; // ichki rollbackdan keyin (TypeORM kamaytiradi)
       sub.afterTransactionRollback({ queryRunner } as never);
@@ -214,8 +263,15 @@ describe('AuditChangeSubscriber', () => {
     it('when the audit insert throws: ROLLBACK TO SAVEPOINT is issued and the commit flow does not throw', async () => {
       const { sub } = makeSubscriber();
       const { queryRunner, manager, queries } = txManager(true);
-      await sub.afterInsert({ metadata: appMeta, manager, queryRunner, entity: { id: 'a1', note: 'x' } } as never);
-      await expect(sub.beforeTransactionCommit({ queryRunner, manager } as never)).resolves.toBeUndefined();
+      await sub.afterInsert({
+        metadata: appMeta,
+        manager,
+        queryRunner,
+        entity: { id: 'a1', note: 'x' },
+      } as never);
+      await expect(
+        sub.beforeTransactionCommit({ queryRunner, manager } as never),
+      ).resolves.toBeUndefined();
       expect(queries.some((q) => /^ROLLBACK TO SAVEPOINT audit_chg_\d+$/.test(q))).toBe(true);
     });
   });

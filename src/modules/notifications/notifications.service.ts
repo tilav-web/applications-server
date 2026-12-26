@@ -1,7 +1,7 @@
 import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import * as crypto from 'crypto';
-import { In, Repository } from 'typeorm';
+import { In, Raw, Repository } from 'typeorm';
 
 import { Role } from '../../common/enums/role.enum';
 import {
@@ -19,70 +19,24 @@ import { formatSum, type ResponsibilityEntityType } from '../responsibilities/re
 import { ResponsibilityMatchService } from '../responsibilities/responsibility-match.service';
 import { UserResponsibility } from '../responsibilities/user-responsibility.entity';
 import { User } from '../users/user.entity';
-import {
-  type AppFeedPrefs,
-  type AppSnapshot,
-  DEFAULT_APP_FEED,
-  FABULA_MAX,
-  normalizeAppFeed,
-  renderAppHtml,
-  renderAppText,
-} from './app-feed.util';
+import { type AppSnapshot, FABULA_MAX, renderAppHtml, renderAppText } from './app-feed.util';
 import {
   Notification,
   type NotificationPriority,
   type NotificationType,
 } from './notification.entity';
+import {
+  applyPrefsPatch,
+  changeChannel,
+  CHANNEL_KEYS,
+  channelsFor,
+  mergePrefs,
+  type PrefsPatch,
+  typesOfChannel,
+  wantsChange,
+} from './notification-prefs.util';
+import { RECORD_SECTIONS, RecordSectionsService } from './record-sections';
 import { TelegramBotService } from './telegram-bot.service';
-
-export interface NotificationPrefs {
-  telegram_enabled: boolean;
-  high_value: boolean;
-  cross_case: boolean;
-  sla: boolean;
-  new_application: boolean;
-  new_criminal_case: boolean;
-  new_detected_crime: boolean;
-  status_changed: boolean;
-  daily_digest: boolean;
-  security: boolean;
-  /** Yangi murojaat xabarida qaysi ma'lumotlar bo'lishi */
-  app_feed: AppFeedPrefs;
-}
-
-type BoolPrefKey = Exclude<keyof NotificationPrefs, 'app_feed'>;
-
-const DEFAULT_PREFS: NotificationPrefs = {
-  telegram_enabled: true,
-  high_value: true,
-  cross_case: true,
-  sla: true,
-  new_application: true,
-  new_criminal_case: true,
-  new_detected_crime: true,
-  status_changed: true,
-  daily_digest: true,
-  security: true,
-  app_feed: DEFAULT_APP_FEED,
-};
-
-const BOOL_PREF_KEYS = (Object.keys(DEFAULT_PREFS) as Array<keyof NotificationPrefs>).filter(
-  (k): k is BoolPrefKey => k !== 'app_feed',
-);
-
-/** Notification types each per-category preference controls. */
-const PREF_TYPES = {
-  high_value: ['HIGH_VALUE_ALERT'],
-  cross_case: ['CROSS_CASE_MATCH'],
-  sla: ['SLA_WARNING', 'SLA_OVERDUE'],
-  // CRIME_METHOD_ASSIGNED — eski xabarlar turi (endi yuborilmaydi)
-  new_application: ['NEW_APPLICATION', 'CRIME_METHOD_ASSIGNED'],
-  new_criminal_case: ['NEW_CRIMINAL_CASE'],
-  new_detected_crime: ['NEW_DETECTED_CRIME'],
-  status_changed: ['STATUS_CHANGED'],
-  daily_digest: ['DAILY_DIGEST'],
-  security: ['SECURITY_ALERT'],
-} satisfies Partial<Record<BoolPrefKey, NotificationType[]>>;
 
 interface DigestStats {
   total: number;
@@ -98,6 +52,10 @@ interface DigestStats {
 const OVERDUE_APP_SQL = `a.is_deleted = false AND a.deadline_at IS NOT NULL AND a.deadline_at < NOW()
   AND a.closed_at IS NULL AND COALESCE(s.category::text, '') <> 'CLOSED'
   AND a.status::text NOT IN ('HAL_QILINDI', 'RAD_ETILDI')`;
+
+/** `notifications.title` ustuni uzunligi */
+const TITLE_MAX = 255;
+const cutText = (text: string, max: number) => `${text.slice(0, max - 1)}…`;
 
 @Injectable()
 export class NotificationsService implements OnModuleInit, OnModuleDestroy {
@@ -117,6 +75,7 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
     private readonly telegramBot: TelegramBotService,
     private readonly redisService: RedisService,
     private readonly responsibilityMatch: ResponsibilityMatchService,
+    private readonly sections: RecordSectionsService,
   ) {}
 
   onModuleInit(): void {
@@ -163,43 +122,6 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  private mergePrefs(raw?: Record<string, unknown> | null): NotificationPrefs {
-    const out: NotificationPrefs = { ...DEFAULT_PREFS, app_feed: normalizeAppFeed(raw?.app_feed) };
-    for (const k of BOOL_PREF_KEYS) if (typeof raw?.[k] === 'boolean') out[k] = raw[k];
-    return out;
-  }
-
-  private shouldSendTelegramForType(type: NotificationType, prefs: NotificationPrefs): boolean {
-    return prefs.telegram_enabled && this.isCategoryEnabled(type, prefs);
-  }
-
-  /** The user's per-category switch governs both the in-app bell and Telegram. */
-  private isCategoryEnabled(type: NotificationType, prefs: NotificationPrefs): boolean {
-    switch (type) {
-      case 'HIGH_VALUE_ALERT':
-        return prefs.high_value;
-      case 'CROSS_CASE_MATCH':
-        return prefs.cross_case;
-      case 'SLA_WARNING':
-      case 'SLA_OVERDUE':
-        return prefs.sla;
-      case 'NEW_APPLICATION':
-        return prefs.new_application;
-      case 'NEW_CRIMINAL_CASE':
-        return prefs.new_criminal_case;
-      case 'NEW_DETECTED_CRIME':
-        return prefs.new_detected_crime;
-      case 'STATUS_CHANGED':
-        return prefs.status_changed;
-      case 'DAILY_DIGEST':
-        return prefs.daily_digest;
-      case 'SECURITY_ALERT':
-        return prefs.security;
-      default:
-        return true;
-    }
-  }
-
   private formatTelegramHtml(
     priority: NotificationPriority,
     title: string,
@@ -209,6 +131,10 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
     return `${icon} <b>${this.telegramBot.escapeHtml(title)}</b>\n\n${this.telegramBot.escapeHtml(message)}`;
   }
 
+  /**
+   * Bitta hodimga xabar: avval qo'ng'iroqchaga yoziladi, keyin Telegram. Xato chiqsa null qaytadi —
+   * bitta hodimdagi muammo ro'yxatdagi qolganlarni xabarsiz qoldirmaydi.
+   */
   async notifyUser(
     user: User,
     payload: {
@@ -222,40 +148,48 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
       telegramReplyMarkup?: Record<string, unknown>;
       /** Tayyor Telegram HTML (hodim tanlagan maydonlar bilan) */
       telegramHtml?: string;
+      /** Tur bo'yicha emas, aniq kanal sozlamasi (`changed:APPLICATION`) */
+      channel?: string;
     },
   ): Promise<Notification | null> {
-    const prefs = this.mergePrefs(user.notification_prefs);
-    if (!payload.forceTelegram && !this.isCategoryEnabled(payload.type, prefs)) {
-      return null;
-    }
-    let sentToTelegram = false;
+    const to = payload.forceTelegram
+      ? { bell: true, telegram: true }
+      : channelsFor(mergePrefs(user.notification_prefs), payload.type, payload.channel);
+    const viaTelegram = to.telegram && Boolean(user.telegram_chat_id);
+    if (!to.bell && !viaTelegram) return null;
 
-    if (
-      user.telegram_chat_id &&
-      (payload.forceTelegram || this.shouldSendTelegramForType(payload.type, prefs))
-    ) {
+    try {
+      const entity = this.notifRepo.create({
+        user_id: user.id,
+        type: payload.type,
+        priority: payload.priority,
+        title: payload.title.length > TITLE_MAX ? cutText(payload.title, TITLE_MAX) : payload.title,
+        message: payload.message,
+        link_url: payload.link_url || null,
+        metadata: payload.metadata || null,
+        sent_to_telegram: false,
+      });
+      const saved = to.bell ? await this.notifRepo.save(entity) : entity;
+      if (!viaTelegram) return saved;
+
       const html =
         payload.telegramHtml ??
         this.formatTelegramHtml(payload.priority, payload.title, payload.message);
-      sentToTelegram = await this.telegramBot.sendMessage(
-        user.telegram_chat_id,
+      const sent = await this.telegramBot.sendMessage(
+        user.telegram_chat_id!,
         html,
         payload.telegramReplyMarkup,
       );
+      if (!sent) return to.bell ? saved : null;
+      saved.sent_to_telegram = true;
+      if (to.bell) await this.notifRepo.update({ id: saved.id }, { sent_to_telegram: true });
+      return saved;
+    } catch (err) {
+      this.logger.warn(
+        `Xabar yuborilmadi (${user.id}, ${payload.type}): ${(err as Error).message}`,
+      );
+      return null;
     }
-
-    const entity = this.notifRepo.create({
-      user_id: user.id,
-      type: payload.type,
-      priority: payload.priority,
-      title: payload.title,
-      message: payload.message,
-      link_url: payload.link_url || null,
-      metadata: payload.metadata || null,
-      sent_to_telegram: sentToTelegram,
-    });
-
-    return this.notifRepo.save(entity);
   }
 
   async findUsersByRoles(roles: Role[], districtId?: string | string[] | null): Promise<User[]> {
@@ -357,7 +291,7 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
     const snap = this.buildAppSnapshot(app);
     const title = `${updated ? 'Sizga tegishli bo‘ldi: murojaat' : 'Yangi murojaat:'} № ${snap.number}${snap.district ? ` (${snap.district})` : ''}`;
     for (const { user, reasons } of recipients) {
-      const { fields } = this.mergePrefs(user.notification_prefs).app_feed;
+      const { fields } = mergePrefs(user.notification_prefs).app_feed;
       const why = reasons.join('; ');
       await this.notifyUser(user, {
         type: 'NEW_APPLICATION',
@@ -419,7 +353,8 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
     };
   }
 
-  private async notifyResponsible(
+  /** Yozuv yangi yoki endi tegishli bo'lgan hodimlarga xabar */
+  async notifyResponsible(
     kind: ResponsibilityEntityType,
     id: string,
     recipients: Array<{ user: User; reasons: string[] }>,
@@ -461,35 +396,6 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
       );
     } catch (err) {
       this.logger.warn(`onRecordCreated (${kind}) xatosi: ${(err as Error).message}`);
-    }
-  }
-
-  /** Tahrirdan oldin: yozuv hozir kimlarga tegishli (`onRecordUpdated` ga beriladi) */
-  async responsibleBefore(kind: ResponsibilityEntityType, id: string): Promise<string[] | null> {
-    try {
-      return await this.responsibilityMatch.findUserIds(kind, id);
-    } catch (err) {
-      this.logger.warn(`responsibleBefore (${kind}) xatosi: ${(err as Error).message}`);
-      return null;
-    }
-  }
-
-  /** Tahrirdan keyin: faqat yozuv ENDI tegishli bo'lib qolgan hodimlarga xabar */
-  async onRecordUpdated(
-    kind: ResponsibilityEntityType,
-    id: string,
-    before: string[] | null,
-    actorAuthId?: string,
-  ): Promise<void> {
-    if (!before) return;
-    try {
-      const known = new Set(before);
-      const recipients = (await this.findResponsible(kind, id, actorAuthId)).filter(
-        ({ user }) => !known.has(user.id),
-      );
-      await this.notifyResponsible(kind, id, recipients, true);
-    } catch (err) {
-      this.logger.warn(`onRecordUpdated (${kind}) xatosi: ${(err as Error).message}`);
     }
   }
 
@@ -609,40 +515,6 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
       }
     } catch (err) {
       this.logger.warn(`onApplicationCreated xatosi: ${(err as Error).message}`);
-    }
-  }
-
-  /**
-   * 2. Ariza holati o'zgartirilganda
-   */
-  async onApplicationStatusChanged(
-    appId: string,
-    newStatusLabel: string,
-    actorAuthId?: string,
-  ): Promise<void> {
-    try {
-      const app = await this.applicationRepo.findOne({
-        where: { id: appId, is_deleted: false },
-        relations: { district: true, crime_method: true },
-      });
-      if (!app) return;
-
-      for (const { user: officer } of await this.findResponsible(
-        'APPLICATION',
-        app.id,
-        actorAuthId,
-      )) {
-        await this.notifyUser(officer, {
-          type: 'STATUS_CHANGED',
-          priority: 'INFO',
-          title: `Ariza holati o'zgardi: № ${app.application_number || 'Raqamsiz'}`,
-          message: `Hudud: ${app.district?.name || '—'}${app.crime_method?.name ? `\nUsul: ${app.crime_method.name}` : ''}\nYangi holat: ${newStatusLabel}`,
-          link_url: `/applications/${app.id}`,
-          metadata: { application_id: app.id, status: newStatusLabel },
-        });
-      }
-    } catch (err) {
-      this.logger.warn(`onApplicationStatusChanged xatosi: ${(err as Error).message}`);
     }
   }
 
@@ -934,34 +806,41 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
-   * 6. Muddat uzaytirilganda BOSS va tuman mas'ullariga xabar
+   * 6. Muddat uzaytirilganda rahbarga xabar. Mas'ul hodimlarga aniq farq RECORD_CHANGED bilan boradi,
+   * shu sabab o'zi ham mas'ul bo'lgan rahbar ikkinchi marta xabar olmaydi.
    */
   async onDeadlineExtended(
-    app: Application,
+    kind: 'APPLICATION' | 'DETECTED_CRIME',
+    record: Application | DetectedCrime,
     newDeadline: Date,
     reason: string,
     actorAuthId?: string,
   ): Promise<void> {
     try {
-      const appNum = app.application_number || 'Raqamsiz';
-      const districtName = app.district?.name || 'Noma‘lum tuman';
-      const dateStr = newDeadline.toLocaleDateString('uz-UZ');
-      const bosses = await this.findUsersByRoles([Role.BOSS]);
-      const officers = (await this.findResponsible('APPLICATION', app.id)).map((r) => r.user);
-
-      const unique = new Map<string, User>();
-      [...bosses, ...officers].forEach((u) => {
-        if (!actorAuthId || u.auth_id !== actorAuthId) unique.set(u.id, u);
-      });
-
-      for (const u of unique.values()) {
+      const section = RECORD_SECTIONS.find((s) => s.kind === kind)!;
+      const number =
+        ('application_number' in record ? record.application_number : record.case_number) ||
+        'Raqamsiz';
+      const responsible = new Set(await this.responsibilityMatch.findUserIds(kind, record.id));
+      const bosses = (await this.findUsersByRoles([Role.BOSS])).filter(
+        (u) =>
+          u.auth_id !== actorAuthId &&
+          !responsible.has(u.id) &&
+          wantsChange(mergePrefs(u.notification_prefs), kind, 'deadline_at'),
+      );
+      for (const u of bosses) {
         await this.notifyUser(u, {
           type: 'STATUS_CHANGED',
+          channel: changeChannel(kind),
           priority: 'INFO',
-          title: `Muddat uzaytirildi: Ariza № ${appNum}`,
-          message: `Hudud: ${districtName}\nYangi muddat: ${dateStr}\nAsos: ${reason}`,
-          link_url: `/applications/${app.id}`,
-          metadata: { application_id: app.id, new_deadline: newDeadline.toISOString() },
+          title: `Muddat uzaytirildi: ${section.noun} № ${number}`,
+          message: `Hudud: ${record.district?.name || 'Noma‘lum tuman'}\nYangi muddat: ${newDeadline.toLocaleDateString('uz-UZ', { timeZone: 'Asia/Tashkent' })}\nAsos: ${reason}`,
+          link_url: `${section.path}/${record.id}`,
+          metadata: {
+            entity_type: kind,
+            record_id: record.id,
+            new_deadline: newDeadline.toISOString(),
+          },
         });
       }
     } catch (err) {
@@ -1045,39 +924,6 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
     } catch (err) {
       this.logger.warn(`dispatchDetectedCrimeSlaNotification xatosi: ${(err as Error).message}`);
       throw err;
-    }
-  }
-
-  async onDetectedCrimeDeadlineExtended(
-    dc: DetectedCrime,
-    newDeadline: Date,
-    reason: string,
-    actorAuthId?: string,
-  ): Promise<void> {
-    try {
-      const code = dc.case_number || 'Kodsiz';
-      const districtName = dc.district?.name || 'Noma‘lum tuman';
-      const dateStr = newDeadline.toLocaleDateString('uz-UZ');
-      const bosses = await this.findUsersByRoles([Role.BOSS]);
-      const officers = (await this.findResponsible('DETECTED_CRIME', dc.id)).map((r) => r.user);
-
-      const unique = new Map<string, User>();
-      [...bosses, ...officers].forEach((u) => {
-        if (!actorAuthId || u.auth_id !== actorAuthId) unique.set(u.id, u);
-      });
-
-      for (const u of unique.values()) {
-        await this.notifyUser(u, {
-          type: 'STATUS_CHANGED',
-          priority: 'INFO',
-          title: `Muddat uzaytirildi: Aniqlangan jinoyat ${code}`,
-          message: `Sarlavha: ${dc.title}\nHudud: ${districtName}\nYangi muddat: ${dateStr}\nAsos: ${reason}`,
-          link_url: `/detected-crimes/${dc.id}`,
-          metadata: { detected_crime_id: dc.id, new_deadline: newDeadline.toISOString() },
-        });
-      }
-    } catch (err) {
-      this.logger.warn(`onDetectedCrimeDeadlineExtended xatosi: ${(err as Error).message}`);
     }
   }
 
@@ -1196,7 +1042,7 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
       bot_available: bot.enabled && Boolean(bot.bot_username),
       bot_username: bot.bot_username,
       bot_name: bot.bot_name,
-      prefs: this.mergePrefs(user?.notification_prefs),
+      prefs: mergePrefs(user?.notification_prefs),
       district_scope: districtScope,
       // Eski mijozlar uchun; to'liq mas'uliyat — GET /responsibilities/me
       assigned_crime_methods: methodRows.flatMap(({ crime_method: m }) =>
@@ -1212,32 +1058,41 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
     };
   }
 
-  async updateMyPreferences(
-    authId: string,
-    prefs: Partial<Record<BoolPrefKey, boolean>> & { app_feed?: unknown },
-  ) {
+  /** Sozlama ekrani uchun: bo'limlar, guruhlar va tanlanadigan maydonlar */
+  getCatalog() {
+    return { sections: this.sections.getCatalog() };
+  }
+
+  async updateMyPreferences(authId: string, patch: PrefsPatch) {
     const user = await this.userRepo.findOne({ where: { auth_id: authId } });
     if (!user) return { success: false };
 
-    const merged = this.mergePrefs(user.notification_prefs);
-    for (const key of BOOL_PREF_KEYS) {
-      if (typeof prefs[key] === 'boolean') {
-        merged[key] = prefs[key];
-      }
-    }
-    if (prefs.app_feed !== undefined) merged.app_feed = normalizeAppFeed(prefs.app_feed);
-    const before = this.mergePrefs(user.notification_prefs);
-    user.notification_prefs = { ...merged };
+    const before = mergePrefs(user.notification_prefs);
+    const next = applyPrefsPatch(before, patch, this.sections.getCatalog());
+    // Umumiy (eski) kalitlar kanallardan qayta hisoblanadi
+    const after = mergePrefs({ ...next });
+    user.notification_prefs = { ...after };
     await this.userRepo.save(user);
 
-    // Turning a category off also clears its unread backlog from the bell.
-    const silencedTypes = (Object.keys(PREF_TYPES) as Array<keyof typeof PREF_TYPES>)
-      .filter((key) => before[key] && !merged[key])
-      .flatMap((key) => PREF_TYPES[key]);
-    if (silencedTypes.length > 0) {
+    // Qo'ng'iroqchada o'chirilgan turning o'qilmagan xabarlari ham tozalanadi
+    const read = { is_read: true, read_at: new Date() };
+    const silenced = CHANNEL_KEYS.filter(
+      (key) => before.channels[key].bell && !after.channels[key].bell,
+    );
+    const types = silenced.flatMap(typesOfChannel);
+    if (types.length > 0) {
+      await this.notifRepo.update({ user_id: user.id, is_read: false, type: In(types) }, read);
+    }
+    for (const { kind } of RECORD_SECTIONS) {
+      if (!silenced.includes(changeChannel(kind))) continue;
       await this.notifRepo.update(
-        { user_id: user.id, is_read: false, type: In(silencedTypes) },
-        { is_read: true, read_at: new Date() },
+        {
+          user_id: user.id,
+          is_read: false,
+          type: In(['RECORD_CHANGED', 'RESPONSIBILITY_LOST'] satisfies NotificationType[]),
+          metadata: Raw((column) => `${column}->>'entity_type' = :kind`, { kind }),
+        },
+        read,
       );
     }
     return this.getMyPreferences(authId);

@@ -56,6 +56,16 @@ export class UpdateNotificationPrefsDto {
   @IsOptional()
   @IsObject()
   app_feed?: Record<string, unknown>;
+
+  /** Tur -> { bell, telegram } — serverda `applyPrefsPatch` bilan tozalanadi */
+  @IsOptional()
+  @IsObject()
+  channels?: Record<string, unknown>;
+
+  /** Bo'lim -> maydon -> yoqiq/o'chiq — serverda katalog bo'yicha tozalanadi */
+  @IsOptional()
+  @IsObject()
+  changes?: Record<string, unknown>;
 }
 
 export class UpdateAdminRulesDto {

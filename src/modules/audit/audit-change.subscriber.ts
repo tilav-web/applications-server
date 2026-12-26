@@ -5,9 +5,9 @@ import {
   type EntityManager,
   type EntitySubscriberInterface,
   type InsertEvent,
+  type QueryRunner,
   type RecoverEvent,
   type RemoveEvent,
-  type QueryRunner,
   type SoftRemoveEvent,
   type TransactionCommitEvent,
   type TransactionRollbackEvent,
@@ -18,8 +18,8 @@ import type { EntityMetadata } from 'typeorm/metadata/EntityMetadata';
 import { buildChangeRow } from './audit-change.helper';
 import {
   AUDITED_TABLES,
-  type ColumnAccessor,
   classifyUpdateAction,
+  type ColumnAccessor,
   diffForUpdate,
   resolveSummary,
   snapshotForCreate,
@@ -57,13 +57,13 @@ export class AuditChangeSubscriber implements EntitySubscriberInterface {
   }
 
   private columnsOf(metadata: EntityMetadata): ColumnAccessor[] {
-    return metadata.columns as unknown as ColumnAccessor[];
+    return metadata.columns;
   }
 
   private entityIdOf(metadata: EntityMetadata, ...sources: Array<unknown>): string | null {
     for (const src of sources) {
       if (!src) continue;
-      const map = metadata.getEntityIdMap(src as AnyRecord);
+      const map = metadata.getEntityIdMap(src);
       if (map) {
         const vals = Object.values(map).filter((v) => v !== undefined && v !== null);
         if (vals.length > 0) return vals.map(String).join(':');
@@ -105,7 +105,7 @@ export class AuditChangeSubscriber implements EntitySubscriberInterface {
   /** Commit oldidan bufer bir martalik ko'p qatorli INSERT bilan (SAVEPOINT ostida) yoziladi. */
   async beforeTransactionCommit(event: TransactionCommitEvent): Promise<void> {
     // Ichki (nested) commit faqat savepoint ni bo'shatadi: tashqi commit gacha kutamiz
-    if ((depthOf(event.queryRunner, 1)) > 1) return;
+    if (depthOf(event.queryRunner, 1) > 1) return;
     const buf = this.buffers.get(event.queryRunner);
     if (!buf) return;
     this.buffers.delete(event.queryRunner);
@@ -151,11 +151,19 @@ export class AuditChangeSubscriber implements EntitySubscriberInterface {
     // databaseEntity bo'lmasa (repo.update / QueryBuilder) eski qiymat ham, id ham noma'lum
     if (!event.databaseEntity || !event.entity) return;
 
+    // Faqat haqiqatan yozilgan ustunlar. TypeORM saqlashdan keyin `undefined` maydonlarni null qilib
+    // qo'yadi: hammasi solishtirilsa, o'zgarishsiz saqlash "maydon o'chirildi" bo'lib ko'rinadi.
+    const written = [
+      ...(event.updatedColumns ?? []),
+      ...(event.updatedRelations ?? []).flatMap((r) => r.joinColumns),
+    ] as unknown as Array<{ propertyName: string }>;
+    if (written.length === 0) return;
+
     const changes = diffForUpdate(
       this.columnsOf(metadata),
       event.databaseEntity,
       event.entity,
-      event.updatedColumns as unknown as Array<{ propertyName: string }>,
+      written,
     );
     if (Object.keys(changes).length === 0) return;
 

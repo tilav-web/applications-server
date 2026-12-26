@@ -1831,7 +1831,13 @@ export class ApplicationsService {
 
     void this.slaQueueService.scheduleForApplication(id);
     const fresh = await this.findOne(id, currentUser);
-    void this.notificationsService.onDeadlineExtended(fresh, newDeadline, reason, currentUser?.sub);
+    void this.notificationsService.onDeadlineExtended(
+      'APPLICATION',
+      fresh,
+      newDeadline,
+      reason,
+      currentUser?.sub,
+    );
     return fresh;
   }
 
@@ -1874,7 +1880,6 @@ export class ApplicationsService {
     const oldStatusName = application.application_status?.name || application.status || null;
     const oldDeadlineAt = application.deadline_at;
     const oldDateMs = application.date ? new Date(application.date).getTime() : null;
-    const responsibleBefore = await this.notificationsService.responsibleBefore('APPLICATION', id);
 
     const {
       custom_fields,
@@ -2245,12 +2250,6 @@ export class ApplicationsService {
     );
 
     await this.intelligenceSync.syncApplicationById(id);
-    void this.notificationsService.onRecordUpdated(
-      'APPLICATION',
-      id,
-      responsibleBefore,
-      currentUser?.sub,
-    );
     if (statusChanged || deadlineChanged) {
       if (oldDeadlineAt) {
         void this.slaQueueService.scheduleForApplication(
@@ -2262,19 +2261,6 @@ export class ApplicationsService {
       } else {
         void this.slaQueueService.scheduleForApplication(id);
       }
-    }
-    // Forma holatni har saqlashda yuboradi — xabar faqat holat haqiqatan o'zgarganda ketadi
-    if (statusChanged) {
-      const updatedApp = await this.findOne(id, currentUser);
-      const statusLabel = updatedApp.application_status?.name || updatedApp.status || '';
-      if (statusLabel) {
-        void this.notificationsService.onApplicationStatusChanged(
-          id,
-          statusLabel,
-          currentUser?.sub,
-        );
-      }
-      return updatedApp;
     }
     return this.findOne(id, currentUser);
   }

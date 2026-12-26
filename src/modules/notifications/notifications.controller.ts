@@ -70,6 +70,11 @@ export class NotificationsController {
     return this.notificationsService.getMyPreferences(user.sub);
   }
 
+  @Get('catalog')
+  getCatalog() {
+    return this.notificationsService.getCatalog();
+  }
+
   @Patch('preferences')
   updatePreferences(
     @CurrentUser() user: JwtAccessPayload,

@@ -8,7 +8,14 @@ import type { ResponsibilityMatchService } from '../responsibilities/responsibil
 import type { User } from '../users/user.entity';
 import type { Notification } from './notification.entity';
 import { NotificationsService } from './notifications.service';
+import {
+  buildCatalogSection,
+  RECORD_SECTIONS,
+  type RecordSectionsService,
+} from './record-sections';
 import type { TelegramBotService } from './telegram-bot.service';
+
+const CATALOG = RECORD_SECTIONS.map((s) => buildCatalogSection(s, ['status_id', 'fabula']));
 
 function makeUser(overrides: Partial<User> = {}): User {
   return {
@@ -110,6 +117,7 @@ describe('NotificationsService', () => {
       telegramBot as unknown as TelegramBotService,
       redisService as unknown as RedisService,
       responsibilityMatch as unknown as ResponsibilityMatchService,
+      { getCatalog: () => CATALOG } as unknown as RecordSectionsService,
     );
   });
 
@@ -160,6 +168,51 @@ describe('NotificationsService', () => {
       expect(telegramBot.sendMessage).not.toHaveBeenCalled();
       expect(saved).not.toBeNull();
       expect(saved?.sent_to_telegram).toBe(false);
+    });
+
+    it('bell and Telegram are independent for each type', async () => {
+      const payload = {
+        type: 'RECORD_CHANGED',
+        channel: 'changed:CRIMINAL_CASE',
+        priority: 'INFO',
+        title: 'T',
+        message: 'M',
+      } as const;
+      const only = (bell: boolean, telegram: boolean) =>
+        makeUser({
+          notification_prefs: { channels: { 'changed:CRIMINAL_CASE': { bell, telegram } } },
+        });
+
+      await service.notifyUser(only(true, false), payload);
+      expect(notifRepo.save).toHaveBeenCalledTimes(1);
+      expect(telegramBot.sendMessage).not.toHaveBeenCalled();
+
+      await service.notifyUser(only(false, true), payload);
+      expect(notifRepo.save).toHaveBeenCalledTimes(1);
+      expect(telegramBot.sendMessage).toHaveBeenCalledTimes(1);
+
+      expect(await service.notifyUser(only(false, false), payload)).toBeNull();
+      expect(telegramBot.sendMessage).toHaveBeenCalledTimes(1);
+    });
+
+    it('saves to the bell before Telegram, and a failure for one user does not throw', async () => {
+      const order: string[] = [];
+      notifRepo.save.mockImplementation((v: Record<string, unknown>) => {
+        order.push('save');
+        return Promise.resolve({ ...v, id: 'n-1' });
+      });
+      telegramBot.sendMessage.mockImplementation(() => {
+        order.push('telegram');
+        return Promise.resolve(true);
+      });
+      const payload = { type: 'SYSTEM', priority: 'INFO', title: 'T', message: 'M' } as const;
+      const saved = await service.notifyUser(makeUser(), payload);
+      expect(order).toEqual(['save', 'telegram']);
+      expect(saved?.sent_to_telegram).toBe(true);
+      expect(notifRepo.update).toHaveBeenCalledWith({ id: 'n-1' }, { sent_to_telegram: true });
+
+      notifRepo.save.mockRejectedValueOnce(new Error('db'));
+      await expect(service.notifyUser(makeUser(), payload)).resolves.toBeNull();
     });
 
     it('turning the SLA category off marks its unread backlog as read', async () => {
@@ -256,23 +309,6 @@ describe('NotificationsService', () => {
   });
 
   describe('record updates and imports', () => {
-    it('after an edit only NEWLY responsible staff are told', async () => {
-      const known = makeUser({ id: 'u-known', auth_id: 'a-known' });
-      const fresh = makeUser({ id: 'u-new', auth_id: 'a-new' });
-      applicationRepo.findOne.mockResolvedValue({ id: 'app-1', application_number: 'A-1' });
-      responsibilityMatch.findMatches.mockResolvedValue([
-        { record_id: 'app-1', user_id: 'u-known', reasons: ['x'] },
-        { record_id: 'app-1', user_id: 'u-new', reasons: ['Usul: APK'] },
-      ]);
-      userRepo.find.mockResolvedValue([known, fresh]);
-
-      await service.onRecordUpdated('APPLICATION', 'app-1', ['u-known'], 'a-x');
-
-      const saved = (notifRepo.save.mock.calls as Array<[Notification]>).map((c) => c[0]);
-      expect(saved.map((n) => n.user_id)).toEqual(['u-new']);
-      expect(saved[0].title).toContain('Sizga tegishli bo‘ldi');
-    });
-
     it('an import produces one summary per responsible person', async () => {
       responsibilityMatch.findMatches.mockResolvedValue([
         { record_id: 'c1', user_id: 'u-1', reasons: [] },

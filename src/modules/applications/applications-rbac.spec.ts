@@ -115,7 +115,6 @@ describe('Bo‘lim 1 — District RBAC (OPERATOR), bulkRemove ownership & cleanu
       };
       const notificationsService = {
         onApplicationCreated: jest.fn(),
-        onApplicationStatusChanged: jest.fn(),
       };
       const relationsService = {
         attachRelationsSummaries: jest.fn().mockResolvedValue(undefined),

@@ -1,0 +1,43 @@
+// Jest Snapshot v1, https://jestjs.io/docs/snapshot-testing
+
+exports[`Change notifications on real PostgreSQL every field offered in the settings has a readable name: APPLICATION 1`] = `
+[
+  "application_number",
+  "date",
+  "repeat_type",
+  "parent_application_id",
+  "repeat_sequence",
+  "source_id",
+  "awareness_status_id",
+]
+`;
+
+exports[`Change notifications on real PostgreSQL every field offered in the settings has a readable name: CRIMINAL_CASE 1`] = `
+[
+  "external_stat_id",
+  "account_type",
+  "case_number",
+  "previous_case_numbers",
+  "committed_at",
+  "committed_time_note",
+  "initiated_at",
+  "registered_at",
+  "appeal_channel",
+]
+`;
+
+exports[`Change notifications on real PostgreSQL every field offered in the settings has a readable name: DETECTED_CRIME 1`] = `
+[
+  "case_number",
+  "external_stat_id",
+  "account_type",
+  "report_number",
+  "report_date",
+  "kusp_number",
+  "detected_at",
+  "committed_at",
+  "committed_time_note",
+  "registered_at",
+  "detection_source_id",
+]
+`;

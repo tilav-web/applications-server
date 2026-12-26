@@ -1050,8 +1050,6 @@ export class CriminalCasesService {
     this.assertCanWrite(currentUser);
 
     const existing = await this.findOne(id, currentUser);
-    const responsibleBefore =
-      (await this.notificationsService?.responsibleBefore('CRIMINAL_CASE', id)) ?? null;
     const actor = currentUser
       ? await this.userRepo.findOne({ where: { auth_id: currentUser.sub } })
       : null;
@@ -1228,12 +1226,6 @@ export class CriminalCasesService {
     if (dto.fabula !== undefined) {
       await this.syncFabulaEntities(id, existing.fabula);
     }
-    void this.notificationsService?.onRecordUpdated(
-      'CRIMINAL_CASE',
-      id,
-      responsibleBefore,
-      currentUser?.sub,
-    );
 
     return this.findOne(id, currentUser);
   }

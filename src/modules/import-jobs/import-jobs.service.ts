@@ -28,6 +28,7 @@ import { CriminalCasesImportService } from '../criminal-cases/criminal-cases-imp
 import { DetectedCrimesImportService } from '../detected-crimes/detected-crimes-import.service';
 import { MinioService } from '../minio/minio.service';
 import { NotificationsService } from '../notifications/notifications.service';
+import { RecordChangeNotifier } from '../notifications/record-change-notifier.service';
 import { ServerErrorAlertService } from '../notifications/server-error-alert.service';
 import { RedisService } from '../redis/redis.service';
 import { StatisticsCacheService, type StatsDomain } from '../redis/statistics-cache.service';
@@ -108,6 +109,8 @@ export class ImportJobsService implements OnModuleInit, OnModuleDestroy {
     private readonly serverErrorAlert?: ServerErrorAlertService,
     @Optional()
     private readonly auditService?: AuditService,
+    @Optional()
+    private readonly changeNotifier?: RecordChangeNotifier,
   ) {}
 
   private getStatsDomainsForEntity(entityType: ImportJobEntityType): StatsDomain[] {
@@ -454,10 +457,18 @@ export class ImportJobsService implements OnModuleInit, OnModuleDestroy {
    * Import ishini boshlagan foydalanuvchi nomidan, source=IMPORT va request_id=jobId bilan ishga tushiradi:
    * qator darajasidagi barcha o'zgarishlar (subscriber) shu kontekst bilan entity_change_logs ga tushadi.
    */
-  private processImportJob(payload: ExcelImportQueuePayload): Promise<void> {
-    return runAsJob('IMPORT', payload.currentUser, payload.jobId, () =>
+  private async processImportJob(payload: ExcelImportQueuePayload): Promise<void> {
+    const since = new Date();
+    await runAsJob('IMPORT', payload.currentUser, payload.jobId, () =>
       this.processImportJobInContext(payload),
     );
+    // Import mavjud yozuvlarni ham yangilaydi — mas'ul hodimlarga umumiy xabar
+    void this.changeNotifier?.notifyRequest({
+      request_id: payload.jobId,
+      source: 'IMPORT',
+      user_id: payload.currentUser?.sub ?? null,
+      since,
+    });
   }
 
   private async logJobAudit(

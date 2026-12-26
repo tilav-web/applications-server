@@ -41,6 +41,8 @@ export class ResponsibilityMatchService {
   async findMatches(
     kind: ResponsibilityEntityType,
     recordIds: readonly string[],
+    /** O'chirilgan yozuv ham kimga tegishli ekanini bilish uchun (o'chirish xabari) */
+    { includeDeleted = false }: { includeDeleted?: boolean } = {},
   ): Promise<ResponsibleMatch[]> {
     if (recordIds.length === 0) return [];
     const districtMatch = districtColumns(kind, 'f')
@@ -53,7 +55,7 @@ export class ResponsibilityMatchService {
                 ${amountSql(kind, 'a')} AS amount,
                 ${repeatSql(kind, 'a')} AS is_repeat
          FROM ${RECORD_TABLES[kind]} a
-         WHERE a.is_deleted = false AND a.id = ANY($1::uuid[])
+         WHERE ${includeDeleted ? '' : 'a.is_deleted = false AND '}a.id = ANY($1::uuid[])
        )
        SELECT f.id AS record_id, r.user_id, r.criterion, r.min_amount,
               cm.name AS method_name, c.article, c.title AS crime_title

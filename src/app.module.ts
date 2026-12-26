@@ -25,6 +25,7 @@ import { ImportJobsModule } from './modules/import-jobs/import-jobs.module';
 import { IntelligenceModule } from './modules/intelligence/intelligence.module';
 import { MinioModule } from './modules/minio/minio.module';
 import { NotificationsModule } from './modules/notifications/notifications.module';
+import { RecordChangeInterceptor } from './modules/notifications/record-change.interceptor';
 import { RedisModule } from './modules/redis/redis.module';
 import { StatisticsInvalidationInterceptor } from './modules/redis/statistics-invalidation.interceptor';
 import { RegionalSummariesModule } from './modules/regional-summaries/regional-summaries.module';
@@ -119,6 +120,10 @@ import { UsersModule } from './modules/users/users.module';
     {
       provide: APP_INTERCEPTOR,
       useClass: StatisticsInvalidationInterceptor,
+    },
+    {
+      provide: APP_INTERCEPTOR,
+      useClass: RecordChangeInterceptor,
     },
     {
       provide: APP_FILTER,

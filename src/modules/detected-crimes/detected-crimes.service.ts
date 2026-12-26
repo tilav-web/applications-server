@@ -900,11 +900,6 @@ export class DetectedCrimesService {
       throw new ForbiddenException("Rahbar (Boss) hisobi faqat ko'rish rejimida ishlaydi");
     }
 
-    const responsibleBefore = await this.notificationsService.responsibleBefore(
-      'DETECTED_CRIME',
-      id,
-    );
-
     if (isDistrictScopedRole(currentUser?.role) && dto.district_id !== undefined) {
       const allowed = await getAllowedDistrictIds(this.userRepo, currentUser);
       assertDistrictAccess(
@@ -1132,12 +1127,6 @@ export class DetectedCrimesService {
     }
 
     await this.intelligenceSync?.syncDetectedCrimeById(id);
-    void this.notificationsService.onRecordUpdated(
-      'DETECTED_CRIME',
-      id,
-      responsibleBefore,
-      currentUser?.sub,
-    );
     if (item.closed_at) {
       void this.slaQueueService.cancelForDetectedCrime(
         id,
@@ -1212,7 +1201,8 @@ export class DetectedCrimesService {
     } else {
       void this.slaQueueService.scheduleForDetectedCrime(id);
     }
-    void this.notificationsService.onDetectedCrimeDeadlineExtended(
+    void this.notificationsService.onDeadlineExtended(
+      'DETECTED_CRIME',
       updated,
       newDeadline,
       dto.reason.trim(),

@@ -145,9 +145,6 @@ describe('ApplicationsService', () => {
   let intelligenceSync: { syncApplicationById: jest.Mock };
   let notificationsService: {
     onApplicationCreated: jest.Mock;
-    onApplicationStatusChanged: jest.Mock;
-    responsibleBefore: jest.Mock;
-    onRecordUpdated: jest.Mock;
     onDeadlineExtended: jest.Mock;
   };
   let slaQueueService: { scheduleForApplication: jest.Mock; cancelForApplication: jest.Mock };
@@ -246,9 +243,6 @@ describe('ApplicationsService', () => {
     intelligenceSync = { syncApplicationById: jest.fn().mockResolvedValue(undefined) };
     notificationsService = {
       onApplicationCreated: jest.fn().mockResolvedValue(undefined),
-      onApplicationStatusChanged: jest.fn().mockResolvedValue(undefined),
-      responsibleBefore: jest.fn().mockResolvedValue([]),
-      onRecordUpdated: jest.fn().mockResolvedValue(undefined),
       onDeadlineExtended: jest.fn().mockResolvedValue(undefined),
     };
     slaQueueService = {
@@ -631,13 +625,12 @@ describe('ApplicationsService', () => {
         resolverService.resolvePrimaryModels.mockResolvedValue({ status_id: 'st-1' });
       });
 
-      it("o'zgarishsiz saqlash: holat xabari ketmaydi, muddat siljimaydi", async () => {
+      it("o'zgarishsiz saqlash: muddat siljimaydi", async () => {
         await service.update(
           UUID_1,
           { status_id: 'st-1', status: 'YANGI', sla_days: 19 },
           ADMIN_USER,
         );
-        expect(notificationsService.onApplicationStatusChanged).not.toHaveBeenCalled();
         expect(savedApp().deadline_at).toEqual(deadline);
       });
 
@@ -647,15 +640,6 @@ describe('ApplicationsService', () => {
 
         await service.update(UUID_1, { sla_days: 19, date: '2026-12-02T00:00:00Z' }, ADMIN_USER);
         expect(savedApp().deadline_at).toEqual(new Date('2026-12-21T00:00:00Z'));
-      });
-
-      it("holat haqiqatan o'zgarsa xabar ketadi", async () => {
-        resolverService.resolvePrimaryModels.mockResolvedValue({ status_id: 'st-2' });
-        applicationRepo.findOne.mockImplementation(() =>
-          Promise.resolve({ ...stored(), application_status: { name: 'Jarayonda' } }),
-        );
-        await service.update(UUID_1, { status_id: 'st-2' }, ADMIN_USER);
-        expect(notificationsService.onApplicationStatusChanged).toHaveBeenCalledTimes(1);
       });
     });
 

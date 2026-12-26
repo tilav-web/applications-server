@@ -123,10 +123,7 @@ describe('DetectedCrimesService', () => {
     scheduleForDetectedCrime: jest.Mock;
     cancelForDetectedCrime: jest.Mock;
   };
-  let notificationsService: Record<
-    'onDetectedCrimeDeadlineExtended' | 'responsibleBefore' | 'onRecordCreated' | 'onRecordUpdated',
-    jest.Mock
-  >;
+  let notificationsService: Record<'onDeadlineExtended' | 'onRecordCreated', jest.Mock>;
   let intelligenceSyncService: { syncDetectedCrimeById: jest.Mock };
 
   beforeEach(() => {
@@ -153,10 +150,8 @@ describe('DetectedCrimesService', () => {
       cancelForDetectedCrime: jest.fn().mockResolvedValue(undefined),
     };
     notificationsService = {
-      onDetectedCrimeDeadlineExtended: jest.fn().mockResolvedValue(undefined),
-      responsibleBefore: jest.fn().mockResolvedValue([]),
+      onDeadlineExtended: jest.fn().mockResolvedValue(undefined),
       onRecordCreated: jest.fn().mockResolvedValue(undefined),
-      onRecordUpdated: jest.fn().mockResolvedValue(undefined),
     };
     intelligenceSyncService = {
       syncDetectedCrimeById: jest.fn().mockResolvedValue(undefined),
@@ -410,7 +405,7 @@ describe('DetectedCrimesService', () => {
         }),
       );
       expect(slaQueueService.scheduleForDetectedCrime).toHaveBeenCalledWith('dc-1');
-      expect(notificationsService.onDetectedCrimeDeadlineExtended).toHaveBeenCalled();
+      expect(notificationsService.onDeadlineExtended).toHaveBeenCalled();
     });
 
     it('extendDeadline on an overdue historical case extends into the future rather than computing a past date from detected_at', async () => {

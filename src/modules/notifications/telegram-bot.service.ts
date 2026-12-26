@@ -60,6 +60,8 @@ export interface TelegramBotConfigView {
   token_masked: string | null;
 }
 
+const MAX_RETRY_AFTER_SEC = 60;
+
 @Injectable()
 export class TelegramBotService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(TelegramBotService.name);
@@ -281,6 +283,7 @@ export class TelegramBotService implements OnModuleInit, OnModuleDestroy {
     chatId: string,
     htmlText: string,
     replyMarkup?: Record<string, unknown>,
+    isRetry = false,
   ): Promise<boolean> {
     if (!this.isEnabled || !this.activeToken || !chatId) {
       return false;
@@ -303,8 +306,19 @@ export class TelegramBotService implements OnModuleInit, OnModuleDestroy {
         body: JSON.stringify(bodyPayload),
         signal: AbortSignal.timeout(10000),
       });
-      const data = (await resp.json()) as { ok?: boolean; description?: string };
+      const data = (await resp.json()) as {
+        ok?: boolean;
+        description?: string;
+        error_code?: number;
+        parameters?: { retry_after?: number };
+      };
       if (!data.ok) {
+        // Limitdan oshildi: Telegram aytgan vaqtdan keyin bir marta qayta uriniladi
+        const wait = data.parameters?.retry_after;
+        if (data.error_code === 429 && wait && wait <= MAX_RETRY_AFTER_SEC && !isRetry) {
+          await new Promise((resolve) => setTimeout(resolve, wait * 1000));
+          return this.sendMessage(chatId, htmlText, replyMarkup, true);
+        }
         this.logger.warn(`Telegram sendMessage xatosi (chat=${chatId}): ${data.description}`);
         return false;
       }
