@@ -20,6 +20,7 @@ export const ACTIVITY_SECTIONS = [
   'audit',
   'admin',
   'map-settings',
+  'watch-notes',
   'profile',
   'other',
 ] as const;
