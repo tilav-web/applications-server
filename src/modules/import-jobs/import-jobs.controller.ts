@@ -21,6 +21,7 @@ import { Role } from '../../common/enums/role.enum';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../../common/guards/roles.guard';
 import type { JwtAccessPayload } from '../../common/types/jwt-payload.interface';
+import { parseDetectedArticles } from '../criminal-cases/criminal-cases-import.service';
 import type { ImportJobEntityType } from './import-job.types';
 import { ImportJobsService } from './import-jobs.service';
 
@@ -85,6 +86,7 @@ export class ImportJobsController {
     @UploadedFile() file: Express.Multer.File,
     @Body('entity_type') entityType: ImportJobEntityType,
     @Body('skip_errors') skipErrors?: string,
+    @Body('detected_articles') detectedArticles?: string,
     @CurrentUser() currentUser?: JwtAccessPayload,
   ) {
     const buffer = assertValidXlsxBuffer(file);
@@ -98,6 +100,7 @@ export class ImportJobsController {
       buffer,
       fileName: safeName,
       skipErrors: skipErrors !== 'false',
+      detectedArticles: parseDetectedArticles(detectedArticles),
       currentUser,
     });
   }

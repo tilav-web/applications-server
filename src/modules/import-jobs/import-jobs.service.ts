@@ -48,6 +48,8 @@ interface ExcelImportQueuePayload {
   minioKey?: string;
   fileName: string;
   skipErrors: boolean;
+  /** Faqat CRIMINAL_CASES: «Aniqlangan jinoyatlar»ga yoziladigan moddalar */
+  detectedArticles?: string[];
   currentUser?: JwtAccessPayload;
 }
 
@@ -293,6 +295,7 @@ export class ImportJobsService implements OnModuleInit, OnModuleDestroy {
     buffer: Buffer;
     fileName: string;
     skipErrors?: boolean;
+    detectedArticles?: string[];
     currentUser?: JwtAccessPayload;
   }): Promise<ImportJobState> {
     if (!params.currentUser) {
@@ -374,6 +377,7 @@ export class ImportJobsService implements OnModuleInit, OnModuleDestroy {
       minioKey,
       fileName: initialState.fileName,
       skipErrors: params.skipErrors !== false,
+      detectedArticles: params.detectedArticles,
       currentUser: params.currentUser,
     };
 
@@ -488,8 +492,8 @@ export class ImportJobsService implements OnModuleInit, OnModuleDestroy {
         duration_ms: state.elapsedMs,
         counts: {
           total: state.totalRows,
-          created: state.createdCount,
-          updated: state.updatedCount,
+          created: state.createdCount + (state.details?.detectedCrimes?.created ?? 0),
+          updated: state.updatedCount + (state.details?.detectedCrimes?.updated ?? 0),
           skipped: state.skippedCount,
           failed: state.errorCount,
         },
@@ -573,6 +577,7 @@ export class ImportJobsService implements OnModuleInit, OnModuleDestroy {
           buffer,
           currentUser,
           (progress) => updateProgress(progress),
+          { detectedArticles: payload.detectedArticles },
         );
         state.totalRows = res.totalRows;
         state.processedRows = res.totalRows;
@@ -585,6 +590,11 @@ export class ImportJobsService implements OnModuleInit, OnModuleDestroy {
           (res.detectedCreatedCount ?? 0) > 0 || (res.detectedUpdatedCount ?? 0) > 0;
         state.details = {
           detectedHeaderRow: res.detectedHeaderRow,
+          detectedCrimes: {
+            created: res.detectedCreatedCount ?? 0,
+            updated: res.detectedUpdatedCount ?? 0,
+          },
+          crossTableConflicts: res.crossTableConflictCount ?? 0,
           changedCases: res.changedCases.slice(0, 100),
           errors: res.errors.slice(0, 100).map((e) => ({
             rowNumber: e.rowNumber,
@@ -737,6 +747,11 @@ export class ImportJobsService implements OnModuleInit, OnModuleDestroy {
       const summaryParts: string[] = [`Jami ${state.totalRows} qator`];
       if (state.createdCount > 0) summaryParts.push(`${state.createdCount} ta yangi`);
       if (state.updatedCount > 0) summaryParts.push(`${state.updatedCount} ta yangilandi`);
+      const detected = state.details?.detectedCrimes;
+      if (detected && detected.created + detected.updated > 0)
+        summaryParts.push(
+          `«Aniqlangan jinoyatlar»ga ${detected.created} ta yangi, ${detected.updated} ta yangilandi`,
+        );
       if (state.caseNumberChangedCount > 0)
         summaryParts.push(`${state.caseNumberChangedCount} ta ЖИ raqami o‘zgardi`);
       if (state.skippedCount > 0) summaryParts.push(`${state.skippedCount} ta o‘tkazildi`);

@@ -31,6 +31,10 @@ export interface ImportJobErrorItem {
 
 export interface ImportJobDetails {
   detectedHeaderRow?: number;
+  /** Jinoyat ishlari faylidan «Aniqlangan jinoyatlar»ga yozilgan qatorlar */
+  detectedCrimes?: { created: number; updated: number };
+  /** Boshqa bo'limda avvaldan borligi uchun o'tkazib yuborilgan qatorlar */
+  crossTableConflicts?: number;
   changedCases?: ImportJobChangedCaseItem[];
   errors?: ImportJobErrorItem[];
   errorReportBase64?: string | null;

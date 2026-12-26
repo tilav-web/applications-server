@@ -34,7 +34,7 @@ import {
 } from '../../common/utils/report-filter.util';
 import { CriminalCasesService } from './criminal-cases.service';
 import { CriminalCasesEnrichmentService } from './criminal-cases-enrichment.service';
-import { CriminalCasesImportService } from './criminal-cases-import.service';
+import { CriminalCasesImportService, parseDetectedArticles } from './criminal-cases-import.service';
 import {
   type CriminalCasesDistrictReportFilters,
   CriminalCasesStatisticsService,
@@ -59,7 +59,7 @@ const WRITE_ROLES = [
 const EXCEL_UPLOAD_OPTIONS = {
   storage: memoryStorage(),
   limits: {
-    fileSize: 20 * 1024 * 1024, // 20 MB
+    fileSize: 25 * 1024 * 1024, // 25 MB (import-jobs bilan bir xil)
     files: 1,
   },
   fileFilter: (
@@ -326,21 +326,9 @@ export class CriminalCasesController {
     @CurrentUser() currentUser?: JwtAccessPayload,
   ) {
     const buffer = assertValidXlsxBuffer(file);
-    let detectedArticles: string[] | undefined;
-    if (detectedArticlesRaw && detectedArticlesRaw.trim()) {
-      try {
-        const parsed = JSON.parse(detectedArticlesRaw);
-        if (Array.isArray(parsed)) {
-          detectedArticles = parsed.filter((v): v is string => typeof v === 'string');
-        }
-      } catch {
-        detectedArticles = detectedArticlesRaw
-          .split(',')
-          .map((s) => s.trim())
-          .filter(Boolean);
-      }
-    }
-    return this.importService.importExcel(buffer, currentUser, undefined, { detectedArticles });
+    return this.importService.importExcel(buffer, currentUser, undefined, {
+      detectedArticles: parseDetectedArticles(detectedArticlesRaw),
+    });
   }
 
   @Post('reanalyze')

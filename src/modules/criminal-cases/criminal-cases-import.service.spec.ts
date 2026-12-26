@@ -9,7 +9,7 @@ import {
   parseExcelDateFlexible,
   parseSolvedBoolean,
 } from './criminal-cases.utils';
-import { CriminalCasesImportService } from './criminal-cases-import.service';
+import { CriminalCasesImportService, parseDetectedArticles } from './criminal-cases-import.service';
 import type { CriminalCase } from './entities/criminal-case.entity';
 
 const makeWorkbookBuffer = async (caseNum: string, cardStatus: string, externalId = 5877663) => {
@@ -199,6 +199,10 @@ describe('CriminalCasesImportService & Utils', () => {
         return Promise.resolve(null);
       }),
       find: jest.fn(({ where }: { where: Record<string, unknown> }) => {
+        const ids = (where.external_stat_id as { _type?: string; _value?: unknown })?._value;
+        if (Array.isArray(ids)) {
+          return Promise.resolve(storedCases.filter((c) => ids.includes(c.external_stat_id)));
+        }
         const caseVal = (where.case_number as { _value?: string })?._value?.toLowerCase();
         const notExt = (where.external_stat_id as { _type?: string; _value?: string })?._value;
         const committed = where.committed_at as Date | { _type?: string };
@@ -302,9 +306,25 @@ describe('CriminalCasesImportService & Utils', () => {
       id: string;
       external_stat_id: string | null;
       case_number: string | null;
+      decision_number?: string | null;
+      previous_decision_numbers?: Array<{ number: string }>;
+      district_id?: string | null;
+      description?: string | null;
+      crime_gravity?: string | null;
+      sector?: number | null;
       is_deleted: boolean;
     }> = [];
+    let ajSeq = 0;
     const detectedCrimeRepo = {
+      manager: {
+        getRepository: () => ({ findOne: () => Promise.resolve({ id: 'status-1' }) }),
+        transaction: (run: (m: unknown) => Promise<unknown>) =>
+          run({
+            query: (sql: string) =>
+              Promise.resolve(sql.includes('MAX(') ? [{ max_seq: ajSeq++ }] : []),
+            save: (e: (typeof storedDetected)[number]) => detectedCrimeRepo.save(e),
+          }),
+      },
       findOne: jest.fn(({ where }: { where: Record<string, unknown> }) => {
         const ext = where.external_stat_id;
         if (typeof ext === 'string') {
@@ -314,6 +334,7 @@ describe('CriminalCasesImportService & Utils', () => {
         }
         return Promise.resolve(null);
       }),
+      find: jest.fn(() => Promise.resolve([])),
       create: jest.fn((data: Record<string, unknown>) => ({
         id: `dc-${seq++}`,
         is_deleted: false,
@@ -458,6 +479,68 @@ describe('CriminalCasesImportService & Utils', () => {
       expect(storedCases).toHaveLength(0);
       // `continue` bilan o'tilgan qator ham progressda hisoblanadi
       expect(progress).toContain(1);
+    });
+
+    const makeEpisodes = async (jiNumber: string, article = '278/8-модда') => {
+      const wb = new ExcelJS.Workbook();
+      const ws = wb.addWorksheet('Sheet');
+      ws.addRow(['id', 'ЖИ рақами', 'ЖК моддаси', 'туман', 'Жиноят матни', 'Таснифи', 'Сектор']);
+      ws.addRow([901, jiNumber, article, 'Косон тумани', '1-эпизод', 'x', 2]);
+      ws.addRow([902, jiNumber, article, 'Косон тумани', '2-эпизод', 'x', 0]);
+      ws.addRow([903, 'M-1', '169-модда', 'Косон тумани', 'бошқа', 'x', 0]);
+      ws.addRow(['Жами', null, null, null, null, null, null]);
+      return Buffer.from(await wb.xlsx.writeBuffer());
+    };
+
+    it('keeps every episode of one J.I. number: it goes to decision_number, the inner code stays unique', async () => {
+      const { service, storedCases, storedDetected } = createHarness();
+      const preview = await service.previewArticles(await makeEpisodes('J-55'));
+      const key = preview.articles.find((a) => a.label.startsWith('278/8'))!.key;
+      expect(preview.totalRows).toBe(3);
+
+      const res = await service.importExcel(
+        await makeEpisodes('J-55'),
+        { sub: 'auth-1' } as never,
+        undefined,
+        { detectedArticles: [key] },
+      );
+      expect(res.errors).toEqual([]);
+      expect(res.detectedCreatedCount).toBe(2);
+      expect(storedCases).toHaveLength(1);
+      expect(storedDetected.map((d) => d.decision_number)).toEqual(['J-55', 'J-55']);
+      expect(new Set(storedDetected.map((d) => d.case_number)).size).toBe(2);
+      expect(storedDetected[0].case_number).toMatch(/^AJ-\d{4}-0001$/);
+      expect(storedDetected[0].sector).toBe(2);
+    });
+
+    it('updates routed rows on re-import and keeps the old J.I. number in history', async () => {
+      const { service, storedDetected } = createHarness();
+      const opts = { detectedArticles: ['278/8-modda'] };
+      const user = { sub: 'auth-1' } as never;
+      await service.importExcel(await makeEpisodes('ID-1'), user, undefined, opts);
+      const res = await service.importExcel(await makeEpisodes('J-55'), user, undefined, opts);
+      expect(res.detectedCreatedCount).toBe(0);
+      expect(res.detectedUpdatedCount).toBe(2);
+      expect(storedDetected).toHaveLength(2);
+      expect(storedDetected[0].decision_number).toBe('J-55');
+      expect(storedDetected[0].previous_decision_numbers?.[0].number).toBe('ID-1');
+    });
+
+    it('routes rows without an article when that group is chosen', async () => {
+      const { service, storedDetected } = createHarness();
+      const file = await makeEpisodes('J-55', '');
+      const preview = await service.previewArticles(file);
+      const group = preview.articles.find((a) => a.count === 2)!;
+      await service.importExcel(file, { sub: 'auth-1' } as never, undefined, {
+        detectedArticles: [group.key],
+      });
+      expect(storedDetected).toHaveLength(2);
+    });
+
+    it('parses the chosen articles from the upload form', () => {
+      expect(parseDetectedArticles('["168-modda", 5]')).toEqual(['168-modda']);
+      expect(parseDetectedArticles('168-modda, 169-modda')).toEqual(['168-modda', '169-modda']);
+      expect(parseDetectedArticles(' ')).toBeUndefined();
     });
 
     it('skips routing when the same stat ID already exists as a criminal case', async () => {

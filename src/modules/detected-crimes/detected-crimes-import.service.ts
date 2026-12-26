@@ -409,13 +409,13 @@ function cleanCrimeArticle(raw: string): string {
   return lat.replace(/-?\s*modda$/i, '-modda');
 }
 
-function cleanCrimePart(raw: string | null): string | null {
+export function cleanCrimePart(raw: string | null): string | null {
   if (!raw) return null;
   const lat = normalizeApostrophes(cyrillicToLatinNormalized(raw)).replace(/\s+/g, ' ').trim();
   return lat || null;
 }
 
-function cleanCrimeBand(raw: string | null): string | null {
+export function cleanCrimeBand(raw: string | null): string | null {
   if (!raw) return null;
   const lat = normalizeApostrophes(cyrillicToLatinNormalized(raw))
     .replace(/-?\s*bandi?$/i, '')
@@ -425,7 +425,7 @@ function cleanCrimeBand(raw: string | null): string | null {
   return lat || null;
 }
 
-function parseGravity(raw: string | null): CrimeGravity | null {
+export function parseGravity(raw: string | null): CrimeGravity | null {
   if (!raw) return null;
   const norm = normalizeApostrophes(cyrillicToLatinNormalized(raw)).toLowerCase().trim();
   if (!norm) return null;
@@ -569,7 +569,7 @@ function parseSolvedFlag(raw: string | null): boolean | null {
   return null;
 }
 
-function parseJk25Flag(raw: string | null): boolean {
+export function parseJk25Flag(raw: string | null): boolean {
   if (!raw) return false;
   const norm = normalizeApostrophes(cyrillicToLatinNormalized(raw)).toLowerCase().trim();
   if (
@@ -585,7 +585,7 @@ function parseJk25Flag(raw: string | null): boolean {
   return true;
 }
 
-function parseBoolFlag(raw: string | null): boolean {
+export function parseBoolFlag(raw: string | null): boolean {
   if (!raw) return false;
   const norm = normalizeApostrophes(cyrillicToLatinNormalized(raw)).toLowerCase().trim();
   return norm === '1' || norm === '1.0' || norm === 'ha' || norm === 'true' || norm === '+';

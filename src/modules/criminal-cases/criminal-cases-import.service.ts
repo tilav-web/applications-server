@@ -1,6 +1,6 @@
 import { BadRequestException, Injectable, Logger, Optional } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { ILike, IsNull, Not, Repository } from 'typeorm';
+import { ILike, In, IsNull, Not, Repository } from 'typeorm';
 
 import type { JwtAccessPayload } from '../../common/types/jwt-payload.interface';
 import { getAllowedDistrictIds } from '../../common/utils/district-scope.util';
@@ -18,9 +18,12 @@ import { District } from '../applications/districts/district.entity';
 import { Neighborhood } from '../applications/neighborhoods/neighborhood.entity';
 import { captureDirectWrite } from '../audit/audit-change.capture';
 import {
-  DetectedCrime,
-  DetectedCrimeQualification,
-} from '../detected-crimes/entities/detected-crime.entity';
+  computeFabulaHash,
+  generateDetectedCrimeCaseNumber,
+} from '../detected-crimes/detected-crimes.service';
+import { applyDistrictAndNeighborhood } from '../detected-crimes/detected-crimes-import.service';
+import { DetectedCrime } from '../detected-crimes/entities/detected-crime.entity';
+import { DetectedCrimeStatus } from '../detected-crimes/entities/detected-crime-status.entity';
 import { InvestigatingOrgansService } from '../detected-crimes/investigating-organs.service';
 import {
   InvestigatorsService,
@@ -29,6 +32,7 @@ import {
 import type { ImportProgressCallback } from '../import-jobs/import-job.types';
 import { NotificationsService } from '../notifications/notifications.service';
 import { User } from '../users/user.entity';
+import { buildDetectedCrimeFields } from './criminal-case-to-detected.util';
 import {
   analyzeCriminalCaseFabula,
   buildCriminalCaseSearchLatin,
@@ -114,6 +118,8 @@ export interface CriminalCaseImportPreviewArticle {
   key: string;
   label: string;
   count: number;
+  /** Shulardan nechtasi avval «Qo'zg'atilgan jinoyatlar»ga yozilgan: ular ko'chirilmaydi */
+  existingCaseCount: number;
 }
 
 export interface CriminalCaseImportPreviewResult {
@@ -125,6 +131,28 @@ export interface CriminalCaseImportPreviewResult {
 function normalizeArticleFilterKey(raw?: string | null): string {
   const cleaned = normalizeCrimeArticleLabel(raw || '') || (raw || '').trim();
   return cleaned ? cleaned.toLowerCase().replace(/\s+/g, ' ') : '__unspecified__';
+}
+
+const normalizeStatId = (raw: string): string => raw.replace(/\.0+$/, '').trim();
+
+/** Oxirgi qatordagi "Жами" / "Итого" yig'indisi */
+const isTotalsRow = (statId: string | null, caseNumber: string | null, fabula: string | null) =>
+  !caseNumber && !fabula && !!statId && /^(jami|itogo|total|жам|итого)/i.test(statId);
+
+/** Multipart maydonidagi tanlangan moddalar: JSON massiv yoki vergul bilan ajratilgan ro'yxat */
+export function parseDetectedArticles(raw?: string): string[] | undefined {
+  if (!raw?.trim()) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? parsed.filter((v): v is string => typeof v === 'string')
+      : undefined;
+  } catch {
+    return raw
+      .split(',')
+      .map((v) => v.trim())
+      .filter(Boolean);
+  }
 }
 
 const HEADER_ALIASES: Record<ColumnKey, string[]> = {
@@ -257,6 +285,7 @@ export class CriminalCasesImportService {
     }
 
     const counts = new Map<string, { label: string; count: number }>();
+    const keyByStatId = new Map<string, string>();
     let totalRows = 0;
 
     for (let r = headerRowNumber + 1; r <= sheet.rowCount; r++) {
@@ -267,6 +296,8 @@ export class CriminalCasesImportService {
       const cNum = colMap.case_number ? cellToString(row.getCell(colMap.case_number).value) : null;
       const fab = colMap.fabula ? cellToString(row.getCell(colMap.fabula).value) : null;
       if (!extId && !cNum && !fab) continue;
+      // Import o'tkazib yuboradigan qatorlar (yig'indi, raqamsiz) bu yerda ham sanalmaydi
+      if ((!extId && !cNum) || isTotalsRow(extId, cNum, fab)) continue;
 
       totalRows += 1;
       const rawArticle = colMap.crime_article
@@ -284,10 +315,29 @@ export class CriminalCasesImportService {
       } else {
         counts.set(key, { label, count: 1 });
       }
+      if (extId) keyByStatId.set(normalizeStatId(extId), key);
+    }
+
+    const existingByKey = new Map<string, number>();
+    const statIds = [...keyByStatId.keys()];
+    for (let i = 0; i < statIds.length; i += 5000) {
+      const rows = await this.criminalCaseRepo.find({
+        where: { external_stat_id: In(statIds.slice(i, i + 5000)), is_deleted: false },
+        select: { id: true, external_stat_id: true },
+      });
+      for (const { external_stat_id } of rows) {
+        const key = keyByStatId.get(external_stat_id ?? '');
+        if (key) existingByKey.set(key, (existingByKey.get(key) ?? 0) + 1);
+      }
     }
 
     const articles = Array.from(counts.entries())
-      .map(([key, v]) => ({ key, label: v.label, count: v.count }))
+      .map(([key, v]) => ({
+        key,
+        label: v.label,
+        count: v.count,
+        existingCaseCount: existingByKey.get(key) ?? 0,
+      }))
       .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label, 'uz'));
 
     return {
@@ -395,8 +445,16 @@ export class CriminalCasesImportService {
     });
 
     const detectedArticleSet = new Set(
-      (opts?.detectedArticles || []).map((a) => normalizeArticleFilterKey(a)),
+      (opts?.detectedArticles || []).flatMap((a) => [a, normalizeArticleFilterKey(a)]),
     );
+
+    // Moddasi tanlangan qatorlar jinoyat ishi bo'lib qo'zg'atilgan: aniqlangan jinoyatlar importi bilan bir xil holat
+    const detectedStatus =
+      detectedArticleSet.size > 0
+        ? await this.detectedCrimeRepo?.manager
+            .getRepository(DetectedCrimeStatus)
+            .findOne({ where: { code: 'TERGOVGA_YUBORILDI' } })
+        : null;
 
     const createdCaseIds: string[] = [];
     const result: CriminalCaseImportResult = {
@@ -447,22 +505,14 @@ export class CriminalCasesImportService {
         continue;
       }
 
-      // Ba'zan oxirgi qatorda "Жами" / "Итого" yig'indi qatori bo'lishi mumkin
-      if (
-        !caseNumberRaw &&
-        !fabulaRaw &&
-        externalStatIdRaw &&
-        /^(jami|itogo|total|жам|итого)/i.test(externalStatIdRaw)
-      ) {
+      if (isTotalsRow(externalStatIdRaw, caseNumberRaw, fabulaRaw)) {
         result.skippedCount++;
         continue;
       }
 
       result.totalRows++;
 
-      const externalStatId = externalStatIdRaw
-        ? externalStatIdRaw.replace(/\.0+$/, '').trim()
-        : null;
+      const externalStatId = externalStatIdRaw ? normalizeStatId(externalStatIdRaw) : null;
       const caseNumber = caseNumberRaw ? caseNumberRaw.replace(/\s+/g, ' ').trim() : null;
 
       if (!externalStatId && !caseNumber) {
@@ -748,14 +798,14 @@ export class CriminalCasesImportService {
         if (!routeToDetected && !existing && externalStatId && this.detectedCrimeRepo) {
           const detectedTwin = await this.detectedCrimeRepo.findOne({
             where: { external_stat_id: externalStatId, is_deleted: false },
-            select: { id: true, case_number: true },
+            select: { id: true, decision_number: true },
           });
           if (detectedTwin) {
             this.pushCrossTableConflict(
               result,
               r,
               externalStatId,
-              `Bu yozuv avval «Aniqlangan jinoyatlar»ga import qilingan (J.I.: ${detectedTwin.case_number || '—'}). Ikki jadvalda dublikat bo‘lmasligi uchun o‘tkazib yuborildi.`,
+              `Bu yozuv avval «Aniqlangan jinoyatlar»ga import qilingan (J.I.: ${detectedTwin.decision_number || '—'}). Ikki jadvalda dublikat bo‘lmasligi uchun o‘tkazib yuborildi.`,
             );
             continue;
           }
@@ -773,65 +823,98 @@ export class CriminalCasesImportService {
             if (!existingDetected && caseNumber) {
               existingDetected = await this.detectedCrimeRepo.findOne({
                 where: {
-                  case_number: ILike(escapeLikePattern(caseNumber)),
+                  decision_number: ILike(escapeLikePattern(caseNumber)),
                   external_stat_id: IsNull(),
                   is_deleted: false,
                 },
               });
             }
+            if (!existingDetected && caseNumber && fabulaRaw) {
+              // Xuddi shu yozuv yangi stat ID bilan qayta kelgan: J.I. raqami, matni va sodir
+              // bo'lgan vaqti bir xil, eski ID esa bu faylda yo'q. Noaniq bo'lsa tegilmaydi.
+              const twins = (
+                await this.detectedCrimeRepo.find({
+                  where: {
+                    decision_number: caseNumber,
+                    fabula_hash: computeFabulaHash(fabulaRaw) ?? IsNull(),
+                    committed_at: committedAt ?? IsNull(),
+                    is_deleted: false,
+                  },
+                })
+              ).filter((t) => !!t.external_stat_id && !fileStatIds.has(t.external_stat_id));
+              if (twins.length === 1) existingDetected = twins[0];
+            }
           } else if (caseNumber) {
             existingDetected = await this.detectedCrimeRepo.findOne({
-              where: { case_number: ILike(escapeLikePattern(caseNumber)), is_deleted: false },
+              where: {
+                decision_number: ILike(escapeLikePattern(caseNumber)),
+                is_deleted: false,
+              },
             });
           }
 
-          const detectedTitle = (
-            fabulaRaw ||
-            caseNumber ||
-            crime?.article ||
-            crimeArticleRaw ||
-            'Aniqlangan jinoyat'
-          ).slice(0, 250);
+          if (
+            existingDetected &&
+            allowedDistrictIds !== null &&
+            ![existingDetected.district_id, existingDetected.cyber_district_id].some(
+              (id) => !!id && allowedDistrictIds.includes(id),
+            )
+          ) {
+            result.errorCount++;
+            if (result.errors.length < 100) {
+              result.errors.push({
+                rowNumber: r,
+                external_stat_id: externalStatId || null,
+                message:
+                  'Mavjud aniqlangan jinoyat boshqa tumanga tegishli (yangilash taqiqlangan)',
+              });
+            }
+            continue;
+          }
 
-          const detectedPayload: Partial<DetectedCrime> = {
-            external_stat_id: externalStatId || existingDetected?.external_stat_id || null,
-            account_type: getStr('account_type'),
-            case_number: caseNumber || existingDetected?.case_number || null,
-            title: detectedTitle,
-            description: fabulaRaw || existingDetected?.description || null,
-            detected_at:
-              initiatedAt || registeredAt || committedAt || existingDetected?.detected_at || now,
-            committed_at: committedAt,
-            committed_time_note: getStr('committed_time_note'),
-            registered_at: registeredAt,
-            qualification_type: DetectedCrimeQualification.CRIMINAL,
-            crime_id: crime?.id || null,
-            crime_part: getStr('crime_part'),
-            crime_band: getStr('crime_band'),
-            crime_method_id: autoCrimeMethodId || existingDetected?.crime_method_id || null,
-            district_id: district?.id || null,
-            neighborhood_id: neighborhood?.id || null,
-            investigating_organ_id: organ?.id || null,
-            investigator_id: investigator?.id || null,
-            estimated_damage:
-              insights.damageAmount !== null
-                ? Number(insights.damageAmount.toFixed(2))
-                : (existingDetected?.estimated_damage ?? null),
-            is_solved: isSolved,
-          };
+          const fields = buildDetectedCrimeFields(existingDetected, {
+            row: getStr,
+            externalStatId,
+            jiNumber: caseNumber,
+            fabula: fabulaRaw,
+            articleLabel: normalizeCrimeArticleLabel(crimeArticleRaw || '') || crimeArticleRaw,
+            crimeId: crime?.id ?? null,
+            crimeMethodId: autoCrimeMethodId,
+            district,
+            neighborhood,
+            cyberDistrictId: cyberDistrict?.id ?? null,
+            organId: organ?.id ?? null,
+            investigatorId: investigator?.id ?? null,
+            committedAt,
+            initiatedAt,
+            registeredAt,
+            damageAmount: insights.damageAmount,
+            platform: insights.platform,
+            isSolved,
+          });
 
           if (existingDetected) {
-            Object.assign(existingDetected, detectedPayload);
-            await this.detectedCrimeRepo.save(existingDetected);
+            applyDistrictAndNeighborhood(
+              existingDetected,
+              district?.id ?? null,
+              neighborhood?.id ?? null,
+            );
+            await this.detectedCrimeRepo.save(Object.assign(existingDetected, fields));
             result.detectedUpdatedCount = (result.detectedUpdatedCount ?? 0) + 1;
           } else {
-            const createdDetected = this.detectedCrimeRepo.create({
-              ...detectedPayload,
+            const entity = this.detectedCrimeRepo.create({
+              ...fields,
+              crime_status_id: detectedStatus?.id ?? null,
+              detected_by_id: actorUserId,
               created_by_id: actorUserId,
             });
-            const savedDetected = await this.detectedCrimeRepo.save(createdDetected);
+            // Ichki ish raqami (AJ-...) va saqlash bitta tranzaksiyada: raqam takrorlanmaydi
+            const saved = await this.detectedCrimeRepo.manager.transaction(async (manager) => {
+              entity.case_number = await generateDetectedCrimeCaseNumber(manager);
+              return manager.save(entity);
+            });
             result.detectedCreatedCount = (result.detectedCreatedCount ?? 0) + 1;
-            result.createdDetectedIds?.push(savedDetected.id);
+            result.createdDetectedIds?.push(saved.id);
           }
           continue;
         }
