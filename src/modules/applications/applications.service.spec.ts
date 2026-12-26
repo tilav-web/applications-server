@@ -611,6 +611,54 @@ describe('ApplicationsService', () => {
       ).rejects.toThrow(BadRequestException);
     });
 
+    describe('forma har doim yuboradigan maydonlar', () => {
+      const date = new Date('2026-12-01T09:37:00Z');
+      const deadline = new Date('2026-12-20T18:59:00Z');
+      const stored = () => ({
+        id: UUID_1,
+        status_id: 'st-1',
+        date,
+        sla_days: 19,
+        deadline_at: deadline,
+        status_history: [],
+        custom_fields: [],
+      });
+      const savedApp = () =>
+        (applicationRepo.save.mock.calls as Array<[Application]>).at(-1)?.[0] as Application;
+
+      beforeEach(() => {
+        applicationRepo.findOne.mockImplementation(() => Promise.resolve(stored()));
+        resolverService.resolvePrimaryModels.mockResolvedValue({ status_id: 'st-1' });
+      });
+
+      it("o'zgarishsiz saqlash: holat xabari ketmaydi, muddat siljimaydi", async () => {
+        await service.update(
+          UUID_1,
+          { status_id: 'st-1', status: 'YANGI', sla_days: 19 },
+          ADMIN_USER,
+        );
+        expect(notificationsService.onApplicationStatusChanged).not.toHaveBeenCalled();
+        expect(savedApp().deadline_at).toEqual(deadline);
+      });
+
+      it("kun yoki sana o'zgarsa muddat qayta hisoblanadi", async () => {
+        await service.update(UUID_1, { sla_days: 10 }, ADMIN_USER);
+        expect(savedApp().deadline_at).toEqual(new Date('2026-12-11T09:37:00Z'));
+
+        await service.update(UUID_1, { sla_days: 19, date: '2026-12-02T00:00:00Z' }, ADMIN_USER);
+        expect(savedApp().deadline_at).toEqual(new Date('2026-12-21T00:00:00Z'));
+      });
+
+      it("holat haqiqatan o'zgarsa xabar ketadi", async () => {
+        resolverService.resolvePrimaryModels.mockResolvedValue({ status_id: 'st-2' });
+        applicationRepo.findOne.mockImplementation(() =>
+          Promise.resolve({ ...stored(), application_status: { name: 'Jarayonda' } }),
+        );
+        await service.update(UUID_1, { status_id: 'st-2' }, ADMIN_USER);
+        expect(notificationsService.onApplicationStatusChanged).toHaveBeenCalledTimes(1);
+      });
+    });
+
     it('deletes orphaned extra transfer when removed from custom_fields and no other references exist', async () => {
       applicationRepo.findOne
         .mockResolvedValueOnce({

@@ -1873,6 +1873,7 @@ export class ApplicationsService {
     const oldStatusId = application.status_id;
     const oldStatusName = application.application_status?.name || application.status || null;
     const oldDeadlineAt = application.deadline_at;
+    const oldDateMs = application.date ? new Date(application.date).getTime() : null;
     const responsibleBefore = await this.notificationsService.responsibleBefore('APPLICATION', id);
 
     const {
@@ -2047,11 +2048,19 @@ export class ApplicationsService {
             application.deadline_at = null;
           }
         } else if (sla_days !== undefined && sla_days !== null) {
-          const base = application.date || application.created_at || new Date();
-          application.sla_days = sla_days;
-          application.deadline_at = new Date(
-            new Date(base).getTime() + sla_days * 24 * 60 * 60 * 1000,
-          );
+          // Forma `sla_days` ni har doim yuboradi: kun ham, sana ham o'zgarmagan bo'lsa (masalan aniq
+          // sanaga uzaytirilgan) muddat qayta hisoblanmaydi
+          const nextDateMs = application.date ? new Date(application.date).getTime() : null;
+          const isUnchanged =
+            Boolean(application.deadline_at) &&
+            Number(application.sla_days) === Number(sla_days) &&
+            nextDateMs === oldDateMs;
+          if (!isUnchanged) {
+            const base = application.date || application.created_at || new Date();
+            application.deadline_at = new Date(
+              new Date(base).getTime() + sla_days * 24 * 60 * 60 * 1000,
+            );
+          }
         }
         if (sla_days !== undefined) {
           application.sla_days = sla_days;
@@ -2254,7 +2263,8 @@ export class ApplicationsService {
         void this.slaQueueService.scheduleForApplication(id);
       }
     }
-    if (dto.status || dto.status_id) {
+    // Forma holatni har saqlashda yuboradi — xabar faqat holat haqiqatan o'zgarganda ketadi
+    if (statusChanged) {
       const updatedApp = await this.findOne(id, currentUser);
       const statusLabel = updatedApp.application_status?.name || updatedApp.status || '';
       if (statusLabel) {
