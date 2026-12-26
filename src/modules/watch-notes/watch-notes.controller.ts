@@ -5,6 +5,7 @@ import {
   Get,
   Param,
   ParseUUIDPipe,
+  Patch,
   Post,
   Put,
   Query,
@@ -14,14 +15,16 @@ import {
 } from '@nestjs/common';
 
 import { Roles } from '../../common/decorators/roles.decorator';
-import { Role } from '../../common/enums/role.enum';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../../common/guards/roles.guard';
 import type {
   AuthenticatedRequest,
   JwtAccessPayload,
 } from '../../common/types/jwt-payload.interface';
+import { CheckWatchQueryDto, DecideMatchesDto, RecordMatchesQueryDto } from './dto/watch-match.dto';
 import { ListWatchNotesQueryDto, SaveWatchNoteDto } from './dto/watch-note.dto';
+import { RECORD_MATCH_ROLES, WatchMatchService } from './watch-match.service';
+import { WATCH_NOTE_ROLES } from './watch-note.types';
 import { WatchNotesService } from './watch-notes.service';
 
 function requireUser(req: AuthenticatedRequest): JwtAccessPayload {
@@ -32,13 +35,37 @@ function requireUser(req: AuthenticatedRequest): JwtAccessPayload {
 /** Eslatmalar: faqat viloyat darajasidagi hodimlar (tuman hodimlari ko'rmaydi). */
 @Controller('watch-notes')
 @UseGuards(JwtAuthGuard, RolesGuard)
-@Roles(Role.SUPER_ADMIN, Role.ADMIN, Role.BOSS, Role.STAFF, Role.INSPECTOR)
+@Roles(...WATCH_NOTE_ROLES)
 export class WatchNotesController {
-  constructor(private readonly service: WatchNotesService) {}
+  constructor(
+    private readonly service: WatchNotesService,
+    private readonly matches: WatchMatchService,
+  ) {}
 
   @Get()
   list(@Query() query: ListWatchNotesQueryDto, @Req() req: AuthenticatedRequest) {
     return this.service.list(query, requireUser(req));
+  }
+
+  @Get('check')
+  check(@Query() { type, value }: CheckWatchQueryDto) {
+    return this.matches.check(type, value);
+  }
+
+  @Get('matches')
+  @Roles(...RECORD_MATCH_ROLES)
+  forRecord(@Query() q: RecordMatchesQueryDto, @Req() req: AuthenticatedRequest) {
+    return this.matches.forRecord(q.kind, q.record_id, requireUser(req));
+  }
+
+  @Patch(':id/matches')
+  @Roles(...RECORD_MATCH_ROLES)
+  decide(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: DecideMatchesDto,
+    @Req() req: AuthenticatedRequest,
+  ) {
+    return this.matches.decide(id, dto.ids, dto.status, requireUser(req));
   }
 
   @Get(':id')

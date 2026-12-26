@@ -24,6 +24,7 @@ import type { ListWatchNotesQueryDto, SaveWatchNoteDto } from './dto/watch-note.
 import { WatchNote } from './entities/watch-note.entity';
 import { WatchNoteItem } from './entities/watch-note-item.entity';
 import { WatchObject } from './entities/watch-object.entity';
+import { type NoteMatchView, WatchMatchService } from './watch-match.service';
 import {
   BUILTIN_WATCH_TYPES,
   TEXT_ONLY_TYPES,
@@ -64,6 +65,9 @@ export interface WatchNoteDetail extends Omit<
   'items_count' | 'root' | 'matched'
 > {
   items: WatchNoteItemView[];
+  /** Shu izlar uchragan yozuvlarimiz */
+  matches: NoteMatchView[];
+  matches_total: number;
 }
 
 interface Actor {
@@ -94,6 +98,7 @@ export class WatchNotesService {
     private readonly itemRepo: Repository<WatchNoteItem>,
     @InjectRepository(User)
     private readonly userRepo: Repository<User>,
+    private readonly matches: WatchMatchService,
   ) {}
 
   private async actorOf(user: JwtAccessPayload): Promise<Actor> {
@@ -268,8 +273,11 @@ export class WatchNotesService {
 
   async getOne(id: string, user: JwtAccessPayload): Promise<WatchNoteDetail> {
     const [note, actor] = await Promise.all([this.load(id), this.actorOf(user)]);
-    const items = await this.itemRepo.find({ where: { note_id: id }, order: { position: 'ASC' } });
-    return { ...this.head(note, actor), items: items.map(toItemView) };
+    const [items, found] = await Promise.all([
+      this.itemRepo.find({ where: { note_id: id }, order: { position: 'ASC' } }),
+      this.matches.forNote(id),
+    ]);
+    return { ...this.head(note, actor), items: items.map(toItemView), ...found };
   }
 
   async create(dto: SaveWatchNoteDto, user: JwtAccessPayload): Promise<WatchNoteDetail> {
@@ -281,6 +289,8 @@ export class WatchNotesService {
       await this.writeItems(m, note.id, dto);
       return note.id;
     });
+    // Iz bazamizda allaqachon bo'lsa, hodim buni saqlashi bilanoq ko'radi
+    await this.matches.sweep(actor.userId);
     return this.getOne(id, user);
   }
 
@@ -298,6 +308,7 @@ export class WatchNotesService {
       await m.delete(WatchNoteItem, { note_id: id });
       await this.writeItems(m, id, dto);
     });
+    await this.matches.sweep(actor.userId);
     return this.getOne(id, user);
   }
 

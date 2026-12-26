@@ -1,5 +1,6 @@
 import { isIP } from 'node:net';
 
+import { maskCardNumberForAlert } from '../../common/utils/district-scope.util';
 import { classifyCardInput, normalizePassport } from '../../common/utils/normalization.util';
 import {
   isCardLikeFieldKey,
@@ -40,4 +41,68 @@ export function normalizeWatchValue(type: string, raw: string): WatchValueResult
   if (type === 'ip_address' && !isIP(value)) return fail('IP manzil noto‘g‘ri');
   if (value.length < 3) return fail('Qiymat juda qisqa');
   return done(value);
+}
+
+const TELEGRAM_HANDLE_TYPES = ['telegram_username', 'telegram_bot', 'telegram_channel'];
+
+/** Bir xil narsaning turlicha nomlangan turlari (telefon / WhatsApp, Telegram profil / kanal) bitta sinf */
+export function traceClass(type: string): string {
+  if (isPhoneLikeFieldKey(type)) return 'phone';
+  if (isCardLikeFieldKey(type)) return 'card';
+  return TELEGRAM_HANDLE_TYPES.includes(type) ? 'telegram' : type;
+}
+
+/** `digital_identifiers.type` da shu izga teng turlar */
+export function identifierTypesOf(type: string): string[] {
+  return TELEGRAM_HANDLE_TYPES.includes(type) ? TELEGRAM_HANDLE_TYPES : [type];
+}
+
+/** Yashirin raqamli karta bilan aniq solishtirib bo'lmaydi */
+export const isComparable = (value: string): boolean => !value.includes('*');
+
+export interface RawTrace {
+  type: string;
+  value: string;
+}
+
+/** Aniqlangan jinoyatning ashyoviy dalili qaysi iz ekani (IntelligenceSyncService bilan bir xil qoida) */
+export function evidenceTrace(evidenceType: string, value: string): RawTrace | null {
+  switch (evidenceType) {
+    case 'BANK_CARD':
+      return { type: 'card_number', value };
+    case 'CRYPTO_WALLET':
+      return { type: 'crypto_wallet', value };
+    case 'PHONE':
+    case 'SIM_CARD': {
+      const digits = value.replace(/\D/g, '');
+      const isImei = digits.length === 15 && !digits.startsWith('998');
+      return isImei ? { type: 'imei', value: digits } : { type: 'phone_number', value };
+    }
+    default:
+      return null;
+  }
+}
+
+export function sourceUrlTrace(url: string): RawTrace {
+  const lower = url.toLowerCase();
+  if (lower.includes('t.me/') || lower.includes('telegram') || url.startsWith('@')) {
+    return { type: 'telegram_channel', value: url };
+  }
+  if (lower.includes('instagram.com')) return { type: 'instagram_username', value: url };
+  if (lower.includes('tiktok.com')) return { type: 'tiktok_username', value: url };
+  return { type: 'website_domain', value: url };
+}
+
+/** Xabarda (Telegram tashqi xizmat) karta va hujjat raqamlari to'liq ko'rinmaydi */
+export function maskTrace(type: string, value: string): string {
+  if (traceClass(type) === 'card') return maskCardNumberForAlert(value);
+  if (type === 'pinfl' || type === 'passport' || type === 'bank_account') {
+    return `••••${value.replace(/\s+/g, '').slice(-4)}`;
+  }
+  return value;
+}
+
+/** Erkin matn ichidagi karta / JSHSHIR kabi uzun raqamlarni niqoblash */
+export function maskLongNumbers(text: string): string {
+  return text.replace(/\d(?:[ -]?\d){13,19}/g, (n) => `••••${n.replace(/\D/g, '').slice(-4)}`);
 }

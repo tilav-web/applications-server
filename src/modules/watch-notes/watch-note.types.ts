@@ -1,3 +1,14 @@
+import { Role } from '../../common/enums/role.enum';
+
+/** Eslatmalarni ko'radigan va yozadigan viloyat hodimlari */
+export const WATCH_NOTE_ROLES: Role[] = [
+  Role.SUPER_ADMIN,
+  Role.ADMIN,
+  Role.BOSS,
+  Role.STAFF,
+  Role.INSPECTOR,
+];
+
 /** Izning (yoki shaxsning) voqeadagi o'rni */
 export const WATCH_ROLES = ['SUSPICIOUS', 'SUSPECT', 'FRAUDSTER', 'VICTIM'] as const;
 export type WatchRole = (typeof WATCH_ROLES)[number];
@@ -42,3 +53,7 @@ export const BUILTIN_WATCH_TYPES: ReadonlySet<string> = new Set([
   'car_plate',
   'other_info',
 ]);
+
+/** Moslik bo'yicha hodim qarori */
+export const WATCH_MATCH_STATUSES = ['NEW', 'CONFIRMED', 'REJECTED'] as const;
+export type WatchMatchStatus = (typeof WATCH_MATCH_STATUSES)[number];

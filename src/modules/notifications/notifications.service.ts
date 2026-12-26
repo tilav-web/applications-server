@@ -1,6 +1,7 @@
 import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import * as crypto from 'crypto';
+import { Subject } from 'rxjs';
 import { In, Raw, Repository } from 'typeorm';
 
 import { Role } from '../../common/enums/role.enum';
@@ -62,6 +63,8 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(NotificationsService.name);
   private schedulerTimer: ReturnType<typeof setInterval> | null = null;
   private lastDigestDate = '';
+  /** Import tugadi (eslatmalar yangi yozuvlarni solishtiradi) */
+  readonly recordsImported$ = new Subject<void>();
 
   constructor(
     @InjectRepository(Notification)
@@ -401,6 +404,7 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
 
   /** Excel import: har hodimga o'ziga tegishli yangi yozuvlar soni bilan BITTA xabar */
   async onRecordsImported(kind: ResponsibilityEntityType, ids: readonly string[]): Promise<void> {
+    this.recordsImported$.next();
     if (ids.length === 0) return;
     try {
       const counts = new Map<string, number>();

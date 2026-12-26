@@ -13,6 +13,7 @@ export const BOOL_PREF_KEYS = [
   'telegram_enabled',
   'high_value',
   'cross_case',
+  'watch_match',
   'sla',
   'new_application',
   'new_criminal_case',
@@ -45,6 +46,7 @@ export const CHANNEL_KEYS: readonly string[] = [
 const CHANNEL_OF_TYPE: Partial<Record<NotificationType, string>> = {
   HIGH_VALUE_ALERT: 'high_value',
   CROSS_CASE_MATCH: 'cross_case',
+  WATCH_MATCH: 'watch_match',
   SLA_WARNING: 'sla',
   SLA_OVERDUE: 'sla',
   NEW_APPLICATION: 'new_application',

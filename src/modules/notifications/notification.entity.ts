@@ -17,6 +17,7 @@ export type NotificationType =
   | 'STATUS_CHANGED'
   | 'RECORD_CHANGED'
   | 'RESPONSIBILITY_LOST'
+  | 'WATCH_MATCH'
   | 'SECURITY_ALERT'
   | 'DAILY_DIGEST'
   | 'SYSTEM';

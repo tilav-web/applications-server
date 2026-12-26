@@ -67,6 +67,10 @@ describe('Watch notes on real PostgreSQL', () => {
       ds.getRepository(WatchNote),
       ds.getRepository(WatchNoteItem),
       ds.getRepository(User),
+      {
+        sweep: () => Promise.resolve(),
+        forNote: () => Promise.resolve({ matches: [], matches_total: 0 }),
+      } as never,
     );
     author = await makeUser('muallif', Role.STAFF);
     colleague = await makeUser('hamkasb', Role.STAFF);
@@ -79,7 +83,7 @@ describe('Watch notes on real PostgreSQL', () => {
   });
 
   beforeEach(async () => {
-    await ds.query('TRUNCATE watch_note_items, watch_notes, watch_objects');
+    await ds.query('TRUNCATE watch_matches, watch_note_items, watch_notes, watch_objects');
   });
 
   it('seeds the missing regions once', async () => {
@@ -89,6 +93,8 @@ describe('Watch notes on real PostgreSQL', () => {
   });
 
   it('does not add a region that already exists under another spelling', async () => {
+    // Avval mosliklar jadvali, keyin eslatmalar
+    await ds.undoLastMigration();
     await ds.undoLastMigration();
     await ds.query(`DELETE FROM regions WHERE code = 'QORAQALPOGISTON'`);
     await ds.query(`INSERT INTO regions (name) VALUES ('Qoraqolpog''iston Respublikasi')`);

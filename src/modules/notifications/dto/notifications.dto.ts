@@ -30,6 +30,10 @@ export class UpdateNotificationPrefsDto {
 
   @IsOptional()
   @IsBoolean()
+  watch_match?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
   sla?: boolean;
 
   @IsOptional()
