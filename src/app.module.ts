@@ -32,6 +32,7 @@ import { RegionalSummariesModule } from './modules/regional-summaries/regional-s
 import { ResponsibilitiesModule } from './modules/responsibilities/responsibilities.module';
 import { StaffActivityModule } from './modules/staff-activity/staff-activity.module';
 import { UsersModule } from './modules/users/users.module';
+import { WatchNotesModule } from './modules/watch-notes/watch-notes.module';
 
 @Module({
   imports: [
@@ -106,6 +107,7 @@ import { UsersModule } from './modules/users/users.module';
     ImportJobsModule,
     IntelligenceModule,
     RegionalSummariesModule,
+    WatchNotesModule,
   ],
   controllers: [],
   providers: [

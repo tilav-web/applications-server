@@ -102,6 +102,7 @@ const ENTITY_KINDS: Array<{ prefix: string; type: string; label: string }> = [
   { prefix: '/workplaces', type: 'workplace', label: 'Ish joyi' },
   { prefix: '/staff-activity', type: 'staff_activity', label: 'Hodimlar faoliyati' },
   { prefix: '/transfer-channels', type: 'transfer_channel', label: 'O‘tkazma kanali' },
+  { prefix: '/watch-notes', type: 'watch_note', label: 'Eslatma' },
 ];
 
 export function resolveEntityKind(path: string): { type: string; label: string } {

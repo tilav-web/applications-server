@@ -54,6 +54,7 @@ export const AUDITED_TABLES: Record<string, AuditedTableMeta> = {
   extensions: { entity_type: 'extension', summary_keys: ['name'] },
   document_templates: { entity_type: 'document_template', summary_keys: ['name'] },
   regional_summaries: { entity_type: 'regional_summary', summary_keys: ['title'] },
+  watch_notes: { entity_type: 'watch_note', summary_keys: ['reason'] },
 };
 
 /** Shovqin: o'zgarishlar tarixiga kirmaydigan ustunlar. */

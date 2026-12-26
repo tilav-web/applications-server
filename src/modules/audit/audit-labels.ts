@@ -54,6 +54,7 @@ export const ENTITY_TYPE_LABELS_UZ: Record<string, string> = {
   extension: 'Kengaytma',
   document_template: 'Hujjat shabloni',
   regional_summary: 'Hudud ma’lumotnomasi',
+  watch_note: 'Eslatma',
 };
 
 export const ACTION_LABELS_UZ: Record<EntityChangeAction, string> = {
@@ -102,6 +103,7 @@ const FIELD_LABELS: Record<string, string> = {
   card_status: 'Karta holati',
   card_type: 'Karta turi',
   case_number: 'Ish raqami',
+  reason: 'Eslatma sababi',
   category: 'Toifa',
   category_id: 'Toifa',
   channel_or_source_url: 'Kanal yoki havola',
