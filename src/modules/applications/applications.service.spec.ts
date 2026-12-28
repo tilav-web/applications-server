@@ -751,6 +751,62 @@ describe('ApplicationsService', () => {
     });
   });
 
+  describe('damage_status', () => {
+    /** Tranzaksiya manager'iga `query` qo'shadi: `linked` — o'tkazma yoki zarari bor arizalar */
+    const withMoneyRows = (linked: Array<{ id: string }>) => {
+      const run = applicationRepo.manager.transaction.getMockImplementation()!;
+      applicationRepo.manager.transaction.mockImplementation(
+        (cb: (mgr: object) => Promise<unknown>) =>
+          run((mgr: object) => cb({ ...mgr, query: jest.fn().mockResolvedValue(linked) })),
+      );
+    };
+    const existing = (damage_status: string | null) =>
+      applicationRepo.findOne.mockResolvedValue({ id: UUID_1, damage_status });
+    const written = () =>
+      applicationRepo.update.mock.calls.map((c: unknown[]) => c[1] as Record<string, unknown>);
+
+    it('create: saves the value when there is no transfer or damage', async () => {
+      applicationRepo.findOne.mockResolvedValue({ id: UUID_1 });
+      await service.create({ damage_status: 'UNKNOWN' }, ADMIN_USER);
+      expect(applicationRepo.save.mock.calls[0][0]).toMatchObject({ damage_status: 'UNKNOWN' });
+    });
+
+    it('create: saves null when a transfer or damage is sent with it', async () => {
+      applicationRepo.findOne.mockResolvedValue({ id: UUID_1 });
+      resolverService.resolvePrimaryModels.mockResolvedValue({ transfer_id: UUID_2 });
+      await service.create({ damage_status: 'NONE' }, ADMIN_USER);
+      await service.create(
+        { damage_status: 'NONE', damages: [{ damage_type: 'OTHER', amount: 5 } as never] },
+        ADMIN_USER,
+      );
+      for (const [saved] of applicationRepo.save.mock.calls) {
+        expect(saved).toMatchObject({ damage_status: null });
+      }
+    });
+
+    it('update: writes the sent value only after transfers and damages are saved', async () => {
+      existing(null);
+      withMoneyRows([]);
+      await service.update(UUID_1, { damage_status: 'NONE' }, ADMIN_USER);
+      expect(applicationRepo.save.mock.calls[0][0]).toMatchObject({ damage_status: null });
+      expect(written()).toEqual([{ damage_status: 'NONE' }]);
+    });
+
+    it('update: clears the value when the application has a transfer or damage', async () => {
+      existing('NONE');
+      withMoneyRows([{ id: UUID_1 }]);
+      await service.update(UUID_1, { damage_status: 'UNKNOWN' }, ADMIN_USER);
+      expect(written()).toEqual([{ damage_status: null }]);
+    });
+
+    it('update: keeps the stored value when the field is not sent', async () => {
+      existing('UNKNOWN');
+      withMoneyRows([]);
+      await service.update(UUID_1, { description: 'x' }, ADMIN_USER);
+      expect(written()).toEqual([]);
+    });
+  });
+
   describe('extendDeadline', () => {
     it('rejects empty reason or invalid new_deadline_at with BadRequestException', async () => {
       applicationRepo.findOne.mockResolvedValue({

@@ -134,6 +134,7 @@ const GROUPS: ReadonlyArray<{
     fields: [
       'damage_amount',
       'damage_currency',
+      'damage_status',
       'transfer_id',
       'card_id',
       'transfer:add',

@@ -2,6 +2,7 @@ import {
   BadRequestException,
   ForbiddenException,
   Injectable,
+  Logger,
   NotFoundException,
   Optional,
 } from '@nestjs/common';
@@ -22,6 +23,7 @@ import { IntelligenceSyncService } from '../intelligence/intelligence-sync.servi
 import { SlaQueueService } from '../notifications/sla-queue.service';
 import { User } from '../users/user.entity';
 import { Application } from './application.entity';
+import { ApplicationStatusHistory } from './application-status-history.entity';
 import { ApplicationsChainService } from './applications-chain.service';
 import {
   ALLOWED_ROW_COLORS,
@@ -29,8 +31,10 @@ import {
   ApplicationsRealtimeService,
 } from './applications-realtime.service';
 import { ApplicationsRelationsService } from './applications-relations.service';
+import type { BulkUpdateStatusDto } from './dto/bulk-update-status.dto';
 import type { BulkApplicationSelectionDto } from './dto/update-row-color.dto';
 import { ApplicationRowColorItem } from './row-colors/application-row-color.entity';
+import { ApplicationStatus, ApplicationStatusCategory } from './statuses/application-status.entity';
 
 export interface BulkFilterQueryBuilderFn {
   (
@@ -52,6 +56,8 @@ export interface BulkTargetAppRow {
 
 @Injectable()
 export class ApplicationsBulkService {
+  private readonly logger = new Logger(ApplicationsBulkService.name);
+
   constructor(
     @InjectRepository(Application)
     private readonly applicationRepo: Repository<Application>,
@@ -226,6 +232,8 @@ export class ApplicationsBulkService {
             typeof filters.has_criminal_case === 'string' ? filters.has_criminal_case : undefined,
           informed: typeof filters.informed === 'string' ? filters.informed : undefined,
           mine: typeof filters.mine === 'string' ? filters.mine : undefined,
+          // Tur tekshiruvi filtrning o'zida: noto'g'ri qiymat jimgina "hammasi" bo'lib qolmaydi
+          quality_issue: filters.quality_issue,
         },
         currentUser,
       );
@@ -395,6 +403,129 @@ export class ApplicationsBulkService {
     }
 
     return { success: true, affected: targetIds.length };
+  }
+
+  /**
+   * Tanlangan arizalar holatini bitta tranzaksiyada o'zgartiradi. Har bir arizada yakka tahrirdagi
+   * (`ApplicationsService.update`) bilan bir xil iz qoladi; muddat o'zgarmaydi.
+   */
+  async bulkUpdateStatus(
+    dto: BulkUpdateStatusDto,
+    currentUser?: JwtAccessPayload,
+  ): Promise<{ updated: number; skipped: number }> {
+    if (currentUser?.role === Role.BOSS) {
+      throw new ForbiddenException(
+        "Rahbar (Boss) hisobi faqat ma'lumotlarni ko'rish (read-only) rejimida ishlaydi",
+      );
+    }
+    const officerDistrictIds =
+      currentUser && isDistrictScopedRole(currentUser.role)
+        ? ((await getAllowedDistrictIds(this.userRepo, currentUser)) ?? [])
+        : null;
+    const actor = currentUser
+      ? await this.userRepo.findOne({ where: { auth_id: currentUser.sub } })
+      : null;
+    const note = dto.note?.trim() || null;
+
+    const changed = await this.applicationRepo.manager.transaction(async (manager) => {
+      const statusRepo = manager.getRepository(ApplicationStatus);
+      const appRepo = manager.getRepository(Application);
+      const historyRepo = manager.getRepository(ApplicationStatusHistory);
+
+      const target = await statusRepo.findOne({ where: { id: dto.status_id } });
+      if (!target) {
+        throw new BadRequestException(`Tanlangan ariza statusi (ID: ${dto.status_id}) topilmadi`);
+      }
+      if (target.requires_decision || target.requires_rejection_reason) {
+        throw new BadRequestException(
+          `«${target.name}» holati qaror yoki rad etish sababini talab qiladi — uni har bir arizada alohida o'zgartiring`,
+        );
+      }
+      if (target.category === ApplicationStatusCategory.EXTENDED) {
+        throw new BadRequestException(
+          `«${target.name}» holati yangi muddatni talab qiladi — muddatni har bir arizada alohida uzaytiring`,
+        );
+      }
+
+      const apps = await appRepo.find({
+        where: { id: In(dto.ids), is_deleted: false },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (apps.length !== dto.ids.length) {
+        throw new NotFoundException(
+          `${dto.ids.length - apps.length} ta ariza topilmadi yoki o'chirilgan`,
+        );
+      }
+      if (officerDistrictIds !== null) {
+        for (const app of apps) {
+          assertDistrictAccess(
+            officerDistrictIds,
+            app.district_id,
+            "Siz faqat o'zingizga biriktirilgan tuman(lar) arizalarini tahrirlashingiz mumkin",
+          );
+        }
+      }
+
+      const pending = apps.filter((a) => a.status_id !== target.id);
+      if (pending.length === 0) return [];
+
+      const oldStatusIds = [...new Set(pending.flatMap((a) => a.status_id ?? []))];
+      const oldNames = new Map(
+        (oldStatusIds.length > 0
+          ? await statusRepo.find({ where: { id: In(oldStatusIds) } })
+          : []
+        ).map((s) => [s.id, s.name]),
+      );
+      const isClosed = target.category === ApplicationStatusCategory.CLOSED;
+      const now = new Date();
+
+      const result: Array<{ id: string; deadlineMs: number | undefined }> = [];
+      for (const app of pending) {
+        const fromStatusId = app.status_id;
+        const fromStatusName = (fromStatusId && oldNames.get(fromStatusId)) || app.status || null;
+        app.status_id = target.id;
+        app.status = target.code || target.name;
+        app.closed_at = isClosed ? app.closed_at || now : null;
+        // `save` — audit subscriber o'zgarishni shu tranzaksiyada jurnalga yozadi
+        await appRepo.save(app);
+        await historyRepo.save(
+          historyRepo.create({
+            application_id: app.id,
+            action: isClosed ? 'CLOSED' : 'STATUS_CHANGED',
+            from_status_id: fromStatusId,
+            from_status_name: fromStatusName,
+            to_status_id: target.id,
+            to_status_name: target.name,
+            old_deadline_at: app.deadline_at,
+            new_deadline_at: app.deadline_at,
+            decision_number: app.decision_number,
+            decision_date: app.decision_date,
+            note: note || app.decision_note || null,
+            changed_by_id: actor?.id || null,
+          }),
+        );
+        result.push({ id: app.id, deadlineMs: app.deadline_at?.getTime() });
+      }
+      return result;
+    });
+
+    for (const { id, deadlineMs } of changed) {
+      void this.slaQueueService.scheduleForApplication(id, undefined, undefined, deadlineMs);
+    }
+    // 200 tagacha ariza: hodim kutib qolmasligi uchun bog'liqliklar fonda, ketma-ket yangilanadi
+    void this.syncInBackground(changed.map((c) => c.id));
+
+    return { updated: changed.length, skipped: dto.ids.length - changed.length };
+  }
+
+  private async syncInBackground(ids: string[]): Promise<void> {
+    for (const id of ids) {
+      try {
+        await this.intelligenceSync.syncApplicationById(id);
+      } catch (err) {
+        this.logger.warn(`Bog'liqliklarni yangilab bo'lmadi (${id}): ${String(err)}`);
+      }
+    }
   }
 
   async bulkUpdateRowColor(

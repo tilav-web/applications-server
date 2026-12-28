@@ -1,4 +1,5 @@
 import { REPEAT_TYPE_LABELS } from '../../common/enums/appeal-classification.enum';
+import { APPLICATION_DAMAGE_STATUS_LABELS } from '../../common/enums/damage-status.enum';
 import { APPLICATION_DAMAGE_TYPE_LABELS } from '../../common/enums/damage-type.enum';
 import {
   DESTINATION_TYPE_LABELS,
@@ -134,6 +135,7 @@ const FIELD_LABELS: Record<string, string> = {
   damage_amount: 'Zarar summasi',
   damage_currency: 'Zarar valyutasi',
   damage_date: 'Zarar sanasi',
+  damage_status: 'Zarar holati',
   damage_type: 'Zarar turi',
   data_quality_notes: 'Ma’lumot sifati izohi',
   date: 'Murojaat sanasi',
@@ -418,6 +420,7 @@ export const CODE_LABELS: Record<string, Record<string, string>> = {
     ARRESTED: 'Xatlangan',
     EXPIRED: 'Muddati o‘tgan',
   },
+  damage_status: APPLICATION_DAMAGE_STATUS_LABELS,
   damage_type: APPLICATION_DAMAGE_TYPE_LABELS,
   destination_type: DESTINATION_TYPE_LABELS,
   detention_status: DC_DETENTION_STATUS_LABELS,

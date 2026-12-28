@@ -31,6 +31,7 @@ import {
   resolveCanonicalChannelIdentifierType,
 } from '../../intelligence/utils/identifier-normalizer.util';
 import { User } from '../../users/user.entity';
+import { clearDamageStatus } from '../damage-status.util';
 import { trackTransferFields } from './custom-fields/track-transfer-fields.util';
 import { TransferCustomField } from './custom-fields/transfer-custom-field.entity';
 import type { CreateTransferDto } from './dto/create-transfer.dto';
@@ -232,6 +233,7 @@ export class TransfersService {
         );
         await txFieldRepo.save(fieldEntities);
       }
+      await clearDamageStatus(manager, [saved.application_id]);
     };
 
     try {
@@ -605,6 +607,7 @@ export class TransfersService {
         delete (transfer as unknown as Record<string, unknown>).custom_fields;
 
         await txTransferRepo.save(transfer);
+        await clearDamageStatus(manager, [transfer.application_id]);
 
         if (custom_fields !== undefined) {
           // Mavjud maydonlarni tranzaksiya ichida yangilash yoki almashtirish

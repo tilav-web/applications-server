@@ -11,6 +11,7 @@ import {
 
 import { BaseEntity } from '../../common/database/base.entity';
 import { ApplicationRepeatType } from '../../common/enums/appeal-classification.enum';
+import type { ApplicationDamageStatus } from '../../common/enums/damage-status.enum';
 import type { CriminalCase } from '../criminal-cases/entities/criminal-case.entity';
 import { User } from '../users/user.entity';
 import { ApplicationStatusHistory } from './application-status-history.entity';
@@ -74,6 +75,10 @@ export class Application extends BaseEntity {
 
   @Column({ name: 'officer_notes', type: 'text', nullable: true })
   officer_notes: string | null;
+
+  /** Faqat o'tkazma va zarar yozuvi yo'q murojaatda to'ladi */
+  @Column({ name: 'damage_status', type: 'varchar', length: 20, nullable: true })
+  damage_status: ApplicationDamageStatus | null;
 
   /**
    * Firibgar / Gumonlanuvchi dinamik daraxti (Telegram -> username -> tilav_web, va h.k.)

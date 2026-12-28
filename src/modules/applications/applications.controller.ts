@@ -3,6 +3,7 @@ import {
   Controller,
   Delete,
   Get,
+  HttpCode,
   Param,
   ParseUUIDPipe,
   Patch,
@@ -27,12 +28,15 @@ import {
   parseOptionalReportNumber,
   parseOptionalTrimmed,
 } from '../../common/utils/report-filter.util';
+import { extractDamageFromText } from '../criminal-cases/criminal-cases.utils';
 import { ApplicationsService } from './applications.service';
 import { ApplicationsRealtimeService } from './applications-realtime.service';
 import type { ApplicationsDistrictReportFilters } from './applications-statistics.service';
+import { BulkUpdateStatusDto } from './dto/bulk-update-status.dto';
 import { CreateApplicationDto } from './dto/create-application.dto';
 import { ExportCyberControlDto } from './dto/export-cybercontrol.dto';
 import { ExtendDeadlineDto } from './dto/extend-deadline.dto';
+import { ExtractDamageDto } from './dto/extract-damage.dto';
 import { ToggleExternalSystemDto } from './dto/toggle-external-system.dto';
 import { UpdateApplicationDto } from './dto/update-application.dto';
 import {
@@ -61,6 +65,22 @@ export class ApplicationsController {
   )
   create(@Body() dto: CreateApplicationDto, @CurrentUser() currentUser?: JwtAccessPayload) {
     return this.applicationsService.create(dto, currentUser);
+  }
+
+  /** Fabuladan zarar summasi. Matnda shaxsiy ma'lumot bor: auditga yozilmaydi */
+  @Post('extract-damage')
+  @HttpCode(200)
+  @Roles(
+    Role.SUPER_ADMIN,
+    Role.ADMIN,
+    Role.STAFF,
+    Role.INSPECTOR,
+    Role.OPERATOR,
+    Role.DISTRICT_OFFICER,
+  )
+  extractDamage(@Body() body: ExtractDamageDto) {
+    const { damageAmount, damageCurrency } = extractDamageFromText(body.text);
+    return { amount: damageAmount, currency: damageCurrency };
   }
 
   @Get()
@@ -94,6 +114,7 @@ export class ApplicationsController {
     @Query('has_criminal_case') has_criminal_case?: string,
     @Query('informed') informed?: string,
     @Query('mine') mine?: string,
+    @Query('quality_issue') quality_issue?: string,
     @Query('sort_by') sort_by?: string,
     @Query('sort_order') sort_order?: string,
     @CurrentUser() currentUser?: JwtAccessPayload,
@@ -130,6 +151,7 @@ export class ApplicationsController {
         has_criminal_case,
         informed,
         mine,
+        quality_issue,
         sort_by,
         sort_order,
       },
@@ -417,6 +439,9 @@ export class ApplicationsController {
     @Query('row_color') row_color?: string,
     @Query('has_criminal_case') has_criminal_case?: string,
     @Query('mine') mine?: string,
+    @Query('sla_filter') sla_filter?: string,
+    @Query('informed') informed?: string,
+    @Query('quality_issue') quality_issue?: string,
     @Query('sort_by') sort_by?: string,
     @Query('sort_order') sort_order?: string,
     @CurrentUser() currentUser?: JwtAccessPayload,
@@ -448,6 +473,9 @@ export class ApplicationsController {
         row_color,
         has_criminal_case,
         mine,
+        sla_filter,
+        informed,
+        quality_issue,
         sort_by,
         sort_order,
       },
@@ -475,6 +503,22 @@ export class ApplicationsController {
     @CurrentUser() currentUser?: JwtAccessPayload,
   ) {
     return this.applicationsService.bulkRemove(body, currentUser);
+  }
+
+  @Patch('bulk/status')
+  @Roles(
+    Role.SUPER_ADMIN,
+    Role.ADMIN,
+    Role.STAFF,
+    Role.INSPECTOR,
+    Role.OPERATOR,
+    Role.DISTRICT_OFFICER,
+  )
+  bulkUpdateStatus(
+    @Body() body: BulkUpdateStatusDto,
+    @CurrentUser() currentUser?: JwtAccessPayload,
+  ) {
+    return this.applicationsService.bulkUpdateStatus(body, currentUser);
   }
 
   @Patch('bulk/row-color')

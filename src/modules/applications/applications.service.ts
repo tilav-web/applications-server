@@ -55,9 +55,11 @@ import {
   ApplicationsStatisticsService,
 } from './applications-statistics.service';
 import { ApplicationCustomField } from './custom-fields/application-custom-field.entity';
+import { applyDamageStatus, clearDamageStatus } from './damage-status.util';
 import { ApplicationDamage } from './damages/application-damage.entity';
 import { pickDamageCounterparty } from './damages/damage-counterparty.util';
 import { replaceDamages } from './damages/replace-damages.util';
+import type { BulkUpdateStatusDto } from './dto/bulk-update-status.dto';
 import type {
   CreateApplicationDamageDto,
   CreateApplicationDto,
@@ -68,6 +70,7 @@ import { ApplicationsExcelService } from './export/applications-excel.service';
 import { CyberControlShablonExcelService } from './export/cybercontrol-shablon-excel.service';
 import { ApplicationExternalSystem } from './external-systems/application-external-system.entity';
 import { ExternalSystem } from './external-systems/external-system.entity';
+import { applyQualityIssueFilter } from './quality-issue.util';
 import { ApplicationRowColorItem } from './row-colors/application-row-color.entity';
 import {
   ApplicationStatus as ApplicationStatusEntity,
@@ -451,6 +454,10 @@ export class ApplicationsService {
         ...applicationData,
         ...resolved,
         ...chainResolved,
+        damage_status:
+          resolved.transfer_id || damages?.some((d) => Number(d.amount) > 0)
+            ? null
+            : (dto.damage_status ?? null),
         repeat_reason: dto.repeat_reason?.trim() || null,
         is_review_terminated: Boolean(dto.is_review_terminated),
         termination_note: dto.termination_note?.trim() || null,
@@ -518,6 +525,8 @@ export class ApplicationsService {
         );
       }
 
+      await clearDamageStatus(manager, [saved.id]);
+
       return saved.id;
     });
 
@@ -555,6 +564,7 @@ export class ApplicationsService {
       has_criminal_case?: string;
       informed?: string;
       mine?: string;
+      quality_issue?: string;
       sort_by?: string;
       sort_order?: string;
     },
@@ -587,6 +597,7 @@ export class ApplicationsService {
       has_criminal_case,
       informed,
       mine,
+      quality_issue,
       sort_by,
       sort_order,
     } = params;
@@ -690,6 +701,8 @@ export class ApplicationsService {
     } else if (hasCriminalCaseFlag === 'false') {
       qb.andWhere(`NOT ${criminalCaseCondition}`);
     }
+
+    applyQualityIssueFilter(qb, quality_issue);
 
     // SLA muddat nazorati filtri
     if (sla_filter && sla_filter.trim()) {
@@ -984,6 +997,7 @@ export class ApplicationsService {
           has_criminal_case?: string;
           informed?: string;
           mine?: string;
+          quality_issue?: string;
           sort_by?: string;
           sort_order?: string;
         } = 1,
@@ -1021,6 +1035,7 @@ export class ApplicationsService {
     let has_criminal_case: string | undefined;
     let informed: string | undefined;
     let mine: string | undefined;
+    let quality_issue: string | undefined;
     let sort_by: string | undefined;
     let sort_order: string | undefined;
 
@@ -1054,6 +1069,7 @@ export class ApplicationsService {
       has_criminal_case = pageOrParams.has_criminal_case;
       informed = pageOrParams.informed;
       mine = pageOrParams.mine;
+      quality_issue = pageOrParams.quality_issue;
       sort_by = pageOrParams.sort_by;
       sort_order = pageOrParams.sort_order;
     } else {
@@ -1094,6 +1110,7 @@ export class ApplicationsService {
         has_criminal_case,
         informed,
         mine,
+        quality_issue,
         sort_by,
         sort_order,
       },
@@ -1317,6 +1334,9 @@ export class ApplicationsService {
       row_color?: string;
       has_criminal_case?: string;
       mine?: string;
+      sla_filter?: string;
+      informed?: string;
+      quality_issue?: string;
       sort_by?: string;
       sort_order?: string;
     },
@@ -1948,6 +1968,7 @@ export class ApplicationsService {
       workplace_data: _workplace_data,
       ...applicationData
     } = dto;
+    const oldDamageStatus = application.damage_status ?? null;
 
     const { statusChanged, deadlineChanged } = await this.applicationRepo.manager.transaction(
       async (manager) => {
@@ -1984,6 +2005,8 @@ export class ApplicationsService {
         const safeApplicationData = { ...applicationData } as Record<string, unknown>;
         if (safeApplicationData.status_id == null) delete safeApplicationData.status_id;
         if (safeApplicationData.status == null) delete safeApplicationData.status;
+        // O'tkazma va zararlar saqlangach `applyDamageStatus` yozadi
+        delete safeApplicationData.damage_status;
         Object.assign(application, safeApplicationData, resolved);
 
         if (dto.repeat_type !== undefined || dto.parent_application_id !== undefined) {
@@ -2274,6 +2297,13 @@ export class ApplicationsService {
           );
         }
 
+        await applyDamageStatus(
+          manager,
+          id,
+          dto.damage_status === undefined ? oldDamageStatus : dto.damage_status,
+          oldDamageStatus,
+        );
+
         return {
           statusChanged: isStatusChanged,
           deadlineChanged: isDeadlineChanged,
@@ -2414,6 +2444,13 @@ export class ApplicationsService {
       (params, user) => this.buildApplicationFilterQuery(params, user),
       currentUser,
     );
+  }
+
+  async bulkUpdateStatus(
+    dto: BulkUpdateStatusDto,
+    currentUser?: JwtAccessPayload,
+  ): Promise<{ updated: number; skipped: number }> {
+    return this.bulkService.bulkUpdateStatus(dto, currentUser);
   }
 
   async getStatistics(

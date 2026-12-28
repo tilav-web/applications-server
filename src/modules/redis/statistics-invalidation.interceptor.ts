@@ -20,6 +20,8 @@ const EXCLUDED_PREFIXES = [
   '/users',
   '/responsibilities',
   '/staff-activity',
+  // Faqat matndan summa ajratadi, ma'lumot o'zgarmaydi
+  '/applications/extract-damage',
 ];
 
 const EXCLUDED_SEGMENTS = [

@@ -21,6 +21,7 @@ import { formatUzbekName } from '../../../common/utils/name-formatter.util';
 import { normalizeUzPhone } from '../../../common/utils/normalization.util';
 import { Application } from '../../applications/application.entity';
 import { Citizen } from '../../applications/citizens/citizen.entity';
+import { clearDamageStatus } from '../../applications/damage-status.util';
 import { Bank } from '../../applications/transfers/banks/bank.entity';
 import { Card } from '../../applications/transfers/cards/card.entity';
 import { Merchant } from '../../applications/transfers/merchants/merchant.entity';
@@ -799,6 +800,8 @@ export class FlowImportService {
       created += 1;
       if (e.applicationId) touchedApps.add(e.applicationId);
     }
+
+    await clearDamageStatus(manager, [...touchedApps]);
 
     batch.stats = {
       created,

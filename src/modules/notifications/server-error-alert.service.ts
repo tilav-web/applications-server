@@ -38,6 +38,9 @@ const SENSITIVE_KEYS = new Set([
   'card_number',
   'receiver_card_number',
   'sender_card_number',
+  // Murojaat matni (shaxsiy ma'lumot)
+  'text',
+  'description',
 ]);
 
 export interface HttpServerErrorPayload {

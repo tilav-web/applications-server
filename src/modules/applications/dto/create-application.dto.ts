@@ -4,6 +4,7 @@ import {
   IsBoolean,
   IsDateString,
   IsEnum,
+  IsIn,
   IsNumber,
   IsObject,
   IsOptional,
@@ -15,6 +16,10 @@ import {
 
 import { ApplicationRepeatType } from '../../../common/enums/appeal-classification.enum';
 import { CustomFieldType } from '../../../common/enums/custom-field-type.enum';
+import {
+  APPLICATION_DAMAGE_STATUSES,
+  type ApplicationDamageStatus,
+} from '../../../common/enums/damage-status.enum';
 import { ApplicationDamageType } from '../../../common/enums/damage-type.enum';
 
 export class CreateApplicationDamageDto {
@@ -150,6 +155,11 @@ export class CreateApplicationDto {
   @IsOptional()
   @IsString()
   officer_notes?: string | null;
+
+  /** O'tkazma yoki zarar bandi bo'lsa server baribir null qiladi */
+  @IsOptional()
+  @IsIn(APPLICATION_DAMAGE_STATUSES)
+  damage_status?: ApplicationDamageStatus | null;
 
   @IsOptional()
   @IsArray()

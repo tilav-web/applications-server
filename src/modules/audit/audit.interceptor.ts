@@ -191,6 +191,17 @@ export function classifyAuditEvent(
       shouldAudit: false,
     };
   }
+  // Fabula matni (shaxsiy ma'lumot) yuboriladi va hech narsa o'zgarmaydi: jurnalga yozilmaydi
+  if (/\/applications\/extract-damage\/?$/i.test(path)) {
+    return {
+      action: 'API_REQUEST',
+      entity_type: null,
+      entity_id: null,
+      summary: '',
+      severity: 'INFO',
+      shouldAudit: false,
+    };
+  }
   if (path.includes('/auth/agent-token') && !isError) {
     return {
       action: 'AGENT_TOKEN_ISSUED',

@@ -25,6 +25,7 @@ import {
 import { toTashkentYmd } from '../../common/utils/tashkent-date.util';
 import { Application } from '../applications/application.entity';
 import { Citizen } from '../applications/citizens/citizen.entity';
+import { clearDamageStatus } from '../applications/damage-status.util';
 import { Bank } from '../applications/transfers/banks/bank.entity';
 import { Card } from '../applications/transfers/cards/card.entity';
 import {
@@ -1017,6 +1018,7 @@ export class IntelligenceBindingService extends IntelligenceBaseService {
       throw err;
     }
     if (dto.application_id) {
+      await clearDamageStatus(this.transferRepo.manager, [dto.application_id]);
       await this.syncService.syncApplicationById(dto.application_id);
     }
 
