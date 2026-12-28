@@ -175,9 +175,8 @@ describe('AuditService', () => {
       const dateToCall = calls.find(([sql]) => sql.includes('dateTo'));
       expect(dateToCall).toBeDefined();
       const endDate = dateToCall![1].dateTo as Date;
-      expect(endDate.getHours()).toBe(23);
-      expect(endDate.getMinutes()).toBe(59);
-      expect(endDate.getSeconds()).toBe(59);
+      // Toshkent kunining oxiri; test mashinasining vaqt mintaqasiga bog'liq emas
+      expect(endDate.toISOString()).toBe('2026-11-28T18:59:59.999Z');
 
       const userCall = calls.find(([sql]) => sql.includes('log.username ILIKE'));
       expect(userCall![1].username).toBe('%admin\\_\\%%');
