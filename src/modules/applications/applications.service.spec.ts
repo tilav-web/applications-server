@@ -671,6 +671,86 @@ describe('ApplicationsService', () => {
     });
   });
 
+  describe('findOne va yozish amallari uchun yengil yuklash', () => {
+    const foreignApp = { id: UUID_1, district_id: 'dist-2', status_id: 's1' };
+    const calls: Array<[string, () => Promise<unknown>]> = [
+      ['findOne', () => service.findOne(UUID_1, OFFICER_USER)],
+      ['update', () => service.update(UUID_1, { description: 'x' }, OFFICER_USER)],
+      [
+        'toggleExternalSystem',
+        () => service.toggleExternalSystem(UUID_1, UUID_2, true, OFFICER_USER),
+      ],
+    ];
+
+    it.each(calls)('%s: boshqa tuman arizasiga tuman xodimi kira olmaydi', async (_name, call) => {
+      userRepo.findOne.mockResolvedValue({ assigned_districts: [{ id: 'dist-1' }] });
+      applicationRepo.findOne.mockResolvedValue({ ...foreignApp });
+
+      await expect(call()).rejects.toThrow(ForbiddenException);
+      expect(applicationRepo.manager.transaction).not.toHaveBeenCalled();
+    });
+
+    it.each(calls)("%s: yo'q yoki o'chirilgan ariza 404 beradi", async (_name, call) => {
+      applicationRepo.findOne.mockResolvedValue(null);
+
+      await expect(call()).rejects.toThrow(NotFoundException);
+      expect(applicationRepo.findOne).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { id: UUID_1, is_deleted: false } }),
+      );
+      expect(applicationRepo.manager.transaction).not.toHaveBeenCalled();
+    });
+
+    it("update yengil yuklaydi, status tarixini yozadi va to'liq arizani qaytaradi", async () => {
+      const full = { id: UUID_1, description: "to'liq" };
+      applicationRepo.findOne
+        .mockResolvedValueOnce({
+          id: UUID_1,
+          status_id: 's1',
+          application_status: { id: 's1', name: 'Yangi' },
+        })
+        .mockResolvedValueOnce(full);
+      statusRepo.findOne.mockResolvedValue({ id: 's2', name: 'Jarayonda' });
+      resolverService.resolvePrimaryModels.mockResolvedValue({ status_id: 's2' });
+
+      await expect(service.update(UUID_1, { status_id: 's2' }, ADMIN_USER)).resolves.toBe(full);
+
+      const [[first], [last]] = applicationRepo.findOne.mock.calls as Array<
+        [{ relations: Record<string, unknown>; relationLoadStrategy?: string }]
+      >;
+      expect(first.relations).toEqual({ application_status: true });
+      expect(last.relationLoadStrategy).toBe('query');
+      expect(last.relations).toHaveProperty('custom_fields');
+      expect(historyRepo.save).toHaveBeenCalledWith(
+        expect.objectContaining({
+          action: 'STATUS_CHANGED',
+          from_status_id: 's1',
+          from_status_name: 'Yangi',
+          to_status_id: 's2',
+          to_status_name: 'Jarayonda',
+        }),
+      );
+    });
+
+    it('findOne massivlarni barqaror tartiblaydi va terminal kodlarini qayta to‘ldiradi', async () => {
+      const expose = jest.fn();
+      applicationRepo.findOne.mockResolvedValue({
+        id: UUID_1,
+        damages: [{ order: 1 }, { order: 0 }],
+        documents: [{ created_at: new Date(2) }, { created_at: new Date(1) }],
+        crime_method: { fields: [{ sort_order: 2 }, { sort_order: 1 }] },
+        transfer: { exposeTerminalMerchantCodes: expose },
+        custom_fields: [{ transfer: { exposeTerminalMerchantCodes: expose } }],
+      });
+
+      const result = await service.findOne(UUID_1, ADMIN_USER);
+
+      expect(result.damages.map((d) => d.order)).toEqual([0, 1]);
+      expect(result.documents.map((d) => d.created_at.getTime())).toEqual([1, 2]);
+      expect(result.crime_method?.fields.map((f) => f.sort_order)).toEqual([1, 2]);
+      expect(expose).toHaveBeenCalledTimes(2);
+    });
+  });
+
   describe('extendDeadline', () => {
     it('rejects empty reason or invalid new_deadline_at with BadRequestException', async () => {
       applicationRepo.findOne.mockResolvedValue({

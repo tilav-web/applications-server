@@ -9,7 +9,7 @@ import {
 import { InjectRepository } from '@nestjs/typeorm';
 import { isUUID } from 'class-validator';
 import type { Response } from 'express';
-import { type EntityManager, ILike, In, Not, Repository } from 'typeorm';
+import { type EntityManager, type FindOneOptions, ILike, In, Not, Repository } from 'typeorm';
 
 import { ApplicationRepeatType } from '../../common/enums/appeal-classification.enum';
 import { ApplicationDamageType } from '../../common/enums/damage-type.enum';
@@ -281,7 +281,9 @@ export class ApplicationsService {
       );
     }
 
-    const application = await this.findOne(applicationId, currentUser);
+    const application = await this.loadAccessibleApplication(applicationId, currentUser, {
+      relations: { application_status: true },
+    });
     if (currentUser && isDistrictScopedRole(currentUser.role)) {
       const assignedDistrictIds = await getAllowedDistrictIds(this.userRepo, currentUser);
       assertDistrictAccess(
@@ -1527,9 +1529,42 @@ export class ApplicationsService {
     return this.relationsService.identifyBank(cardNumber);
   }
 
-  async findOne(id: string, currentUser?: JwtAccessPayload): Promise<Application> {
+  /**
+   * O'chirilmagan arizani o'qiydi va tuman bo'yicha ruxsatni tekshiradi (IDOR himoyasi).
+   * Yozish amallari faqat kerakli bog'lanishlarni so'raydi, to'liq ko'rinish esa `findOne` da.
+   */
+  private async loadAccessibleApplication(
+    id: string,
+    currentUser: JwtAccessPayload | undefined,
+    options: Pick<FindOneOptions<Application>, 'relations' | 'relationLoadStrategy'>,
+  ): Promise<Application> {
     const application = await this.applicationRepo.findOne({
+      ...options,
       where: { id, is_deleted: false },
+    });
+
+    if (!application) {
+      throw new NotFoundException(`Ariza (ID: ${id}) topilmadi`);
+    }
+
+    // IDOR himoyasi: Tuman darajasidagi xodim faqat o'ziga biriktirilgan tuman(lar) arizasini ko'ra oladi
+    if (currentUser && isDistrictScopedRole(currentUser.role)) {
+      const assignedDistrictIds = await getAllowedDistrictIds(this.userRepo, currentUser);
+      assertDistrictAccess(
+        assignedDistrictIds,
+        application.district_id,
+        "Siz faqat o'zingizga biriktirilgan tuman(lar) arizalarini ko'rishingiz mumkin",
+      );
+    }
+
+    return application;
+  }
+
+  async findOne(id: string, currentUser?: JwtAccessPayload): Promise<Application> {
+    // `query` strategiyasi: har bog'lanish alohida so'rov bilan. Bitta ulkan JOIN massivlarni
+    // o'zaro ko'paytirib yuborardi (tarix × hujjat × zarar × telefon ...)
+    const application = await this.loadAccessibleApplication(id, currentUser, {
+      relationLoadStrategy: 'query',
       relations: {
         application_status: true,
         awareness_status: true,
@@ -1623,28 +1658,39 @@ export class ApplicationsService {
       },
     });
 
-    if (!application) {
-      throw new NotFoundException(`Ariza (ID: ${id}) topilmadi`);
-    }
-
-    // IDOR himoyasi: Tuman darajasidagi xodim faqat o'ziga biriktirilgan tuman(lar) arizasini ko'ra oladi
-    if (currentUser && isDistrictScopedRole(currentUser.role)) {
-      const assignedDistrictIds = await getAllowedDistrictIds(this.userRepo, currentUser);
-      assertDistrictAccess(
-        assignedDistrictIds,
-        application.district_id,
-        "Siz faqat o'zingizga biriktirilgan tuman(lar) arizalarini ko'rishingiz mumkin",
-      );
-    }
-
     if (application.status_history && application.status_history.length > 1) {
       application.status_history.sort(
         (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime(),
       );
     }
 
-    if (application.custom_fields && application.custom_fields.length > 1) {
-      application.custom_fields.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+    // Alohida so'rovlar tartibni kafolatlamaydi: massivlar shu yerda barqaror tartiblanadi
+    const createdMs = (row: { created_at?: Date | string }) =>
+      row.created_at ? new Date(row.created_at).getTime() : 0;
+    const byOrder = (
+      a: { order?: number | null; created_at?: Date },
+      b: { order?: number | null; created_at?: Date },
+    ) => (a.order ?? 0) - (b.order ?? 0) || createdMs(a) - createdMs(b);
+    const byCreated = (a: { created_at?: Date }, b: { created_at?: Date }) =>
+      createdMs(a) - createdMs(b);
+
+    application.custom_fields?.sort(byOrder);
+    application.damages?.sort(byOrder);
+    application.documents?.sort(byCreated);
+    application.external_systems?.sort(byCreated);
+    application.crime_method?.fields?.sort(
+      (a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0) || createdMs(a) - createdMs(b),
+    );
+
+    // `query` strategiyasida Transfer'ning @AfterLoad'i eager terminal/merchant yuklanishidan oldin
+    // ishlaydi, shuning uchun `terminal_code` / `merchant_code` qayta to'ldiriladi
+    const transfers = [
+      application.transfer,
+      ...(application.custom_fields ?? []).map((cf) => cf.transfer),
+    ];
+    for (const transfer of transfers) {
+      transfer?.exposeTerminalMerchantCodes?.();
+      transfer?.custom_fields?.sort(byOrder);
     }
 
     const sortPhones = (
@@ -1850,7 +1896,10 @@ export class ApplicationsService {
     dto: UpdateApplicationDto,
     currentUser?: JwtAccessPayload,
   ): Promise<Application> {
-    const application = await this.findOne(id, currentUser);
+    // Faqat ariza va statusi: to'liq ko'rinish oxirida `findOne` bilan qaytariladi
+    const application = await this.loadAccessibleApplication(id, currentUser, {
+      relations: { application_status: true },
+    });
 
     let officerDistrictIds: string[] | null = null;
     if (currentUser) {
@@ -1924,25 +1973,8 @@ export class ApplicationsService {
           : null;
         const isStatusChanged = Boolean(nextStatusId && nextStatusId !== oldStatusId);
 
-        // Stale loaded relation ob'ektlarini olib tashlaymiz
-        delete (application as unknown as Record<string, unknown>).citizen;
-        delete (application as unknown as Record<string, unknown>).district;
-        delete (application as unknown as Record<string, unknown>).crime;
-        delete (application as unknown as Record<string, unknown>).crime_method;
-        delete (application as unknown as Record<string, unknown>).card;
-        delete (application as unknown as Record<string, unknown>).transfer;
+        // Yuklangan status ob'ekti yangi `status_id` ni bosib ketmasligi kerak
         delete (application as unknown as Record<string, unknown>).application_status;
-        delete (application as unknown as Record<string, unknown>).status_history;
-        delete (application as unknown as Record<string, unknown>).source;
-        delete (application as unknown as Record<string, unknown>).rejection_reason;
-        delete (application as unknown as Record<string, unknown>).workplace;
-        delete (application as unknown as Record<string, unknown>).parent_application;
-        delete (application as unknown as Record<string, unknown>).root_application;
-        delete (application as unknown as Record<string, unknown>).awareness_status;
-        delete (application as unknown as Record<string, unknown>).custom_fields;
-        delete (application as unknown as Record<string, unknown>).damages;
-        delete (application as unknown as Record<string, unknown>).external_systems;
-        delete (application as unknown as Record<string, unknown>).documents;
 
         const oldPrimaryTransferId = application.transfer_id;
         const prevRepeatType = application.repeat_type;
