@@ -1,4 +1,3 @@
-import { tashkentDayEnd, tashkentDayStart, toTashkentYmd } from '../../common/utils/tashkent-date.util';
 import {
   BadRequestException,
   Injectable,
@@ -15,6 +14,12 @@ import { isIP } from 'net';
 import { LessThan, Repository } from 'typeorm';
 import { promisify } from 'util';
 import { gzip } from 'zlib';
+
+import {
+  tashkentDayEnd,
+  tashkentDayStart,
+  toTashkentYmd,
+} from '../../common/utils/tashkent-date.util';
 
 const gzipAsync = promisify(gzip);
 
@@ -628,14 +633,14 @@ export class AuditService implements OnModuleInit, OnModuleDestroy {
     const cutoff = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
 
     const auditResult = await this.cleanupExpired(
-      this.auditRepo as unknown as Repository<{ id: string; created_at: Date }>,
+      this.auditRepo,
       cutoff,
       audit_archive_to_minio,
       'audit-archives/audit_archive',
     );
     const changeResult = this.changeRepo
       ? await this.cleanupExpired(
-          this.changeRepo as unknown as Repository<{ id: string; created_at: Date }>,
+          this.changeRepo,
           cutoff,
           audit_archive_to_minio,
           'audit-archives/entity_changes_archive',

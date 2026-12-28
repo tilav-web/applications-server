@@ -9,8 +9,8 @@ import { JwtService } from '@nestjs/jwt';
 import type { Request, Response } from 'express';
 
 import { AuthService } from '../../modules/auth/auth.service';
-import { TOKEN_EXPIRED_CODE } from './token-expired.constant';
 import type { JwtAccessPayload } from '../types/jwt-payload.interface';
+import { TOKEN_EXPIRED_CODE } from './token-expired.constant';
 
 export { TOKEN_EXPIRED_CODE };
 

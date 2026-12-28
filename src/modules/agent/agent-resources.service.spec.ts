@@ -8,8 +8,10 @@ import type { User } from '../users/user.entity';
 import { AgentResourcesService } from './agent-resources.service';
 import { AGENT_REFERENCE_TYPES, AGENT_TOOLS_CATALOG } from './agent-tools.catalog';
 
-function createMockQb(rows: unknown[] = [], total = rows.length) {
-  const qb = {
+type MockQb = Record<string, jest.Mock>;
+
+function createMockQb(rows: unknown[] = [], total = rows.length): MockQb {
+  const qb: MockQb = {
     leftJoin: jest.fn().mockReturnThis(),
     leftJoinAndSelect: jest.fn().mockReturnThis(),
     innerJoinAndSelect: jest.fn().mockReturnThis(),
@@ -140,7 +142,7 @@ describe('AgentResourcesService (diverse queries & security)', () => {
     expect(res.items[0].route).toBe('/applications/app-1');
     expect((res.items[0].fabula_excerpt as string).length).toBe(220);
 
-    const clauses = qb.andWhere.mock.calls.map((c) => String(c[0]));
+    const clauses = qb.andWhere.mock.calls.map((c: unknown[]) => String(c[0]));
     expect(clauses.some((c) => c.includes('a.district_id IN'))).toBe(true);
     expect(clauses.some((c) => c.includes('t.payment_provider_id = :providerId'))).toBe(true);
     expect(clauses.some((c) => c.includes('sc.bank_id = :bankId'))).toBe(true);
@@ -156,7 +158,7 @@ describe('AgentResourcesService (diverse queries & security)', () => {
       const qb = createMockQb([]);
       mockRepo.createQueryBuilder.mockReturnValue(qb);
       await service.findAllApplications({ sla_filter: sla, has_criminal_case: false }, bossUser);
-      const clauses = qb.andWhere.mock.calls.map((c) => String(c[0]));
+      const clauses = qb.andWhere.mock.calls.map((c: unknown[]) => String(c[0]));
       expect(clauses.some((c) => c.includes('a.criminal_case_id IS NULL'))).toBe(true);
     }
   });
@@ -264,7 +266,7 @@ describe('AgentResourcesService (diverse queries & security)', () => {
 
     expect(res.resource).toBe('citizens');
     expect(res.items[0].route).toBe('/citizens/cit-1');
-    const clauses = qb.andWhere.mock.calls.map((c) => String(c[0]));
+    const clauses = qb.andWhere.mock.calls.map((c: unknown[]) => String(c[0]));
     expect(clauses.some((c) => c.includes('c.gender = :gender'))).toBe(true);
     expect(clauses.some((c) => c.includes('EXTRACT(YEAR FROM c.birth_date) >= :byFrom'))).toBe(
       true,

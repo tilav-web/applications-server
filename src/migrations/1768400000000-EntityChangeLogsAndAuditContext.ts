@@ -10,7 +10,9 @@ export class EntityChangeLogsAndAuditContext1768400000000 implements MigrationIn
   name = 'EntityChangeLogsAndAuditContext1768400000000';
 
   public async up(queryRunner: QueryRunner): Promise<void> {
-    await queryRunner.query(`ALTER TABLE "audit_logs" ADD COLUMN IF NOT EXISTS "request_id" varchar(64)`);
+    await queryRunner.query(
+      `ALTER TABLE "audit_logs" ADD COLUMN IF NOT EXISTS "request_id" varchar(64)`,
+    );
     await queryRunner.query(
       `ALTER TABLE "audit_logs" ADD COLUMN IF NOT EXISTS "source" varchar(16) NOT NULL DEFAULT 'HTTP'`,
     );

@@ -1,8 +1,6 @@
 import { MigrationInterface, QueryRunner } from 'typeorm';
 
-export class AddEvidenceTransfersDamagesToCasesAndCrimes1767900000000
-  implements MigrationInterface
-{
+export class AddEvidenceTransfersDamagesToCasesAndCrimes1767900000000 implements MigrationInterface {
   name = 'AddEvidenceTransfersDamagesToCasesAndCrimes1767900000000';
 
   public async up(queryRunner: QueryRunner): Promise<void> {
@@ -74,12 +72,8 @@ export class AddEvidenceTransfersDamagesToCasesAndCrimes1767900000000
     await queryRunner.query(
       `ALTER TABLE "application_damages" DROP CONSTRAINT IF EXISTS "FK_application_damages_criminal_case_id";`,
     );
-    await queryRunner.query(
-      `DROP INDEX IF EXISTS "IDX_application_damages_detected_crime_id";`,
-    );
-    await queryRunner.query(
-      `DROP INDEX IF EXISTS "IDX_application_damages_criminal_case_id";`,
-    );
+    await queryRunner.query(`DROP INDEX IF EXISTS "IDX_application_damages_detected_crime_id";`);
+    await queryRunner.query(`DROP INDEX IF EXISTS "IDX_application_damages_criminal_case_id";`);
     await queryRunner.query(`
       ALTER TABLE "application_damages"
       DROP COLUMN IF EXISTS "detected_crime_id",

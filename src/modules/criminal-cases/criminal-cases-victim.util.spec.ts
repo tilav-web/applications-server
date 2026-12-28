@@ -11,8 +11,9 @@ function managerWith(candidates: Array<Record<string, unknown>>) {
     take: jest.fn().mockReturnThis(),
     getMany: jest.fn().mockResolvedValue(candidates),
   };
-  const manager = { createQueryBuilder: jest.fn().mockReturnValue(qb) };
-  return { manager: manager as unknown as EntityManager, qb };
+  const createQueryBuilder = jest.fn().mockReturnValue(qb);
+  const manager = { createQueryBuilder };
+  return { manager: manager as unknown as EntityManager, qb, createQueryBuilder };
 }
 
 describe('findVictimCitizenId', () => {
@@ -27,15 +28,15 @@ describe('findVictimCitizenId', () => {
   });
 
   it("tug'ilgan sana yo'q bo'lsa DB ga murojaat qilmasdan null (faqat ism bo'yicha moslanmaydi)", async () => {
-    const { manager } = managerWith([]);
+    const { manager, createQueryBuilder } = managerWith([]);
     await expect(findVictimCitizenId(manager, name, null)).resolves.toBeNull();
-    expect(manager.createQueryBuilder).not.toHaveBeenCalled();
+    expect(createQueryBuilder).not.toHaveBeenCalled();
   });
 
   it("3 tadan kam so'zli ism bog'lanmaydi", async () => {
-    const { manager } = managerWith([]);
+    const { manager, createQueryBuilder } = managerWith([]);
     await expect(findVictimCitizenId(manager, 'Karimov Aziz', '1990-05-01')).resolves.toBeNull();
-    expect(manager.createQueryBuilder).not.toHaveBeenCalled();
+    expect(createQueryBuilder).not.toHaveBeenCalled();
   });
 
   it("2+ mos fuqaro (noaniq) bo'lsa null", async () => {

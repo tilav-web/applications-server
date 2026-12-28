@@ -28,9 +28,10 @@ describe('audit-change.util: unicode safety', () => {
 
   it('strips lone surrogates and NULs recursively from jsonb values', () => {
     expect(stripInvalidChars('a\uD83Db\uDE00c\u0000')).toBe('abc');
-    expect(
-      sanitizeJsonValue({ k: ['x\uD83D', { y: 'z\u0000' }], 'bad\uDE00key': 1 }),
-    ).toEqual({ k: ['x', { y: 'z' }], badkey: 1 });
+    expect(sanitizeJsonValue({ k: ['x\uD83D', { y: 'z\u0000' }], 'bad\uDE00key': 1 })).toEqual({
+      k: ['x', { y: 'z' }],
+      badkey: 1,
+    });
     expect(stripInvalidChars('ok 😀')).toBe('ok 😀');
   });
 });
@@ -46,7 +47,9 @@ describe('audit-change.util: value comparison', () => {
   });
 
   it('treats "007" and "7" as different, but "100.00" and "100" as equal for decimal columns', () => {
-    expect(Object.keys(diffForUpdate([col('code')], { code: '007' }, { code: '7' }))).toEqual(['code']);
+    expect(Object.keys(diffForUpdate([col('code')], { code: '007' }, { code: '7' }))).toEqual([
+      'code',
+    ]);
     expect(valuesEqual('100.00', '100', 'decimal')).toBe(true);
     expect(valuesEqual('100.50', '100.5', 'decimal')).toBe(true);
     expect(valuesEqual('10.00', 10)).toBe(true); // bir tomoni haqiqiy number

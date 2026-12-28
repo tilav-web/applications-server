@@ -1,6 +1,7 @@
 import { BadRequestException } from '@nestjs/common';
 import type { Repository } from 'typeorm';
 
+import { Role } from '../../../common/enums/role.enum';
 import type { StatisticsCacheService } from '../../redis/statistics-cache.service';
 import type { District } from '../districts/district.entity';
 import type { Neighborhood } from './neighborhood.entity';
@@ -91,7 +92,7 @@ describe('NeighborhoodsService boundary mutations', () => {
     const updated = await service.updateBoundary(
       'n-1',
       { boundary_geojson: VALID_SQUARE, update_center: true },
-      { sub: 'auth-1', username: 'officer', role: 'DISTRICT_OFFICER', is_root: false },
+      { sub: 'auth-1', username: 'officer', role: Role.DISTRICT_OFFICER, is_root: false },
     );
 
     expect(neighborhoodRepo.save).toHaveBeenCalledTimes(1);
@@ -107,7 +108,7 @@ describe('NeighborhoodsService boundary mutations', () => {
     const cleared = await service.deleteBoundary('n-1', {
       sub: 'auth-1',
       username: 'officer',
-      role: 'DISTRICT_OFFICER',
+      role: Role.DISTRICT_OFFICER,
       is_root: false,
     });
     expect(cleared.boundary_geojson).toBeNull();

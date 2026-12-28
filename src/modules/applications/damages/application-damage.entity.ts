@@ -3,9 +3,9 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from 'typeorm';
 import { BaseEntity } from '../../../common/database/base.entity';
 import { numericTransformer } from '../../../common/database/numeric.transformer';
 import { ApplicationDamageType } from '../../../common/enums/damage-type.enum';
-import type { Application } from '../application.entity';
 import type { CriminalCase } from '../../criminal-cases/entities/criminal-case.entity';
 import type { DetectedCrime } from '../../detected-crimes/entities/detected-crime.entity';
+import type { Application } from '../application.entity';
 import { Bank } from '../transfers/banks/bank.entity';
 import { PaymentProvider } from '../transfers/payment_providers/payment_provider.entity';
 

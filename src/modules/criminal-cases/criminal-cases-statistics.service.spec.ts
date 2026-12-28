@@ -378,19 +378,17 @@ describe('CriminalCasesStatisticsService', () => {
     const service = new CriminalCasesStatisticsService(
       { createQueryBuilder: jest.fn(() => ccQb) } as never,
       {
-        find: jest
-          .fn()
-          .mockResolvedValue([
-            {
-              id: 'd-1',
-              name: 'Qarshi sh.',
-              region_id: 'r',
-              latitude: 1,
-              longitude: 1,
-              population: 1,
-              region: { code: 'QASHQADARYO' },
-            },
-          ]),
+        find: jest.fn().mockResolvedValue([
+          {
+            id: 'd-1',
+            name: 'Qarshi sh.',
+            region_id: 'r',
+            latitude: 1,
+            longitude: 1,
+            population: 1,
+            region: { code: 'QASHQADARYO' },
+          },
+        ]),
       } as never,
       { findOne: jest.fn().mockResolvedValue(null) } as never,
     );

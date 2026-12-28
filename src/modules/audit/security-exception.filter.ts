@@ -8,8 +8,8 @@ import {
 } from '../../common/database/pg-exception.util';
 import type { JwtAccessPayload } from '../../common/types/jwt-payload.interface';
 import { ServerErrorAlertService } from '../notifications/server-error-alert.service';
-import { isNoiseAuditEvent } from './audit-noise.util';
 import { AuditService } from './audit.service';
+import { isNoiseAuditEvent } from './audit-noise.util';
 
 interface AuditedRequest extends Request {
   user?: JwtAccessPayload;

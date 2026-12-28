@@ -1,6 +1,6 @@
 import {
-  type ColumnAccessor,
   classifyUpdateAction,
+  type ColumnAccessor,
   diffForUpdate,
   isIgnoredColumn,
   maskCardNumber,

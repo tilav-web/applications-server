@@ -1,4 +1,9 @@
-import { type ArgumentsHost, BadRequestException, ConflictException, ForbiddenException } from '@nestjs/common';
+import {
+  type ArgumentsHost,
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+} from '@nestjs/common';
 import type { HttpAdapterHost } from '@nestjs/core';
 import { QueryFailedError } from 'typeorm';
 
@@ -124,7 +129,12 @@ describe('SecurityExceptionFilter', () => {
     filter.catch(forbidden, createHttpHost({ method: 'DELETE', path: '/applications/1' }));
 
     expect(serverErrorAlert.notifyHttpError).not.toHaveBeenCalled();
-    expect(auditService.recordTraffic).toHaveBeenCalledWith('10.0.0.1', 'DELETE', '/applications/1', 403);
+    expect(auditService.recordTraffic).toHaveBeenCalledWith(
+      '10.0.0.1',
+      'DELETE',
+      '/applications/1',
+      403,
+    );
     expect(auditService.log).toHaveBeenCalledWith(
       expect.objectContaining({
         action: 'ACCESS_DENIED',

@@ -69,8 +69,7 @@ jobs:
         ports:
           - 16379:6379
         options: >-
-          --entrypoint="redis-server --requirepass ci_redis_test_password"
-          --health-cmd="redis-cli -a ci_redis_test_password ping"
+          --health-cmd="redis-cli ping"
           --health-interval=5s
           --health-timeout=5s
           --health-retries=10
@@ -86,6 +85,10 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
+
+      # Xizmat konteyneriga buyruq argumenti berib bo'lmaydi, parol ishga tushgach qo'yiladi.
+      - name: Set Redis password
+        run: docker exec ${{ job.services.redis.id }} redis-cli config set requirepass ci_redis_test_password
 
       - name: Real PostgreSQL 16.8 + Redis 7.4 Integration Tests
         env:
