@@ -1,0 +1,52 @@
+name: Deploy
+
+# Actions -> Deploy -> Run workflow. main ga push o'zi deploy qilmaydi.
+# Server (mahalliy tarmoqda) production tarmog'ini har 2 daqiqada o'zi tekshiradi.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: read
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+jobs:
+  promote:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Only main can be deployed
+        if: github.ref != 'refs/heads/main'
+        run: |
+          echo "::error::Faqat main tarmog'i deploy qilinadi"
+          exit 1
+
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Wait for green CI on this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for _ in $(seq 40); do
+            result=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&event=push&per_page=1" \
+              --jq '.workflow_runs[0] | "\(.status) \(.conclusion)"')
+            echo "CI: $result"
+            case "$result" in
+              "completed success") exit 0 ;;
+              "completed "*) echo "::error::CI yiqilgan ($result), deploy qilinmadi"; exit 1 ;;
+            esac
+            sleep 20
+          done
+          echo "::error::CI natijasi kutilgan vaqtda chiqmadi"
+          exit 1
+
+      - name: Move production to this commit
+        run: |
+          git push origin "$GITHUB_SHA:refs/heads/production"
+          echo "\`${GITHUB_SHA:0:7}\` production ga o'tkazildi. Server uni 2 daqiqa ichida o'rnatishni boshlaydi." >> "$GITHUB_STEP_SUMMARY"
