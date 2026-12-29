@@ -33,7 +33,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          for _ in $(seq 40); do
+          for _ in $(seq 160); do
             result=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&event=push&per_page=1" \
               --jq '.workflow_runs[0] | "\(.status) \(.conclusion)"')
             echo "CI: $result"
@@ -41,7 +41,7 @@ jobs:
               "completed success") exit 0 ;;
               "completed "*) echo "::error::CI yiqilgan ($result), deploy qilinmadi"; exit 1 ;;
             esac
-            sleep 20
+            sleep 5
           done
           echo "::error::CI natijasi kutilgan vaqtda chiqmadi"
           exit 1
