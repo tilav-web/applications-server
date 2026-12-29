@@ -161,6 +161,59 @@ export class CriminalCasesController {
     );
   }
 
+  @Get('export/excel')
+  exportExcel(
+    @Res() res: Response,
+    @Query('search') search?: string,
+    @Query('district_id') district_id?: string,
+    @Query('crime_id') crime_id?: string,
+    @Query('crime_method_id') crime_method_id?: string,
+    @Query('crime_part') crime_part?: string,
+    @Query('crime_band') crime_band?: string,
+    @Query('procedural_stage') procedural_stage?: string,
+    @Query('platform') platform?: string,
+    @Query('has_data_quality_warning') has_data_quality_warning?: string,
+    @Query('link_state') link_state?: 'all' | 'linked' | 'unlinked',
+    @Query('is_solved') is_solved?: string,
+    @Query('date_from') date_from?: string,
+    @Query('date_to') date_to?: string,
+    @Query('committed_from') committed_from?: string,
+    @Query('committed_to') committed_to?: string,
+    @Query('min_amount') min_amount?: string,
+    @Query('max_amount') max_amount?: string,
+    @Query('mine') mine?: string,
+    @Query('sort_by') sort_by?: string,
+    @Query('sort_order') sort_order?: string,
+    @CurrentUser() currentUser?: JwtAccessPayload,
+  ) {
+    return this.service.exportExcel(
+      {
+        search,
+        district_id,
+        crime_id,
+        crime_method_id,
+        crime_part,
+        crime_band,
+        procedural_stage,
+        platform,
+        has_data_quality_warning,
+        link_state,
+        is_solved,
+        date_from,
+        date_to,
+        committed_from,
+        committed_to,
+        min_amount,
+        max_amount,
+        mine,
+        sort_by,
+        sort_order,
+      },
+      res,
+      currentUser,
+    );
+  }
+
   private buildDistrictReportFilters(query: {
     min_amount?: string;
     max_amount?: string;

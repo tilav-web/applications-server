@@ -1,3 +1,5 @@
+import { PassThrough } from 'node:stream';
+
 import * as ExcelJS from 'exceljs';
 import type { DataSource } from 'typeorm';
 
@@ -229,5 +231,37 @@ describe('Criminal case ↔ «Aniqlangan» link on real PostgreSQL', () => {
       await qr.rollbackTransaction();
       await qr.release();
     }
+  });
+
+  it('Excel eksporti ro‘yxat bilan bir xil filtr va tartibda, ariza raqamlari bilan', async () => {
+    await run(await report());
+    await ds.getRepository(Application).save({
+      application_number: 'NAMUNA-1',
+      description: 'Namuna',
+      date: '2026-01-01',
+      criminal_case_id: await idOf('904'),
+    } as never);
+    const exportRows = async (query: Parameters<typeof cases.findAll>[0]) => {
+      const res = Object.assign(new PassThrough(), { setHeader: jest.fn() });
+      const chunks: Buffer[] = [];
+      res.on('data', (chunk: Buffer) => chunks.push(chunk));
+      await cases.exportExcel(query, res as never, admin);
+      const wb = new ExcelJS.Workbook();
+      await wb.xlsx.load(Buffer.concat(chunks) as never);
+      const rows: string[][] = [];
+      wb.worksheets[0].eachRow((row) => rows.push((row.values as unknown[]).map(String)));
+      return rows;
+    };
+
+    const query = { sort_by: 'initiated_at', sort_order: 'asc' };
+    const listed = await cases.findAll(query, admin);
+    const rows = await exportRows(query);
+    // Sarlavha + ishlar + jami
+    expect(rows).toHaveLength(listed.meta.total + 2);
+    expect(rows.slice(1, -1).map((r) => r[3])).toEqual(listed.items.map((i) => i.external_stat_id));
+
+    const linked = await exportRows({ search: 'J-77', link_state: 'linked' });
+    expect(linked).toHaveLength(3);
+    expect(linked[1]).toEqual(expect.arrayContaining(['904', 'NAMUNA-1']));
   });
 });

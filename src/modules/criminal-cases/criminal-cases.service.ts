@@ -8,6 +8,7 @@ import {
   Optional,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
+import type { Response } from 'express';
 import { type EntityManager, In, IsNull, Repository, type SelectQueryBuilder } from 'typeorm';
 
 import { Role } from '../../common/enums/role.enum';
@@ -65,6 +66,10 @@ import {
   reconcileProceduralStageWithSolved,
 } from './criminal-cases.utils';
 import { CriminalCasesEnrichmentService } from './criminal-cases-enrichment.service';
+import {
+  buildCriminalCasesWorkbook,
+  CRIMINAL_CASES_EXPORT_MAX_ROWS,
+} from './criminal-cases-excel.util';
 import type {
   BulkCriminalCaseIdsDto,
   CreateCriminalCaseDto,
@@ -693,6 +698,43 @@ export class CriminalCasesService {
     return cases.map((c) => c.id);
   }
 
+  /** Ro'yxat va Excel uchun bitta so'rov: filtr, "Menga tegishli" va tartib bir xil bo'ladi */
+  private async buildListQuery(
+    query: CriminalCaseListQuery,
+    allowedDistrictIds: string[] | null,
+    currentUser?: JwtAccessPayload,
+  ): Promise<SelectQueryBuilder<CriminalCase>> {
+    const qb = this.criminalCaseRepo
+      .createQueryBuilder('cc')
+      .leftJoinAndSelect('cc.crime', 'crime')
+      .leftJoinAndSelect('cc.crime_method', 'crime_method')
+      .leftJoinAndSelect('cc.district', 'district')
+      .leftJoinAndSelect('cc.neighborhood', 'neighborhood')
+      .leftJoinAndSelect('cc.cyber_district', 'cyber_district')
+      .leftJoinAndSelect('cc.investigating_organ', 'organ')
+      .leftJoinAndSelect('cc.investigator', 'investigator')
+      .leftJoinAndSelect('cc.created_by', 'created_by')
+      .where('cc.is_deleted = false');
+
+    this.applyListFilters(qb, query, allowedDistrictIds);
+    await this.applyMineFilter(qb, query.mine, currentUser);
+
+    const sortOrder: 'ASC' | 'DESC' =
+      query.sort_order?.trim().toUpperCase() === 'ASC' ? 'ASC' : 'DESC';
+    const sortBy = query.sort_by?.trim().toLowerCase() || '';
+
+    if (sortBy === 'damage') {
+      qb.orderBy('cc.damage_amount', sortOrder, 'NULLS LAST')
+        .addOrderBy('cc.initiated_at', 'DESC', 'NULLS LAST')
+        .addOrderBy('cc.created_at', 'DESC');
+    } else if (sortBy === 'initiated_at') {
+      qb.orderBy('cc.initiated_at', sortOrder, 'NULLS LAST').addOrderBy('cc.created_at', 'DESC');
+    } else {
+      qb.orderBy('cc.initiated_at', 'DESC', 'NULLS LAST').addOrderBy('cc.created_at', 'DESC');
+    }
+    return qb;
+  }
+
   async findAll(
     query: CriminalCaseListQuery,
     currentUser?: JwtAccessPayload,
@@ -725,34 +767,7 @@ export class CriminalCasesService {
       };
     }
 
-    const qb = this.criminalCaseRepo
-      .createQueryBuilder('cc')
-      .leftJoinAndSelect('cc.crime', 'crime')
-      .leftJoinAndSelect('cc.crime_method', 'crime_method')
-      .leftJoinAndSelect('cc.district', 'district')
-      .leftJoinAndSelect('cc.neighborhood', 'neighborhood')
-      .leftJoinAndSelect('cc.cyber_district', 'cyber_district')
-      .leftJoinAndSelect('cc.investigating_organ', 'organ')
-      .leftJoinAndSelect('cc.investigator', 'investigator')
-      .leftJoinAndSelect('cc.created_by', 'created_by')
-      .where('cc.is_deleted = false');
-
-    this.applyListFilters(qb, query, allowedDistrictIds);
-    await this.applyMineFilter(qb, query.mine, currentUser);
-
-    const sortOrder: 'ASC' | 'DESC' =
-      query.sort_order?.trim().toUpperCase() === 'ASC' ? 'ASC' : 'DESC';
-    const sortBy = query.sort_by?.trim().toLowerCase() || '';
-
-    if (sortBy === 'damage') {
-      qb.orderBy('cc.damage_amount', sortOrder, 'NULLS LAST')
-        .addOrderBy('cc.initiated_at', 'DESC', 'NULLS LAST')
-        .addOrderBy('cc.created_at', 'DESC');
-    } else if (sortBy === 'initiated_at') {
-      qb.orderBy('cc.initiated_at', sortOrder, 'NULLS LAST').addOrderBy('cc.created_at', 'DESC');
-    } else {
-      qb.orderBy('cc.initiated_at', 'DESC', 'NULLS LAST').addOrderBy('cc.created_at', 'DESC');
-    }
+    const qb = await this.buildListQuery(query, allowedDistrictIds, currentUser);
     qb.skip((page - 1) * limit).take(limit);
 
     const [items, total] = await qb.getManyAndCount();
@@ -805,6 +820,50 @@ export class CriminalCasesService {
         hasPreviousPage: page > 1,
       },
     };
+  }
+
+  /** Filtrga mos ishlar (hamma sahifalar) Excel faylida */
+  async exportExcel(
+    query: CriminalCaseListQuery,
+    res: Response,
+    currentUser?: JwtAccessPayload,
+  ): Promise<void> {
+    const allowedDistrictIds = await getAllowedDistrictIds(this.userRepo, currentUser);
+    let items: CriminalCase[] = [];
+    let total = 0;
+    const applicationNumbers = new Map<string, string[]>();
+
+    if (allowedDistrictIds === null || allowedDistrictIds.length > 0) {
+      const qb = await this.buildListQuery(query, allowedDistrictIds, currentUser);
+      [items, total] = await qb.take(CRIMINAL_CASES_EXPORT_MAX_ROWS).getManyAndCount();
+    }
+    if (items.length > 0) {
+      const rows = await this.applicationRepo
+        .createQueryBuilder('app')
+        .select('app.criminal_case_id', 'cc_id')
+        .addSelect('app.application_number', 'number')
+        .where('app.is_deleted = false')
+        .andWhere('app.criminal_case_id IN (:...ids)', { ids: items.map((i) => i.id) })
+        .orderBy('app.date', 'ASC')
+        .getRawMany<{ cc_id: string; number: string | null }>();
+      for (const row of rows) {
+        const numbers = applicationNumbers.get(row.cc_id) ?? [];
+        numbers.push(row.number ?? '');
+        applicationNumbers.set(row.cc_id, numbers);
+      }
+    }
+
+    const workbook = buildCriminalCasesWorkbook(items, applicationNumbers, total);
+    res.setHeader(
+      'Content-Type',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    );
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="Qozgatilgan_Jinoyatlar_${toTashkentYmd(new Date())}.xlsx"`,
+    );
+    await workbook.xlsx.write(res);
+    res.end();
   }
 
   async findOne(id: string, currentUser?: JwtAccessPayload): Promise<CriminalCase> {
