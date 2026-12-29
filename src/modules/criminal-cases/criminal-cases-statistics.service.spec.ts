@@ -276,6 +276,8 @@ describe('CriminalCasesStatisticsService', () => {
         neighborhood_longitude: null,
         damage_amount: '2500000',
         damage_currency: 'UZS',
+        card_status: 'Тўхтатилган ',
+        case_result: '',
       },
     ];
 
@@ -320,6 +322,10 @@ describe('CriminalCasesStatisticsService', () => {
       role: Role.ADMIN,
     } as never);
 
+    expect(mapStats.byOutcome).toEqual([
+      { status: null, result: null, district_id: 'd-qarshi', count: 1 },
+      { status: "To'xtatilgan", result: null, district_id: 'd-koson', count: 1 },
+    ]);
     expect(mapStats.total).toBe(2);
     expect(mapStats.unassignedCount).toBe(0);
     expect(mapStats.totalDamage).toBe(7_500_000);

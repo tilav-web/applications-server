@@ -12,6 +12,7 @@ import {
 } from '../../common/utils/crime-category.util';
 import { getAllowedDistrictIds } from '../../common/utils/district-scope.util';
 import { sanitizeExcelValue } from '../../common/utils/excel-style.util';
+import { normalizeApostrophes } from '../../common/utils/normalization.util';
 import { formatAmountFilterLabel } from '../../common/utils/report-filter.util';
 import {
   resolveTashkentRange,
@@ -19,6 +20,7 @@ import {
   tashkentDayStart,
   toTashkentYmd,
 } from '../../common/utils/tashkent-date.util';
+import { cyrillicToLatinNormalized } from '../../common/utils/uzbek-latin.util';
 import { Crime } from '../applications/crimes/crime.entity';
 import { CrimeMethod } from '../applications/crimes/methods/crime-method.entity';
 import { District } from '../applications/districts/district.entity';
@@ -29,6 +31,14 @@ import { effectiveProceduralStage } from './criminal-cases.utils';
 import { CriminalCase } from './entities/criminal-case.entity';
 
 const UNKNOWN_DISTRICT_ID = '__UNASSIGNED__';
+
+/** Kirill va lotincha kiritilgan bir xil status/natija bitta guruhga tushadi */
+function toOutcomeLabel(raw: string | null | undefined): string | null {
+  const text = normalizeApostrophes(cyrillicToLatinNormalized(raw ?? ''))
+    .replace(/\s+/g, ' ')
+    .trim();
+  return text || null;
+}
 
 export interface CriminalCaseDistrictReportMethodMeta {
   id: string;
@@ -86,6 +96,13 @@ export interface CriminalCasesDistrictReportFilters {
   linkState?: 'linked' | 'unlinked';
 }
 
+export interface CriminalCaseOutcomeStat {
+  status: string | null;
+  result: string | null;
+  district_id: string | null;
+  count: number;
+}
+
 export interface CriminalCaseMapStatsResponse {
   total: number;
   totalDamage: number;
@@ -93,6 +110,8 @@ export interface CriminalCaseMapStatsResponse {
   unassignedCount: number;
   /** Modda × tuman (JK moddasi; tuman — `byDistrict` dagi bilan bir xil aniqlanadi) */
   byArticle: Array<{ article: string; district_id: string | null; count: number }>;
+  /** Kartochka statusi × tergov natijasi × tuman (lotincha; kiritilmagan bo'lsa null) */
+  byOutcome: CriminalCaseOutcomeStat[];
   byDistrict: Array<{
     id: string;
     name: string;
@@ -907,8 +926,8 @@ export class CriminalCasesStatisticsService {
     }
     return this.statsCache.getOrCompute({
       domains: ['criminal_cases'],
-      // v2: byArticle qo'shildi (javob tuzilishi o'zgarganda versiyani oshiring)
-      endpoint: 'cc-map-stats:v2',
+      // v3: byOutcome qo'shildi (javob tuzilishi o'zgarganda versiyani oshiring)
+      endpoint: 'cc-map-stats:v3',
       scopeKey: this.statsCache.buildScopeKey(assignedDistrictIds),
       params: {
         period,
@@ -947,6 +966,8 @@ export class CriminalCasesStatisticsService {
       .addSelect('cc.damage_amount', 'damage_amount')
       .addSelect('cc.damage_currency', 'damage_currency')
       .addSelect('cc.crime_article_raw', 'case_article')
+      .addSelect('cc.card_approval_status', 'card_status')
+      .addSelect('cc.investigation_result', 'case_result')
       .addSelect('cc.crime_method_id', 'crime_method_id')
       .addSelect('crime.article', 'crime_article')
       .addSelect('crime.title', 'crime_title')
@@ -991,6 +1012,8 @@ export class CriminalCasesStatisticsService {
         damage_amount: string | null;
         damage_currency: string | null;
         case_article: string | null;
+        card_status: string | null;
+        case_result: string | null;
         crime_method_id: string | null;
         crime_article: string | null;
         crime_title: string | null;
@@ -1063,6 +1086,7 @@ export class CriminalCasesStatisticsService {
       string,
       { article: string; district_id: string | null; count: number }
     >();
+    const outcomeMap = new Map<string, CriminalCaseOutcomeStat>();
     for (const c of cases) {
       const loss = getUzsLoss(c.damage_amount, c.damage_currency);
       totalDamage += loss;
@@ -1079,6 +1103,18 @@ export class CriminalCasesStatisticsService {
       const a = articleMap.get(aKey) || { article, district_id: resolvedDistrictId, count: 0 };
       a.count++;
       articleMap.set(aKey, a);
+
+      const status = toOutcomeLabel(c.card_status);
+      const result = toOutcomeLabel(c.case_result);
+      const oKey = `${resolvedDistrictId ?? '-'}|${status ?? ''}|${result ?? ''}`.toLowerCase();
+      const o = outcomeMap.get(oKey) || {
+        status,
+        result,
+        district_id: resolvedDistrictId,
+        count: 0,
+      };
+      o.count++;
+      outcomeMap.set(oKey, o);
 
       if (resolvedDistrictId) {
         const entry = districtMap.get(resolvedDistrictId)!;
@@ -1151,6 +1187,7 @@ export class CriminalCasesStatisticsService {
       totalDamage,
       unassignedCount,
       byArticle: Array.from(articleMap.values()),
+      byOutcome: Array.from(outcomeMap.values()),
       byDistrict,
       byNeighborhood,
     };

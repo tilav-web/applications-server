@@ -246,6 +246,8 @@ describe('Real PostgreSQL Map Stats, Reports, Search & MinIO SQL Fallback', () =
     await ccRepo.save([
       ccRepo.create({
         case_number: 'CC-INT-001',
+        card_approval_status: 'Тўхтатилган',
+        investigation_result: 'ЖПКнинг 364-моддаси  (айбланувчи номалум)',
         initiated_at: now,
         district_id: districtA.id,
         neighborhood_id: neighborhoodA.id,
@@ -255,6 +257,8 @@ describe('Real PostgreSQL Map Stats, Reports, Search & MinIO SQL Fallback', () =
       }),
       ccRepo.create({
         case_number: 'CC-INT-002',
+        card_approval_status: "To'xtatilgan",
+        investigation_result: 'JPKning 364-moddasi (ayblanuvchi nomalum)',
         initiated_at: now,
         district_id: districtA.id,
         neighborhood_id: neighborhoodA.id,
@@ -404,6 +408,20 @@ describe('Real PostgreSQL Map Stats, Reports, Search & MinIO SQL Fallback', () =
     expect(guzor?.count).toBe(1);
     expect(guzor?.crimeBreakdown).toEqual({ fraud: 0, theft: 0, other: 1 });
     expect(guzor?.crimeLoss).toEqual({ fraud: 0, theft: 0, other: 750_000 });
+
+    // Kirill va lotincha bir xil status bitta guruhda
+    expect(mapStats.byOutcome).toHaveLength(2);
+    expect(mapStats.byOutcome).toEqual(
+      expect.arrayContaining([
+        {
+          status: "To'xtatilgan",
+          result: 'JPKning 364-moddasi (ayblanuvchi nomalum)',
+          district_id: districtA.id,
+          count: 2,
+        },
+        { status: null, result: null, district_id: districtB.id, count: 1 },
+      ]),
+    );
 
     const districtReport = await service.getDistrictReport(
       'month',
